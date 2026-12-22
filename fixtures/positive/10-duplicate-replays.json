@@ -1,0 +1,126 @@
+{
+  "name": "10-duplicate-replays",
+  "story": "Unsorted input with exact replays that carry unrelated metadata.",
+  "input": {
+    "events": [
+      {
+        "id": 6,
+        "stream": "build-7",
+        "step": "deploy",
+        "seq": 6
+      },
+      {
+        "id": 1,
+        "stream": "build-7",
+        "step": "review",
+        "seq": 1
+      },
+      {
+        "id": 2,
+        "stream": "build-7",
+        "step": "test",
+        "seq": 2
+      },
+      {
+        "id": 1,
+        "stream": "build-7",
+        "step": "review",
+        "seq": 1,
+        "note": "replayed by collector"
+      },
+      {
+        "id": 3,
+        "stream": "build-7",
+        "step": "deploy",
+        "seq": 3
+      },
+      {
+        "id": 4,
+        "stream": "build-7",
+        "step": "change",
+        "seq": 4
+      },
+      {
+        "id": 3,
+        "stream": "build-7",
+        "step": "deploy",
+        "seq": 3,
+        "host": "runner-b"
+      },
+      {
+        "id": 5,
+        "stream": "build-7",
+        "step": "test",
+        "seq": 5
+      },
+      {
+        "id": 6,
+        "stream": "build-7",
+        "step": "deploy",
+        "seq": 6,
+        "attempt": 2
+      }
+    ],
+    "policy": {
+      "scope": "build-7",
+      "complete": true,
+      "rules": [
+        {
+          "id": "release",
+          "before": "deploy",
+          "require": [
+            "test",
+            "review"
+          ],
+          "reset": "change"
+        }
+      ]
+    },
+    "missing": []
+  },
+  "window": {
+    "complete": true,
+    "checks": [
+      {
+        "rule": "release",
+        "trigger": 3,
+        "reset": null,
+        "evidence": [
+          {
+            "step": "test",
+            "id": 2
+          },
+          {
+            "step": "review",
+            "id": 1
+          }
+        ],
+        "missing": [],
+        "status": "observed",
+        "hidden": null
+      },
+      {
+        "rule": "release",
+        "trigger": 6,
+        "reset": 4,
+        "evidence": [
+          {
+            "step": "test",
+            "id": 5
+          }
+        ],
+        "missing": [
+          "review"
+        ],
+        "status": "gap",
+        "hidden": null
+      }
+    ],
+    "untriggered": [],
+    "undetermined": [],
+    "coverage": {
+      "missing": []
+    }
+  },
+  "exit": 1
+}

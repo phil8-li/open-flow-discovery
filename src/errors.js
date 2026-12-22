@@ -1,0 +1,53 @@
+// Every error message is a fixed string from this table. Never build a message from caller input:
+// identifiers, steps and payloads must not reach logs through an exception (trust boundary).
+const CODES = new Map([
+  ['invalid input', 'ERR_INVALID_INPUT'],
+  ['invalid stream', 'ERR_INVALID_STREAM'],
+  ['conflicting replay', 'ERR_CONFLICTING_REPLAY'],
+  ['ambiguous sequence', 'ERR_AMBIGUOUS_SEQUENCE'],
+  ['invalid plan', 'ERR_INVALID_PLAN'],
+  ['invalid policy', 'ERR_INVALID_POLICY'],
+  ['unknown rule field', 'ERR_UNKNOWN_RULE_FIELD'],
+  ['invalid rule', 'ERR_INVALID_RULE'],
+  ['evaluation limit', 'ERR_EVALUATION_LIMIT'],
+  ['invalid options', 'ERR_INVALID_OPTIONS'],
+  ['invalid range', 'ERR_INVALID_RANGE'],
+  ['range limit', 'ERR_RANGE_LIMIT'],
+  ['event inside missing range', 'ERR_EVENT_IN_MISSING_RANGE'],
+  ['check limit', 'ERR_CHECK_LIMIT'],
+  ['output limit', 'ERR_OUTPUT_LIMIT'],
+  ['invalid report', 'ERR_INVALID_REPORT'],
+  ['invalid snapshot', 'ERR_INVALID_SNAPSHOT'],
+  ['snapshot version', 'ERR_SNAPSHOT_VERSION'],
+  ['snapshot stream mismatch', 'ERR_SNAPSHOT_STREAM'],
+  ['policy version mismatch', 'ERR_POLICY_VERSION'],
+  ['policy digest mismatch', 'ERR_POLICY_DIGEST'],
+  ['stale event', 'ERR_STALE_EVENT'],
+  ['stale range', 'ERR_STALE_RANGE'],
+])
+
+export class FlowError extends Error {
+  constructor(message) {
+    const code = CODES.get(message)
+    if (code === undefined) throw new TypeError('unregistered error message')
+    super(message)
+    Object.defineProperty(this, 'code', {value: code, enumerable: true})
+  }
+}
+Object.defineProperty(FlowError.prototype, 'name', {value: 'FlowError'})
+
+export function fail(message) {
+  throw new FlowError(message)
+}
+
+// Run a public entry point. Known failures pass through unchanged; anything else (a throwing getter,
+// a revoked proxy, a stack overflow on hostile nesting) becomes a fixed message, so no caller text
+// can leak through an unexpected exception.
+export function guard(run, fallback = 'invalid input') {
+  try {
+    return run()
+  } catch (error) {
+    if (error instanceof FlowError) throw error
+    throw new FlowError(fallback)
+  }
+}

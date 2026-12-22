@@ -16,7 +16,9 @@ An edit follows a successful deployment. No later deployment occurs. Keep the ol
 
 - **FL-04** Preserve discover for linear consumers. CLI exit 0 requires full coverage, every current trigger and no historical gaps. Return 1 for review and 2 for invalid input.
 
-## Open deliverables
+## Milestones 05 to 07
+
+Status: implemented and tested on the review branch `feat/fl-05-07` (version 0.4.0). Not merged, not released. Human review and approval are still required.
 
 ### FL-05 | Coverage intervals
 
@@ -24,17 +26,36 @@ Add a separate inspectWindow API with closed sequence ranges for missing coverag
 
 Acceptance test — A gap that could hide a reset forces unknown. A later explicit reset with all fresh evidence restores confidence for the new cycle only. Test adjacent, overlapping and invalid ranges.
 
+Delivered behavior:
+
+- `inspectWindow(events, policy, {missing, maxChecks})`. `missing` lists closed ranges `[start, end]` of sequence numbers whose events are lost. Outside those ranges, coverage is complete. inspect and discover are unchanged.
+- A check is `unknown` when a lost event could change any field of it: the reset witness, an evidence witness, the missing list or the status. Its `hidden` field names the latest such range, clipped to the check. For a rule with a reset, that is any lost sequence after the latest observed reset and before the trigger. So a gap that could hide a reset makes every later trigger of the cycle unknown, until an explicit reset after the gap starts a new, fully covered cycle. Earlier checks stay unknown.
+- `untriggered` lists rules that are pending in every completion of the gaps. `undetermined` lists rules that a lost trigger or reset could flip.
+- Ranges are merged when they overlap or touch. A range must be a pair of safe integers with `0 <= start <= end`. At most 10,000 ranges are accepted per declared list, counted before merging (`range limit`). An observed event inside a missing range is rejected (`event inside missing range`): a sequence number with an observed event is not lost.
+
 ### FL-06 | Bounded output
 
 Introduce explicit maximum encoded bytes and checkpoint limits for the CLI before materializing large reports.
 
 Acceptance test — A 1 MiB input that repeats a long identifier must fail deterministically without partial JSON when the output budget is exceeded.
 
+Delivered behavior:
+
+- CLI flags `--max-output-bytes N` (default 16 MiB, at most 256 MiB, counts the final newline) and `--max-checks N` (default and at most 100,000). API options with the same ranges: `maxChecks` (1 to 100,000) on inspectWindow and resumeInspect, `maxOutputBytes` (0 to 256 MiB) on `encodeReport`.
+- The check limit stops evaluation before a larger report exists. The byte budget is checked by an exact size measurement that builds no output text and stops at the first value over the budget; a string longer than the remaining budget fails before it is scanned. Only a report that fits is serialized.
+- When a limit is exceeded, the CLI exits 2, writes nothing to stdout and writes a fixed message to stderr. The 1 MiB input ceiling and the exit codes stay.
+
 ### FL-07 | Incremental replay
 
 Define a versioned snapshot and pure resume function carrying last sequence, per-rule state and coverage.
 
 Acceptance test — Split each example at every boundary. Combined checks must equal batch output. Reject wrong policy versions and cross-stream snapshots.
+
+Delivered behavior:
+
+- `createSnapshot(policy)` and `resumeInspect(snapshot, events, policy, options)`. The snapshot is plain JSON with `snapshotVersion: 1`, the stream, the policy version and SHA-256 digest, `lastSeq`, the last event, the latest relevant event per rule and the merged missing ranges.
+- The concatenated checks of any split equal the batch checks of inspectWindow; the final untriggered, undetermined and coverage are equal too, and the final snapshot does not depend on the split.
+- Rejected: a wrong snapshot version, a wrong policy version or digest, a snapshot of another stream, events at or below `lastSeq` that the snapshot cannot prove identical, ranges that would change already emitted checks, and malformed snapshots. An exact replay of a retained event is a no-op. A conflict with a retained event fails with the same message and precedence as the batch.
 
 ## Non-functional requirements
 
@@ -43,3 +64,18 @@ Acceptance test — Split each example at every boundary. Combined checks must e
 - Distinguish incomplete evidence from a verified success. No output authorizes a real-world action.
 - Keep documented public contracts compatible. Specify migration behavior and old fixtures before introducing incompatible schema changes.
 - Publish benchmark input sizes, runtime, environment, memory observations and limitations before making performance claims.
+
+## Requirement-to-test matrix
+
+Test names are exact. `index.test.js` holds the original 0.3 tests, unchanged. `fixtures/` holds the hand-computed positive and negative cases.
+
+| ID | Status | Tests |
+| --- | --- | --- |
+| FL-01 | Regression pass | index.test.js: reject mixed streams, ambiguous order and conflicting replays; replay is idempotent and payloads are not copied. tests/hardening.test.js: differential: inspect and discover equal 0.3.0 on random valid and invalid inputs. Fixtures negative/11 to 13, positive/10. tests/snapshot.test.js: rejects regressive sequence numbers; an exact replay is idempotent |
+| FL-02 | Regression pass | index.test.js: parallel prerequisites and reset per occurrence; a later review never retroactively fixes a gap; rules sharing a trigger can have independent reset boundaries; compare all short histories with an independent reverse scan. Fixture positive/04 |
+| FL-03 | Regression pass | index.test.js: incomplete coverage never passes even with evidence; reset after last checkpoint leaves the current cycle pending; no checkpoint is distinct from a successful check. Fixtures positive/03, positive/12 |
+| FL-04 | Regression pass | index.test.js: sort, deduplicate and distinguish incomplete coverage; identify unexpected steps and rework; CLI has separate success, review, and invalid outcomes. tests/output.test.js: CLI: without missing ranges the output is byte-identical to the 0.3 CLI; CLI: fixtures give their documented exit codes and reports; unknown input keys fail |
+| FL-05 | Implemented, pending review | tests/window.test.js: FL-05 regression: inspect cannot express lost sequences, inspectWindow can; FL-05 positive fixtures match their hand-computed reports; FL-05 negative fixtures fail with their documented message; a gap that could hide a reset forces unknown; an explicit reset restores the new cycle only; reset after the last checkpoint: untriggered with full coverage, undetermined with a later gap; adjacent, overlapping, nested and duplicate ranges merge deterministically; property: normalizeRanges equals a brute-force set of sequence numbers; invalid ranges and options are rejected before any result; an observed event inside a declared missing range is rejected at every position; without ranges, inspectWindow equals inspect on every fixture and random history; oracle: statuses, hidden ranges and pending rules match every completion of the gaps; maxChecks fails the call before a larger report exists; inspectWindow output is deeply frozen and frozen inputs are accepted unchanged; the range limit counts the declared ranges before merging, and the merged result too; strict policy validation reports rule errors before a blank scope, as inspect does; maxChecks above LIMITS.maxChecks is rejected, as the CLI flag is |
+| FL-06 | Implemented, pending review | tests/output.test.js: FL-06 acceptance: a 1 MiB input repeating a long identifier fails with exit 2 and no stdout; CLI: --max-checks fails before any report is built; CLI: the output budget is exact and counts the final newline; CLI: flags are validated and never echoed; CLI: the input ceiling stays 1 MiB; oracle: utf8Length equals Buffer.byteLength on random strings with surrogates; oracle: encodedLength equals the UTF-8 size of JSON.stringify for random JSON values; encodeReport returns JSON.stringify exactly within budget and fails one byte below; encodeReport stops measuring early: a huge report is never serialized; encodeReport and encodedLength reject values JSON cannot represent exactly; encode options are validated; encodeReport rejects a string that cannot fit without scanning it; property: encodeReport fits at exactly its encoded size and fails one byte below |
+| FL-07 | Implemented, pending review | tests/snapshot.test.js: FL-07 acceptance: every fixture split at every boundary equals the batch report; streaming one event at a time through a stored text snapshot equals the batch report; property: random histories with replays and gaps equal the batch at every split; golden v1 snapshots stay byte-stable, and v1 fixtures resume; policyDigest is the SHA-256 of the RFC 8785 canonical policy and ignores key order; rejects a wrong snapshot version; rejects a wrong policy version and a changed policy digest; rejects cross-stream snapshots and cross-stream events; rejects regressive sequence numbers; an exact replay is idempotent; stale ranges are rejected; re-declared carried ranges and future ranges are accepted; malformed snapshots are rejected; the schema catches the structural cases; negative fixtures fail the same way through one resume; documented limitation: id reuse across calls is detected only against retained events; snapshot APIs: outputs are deeply frozen, frozen inputs work, maxChecks applies per call; snapshot checks run in order: format, version, then the exact key set; a resume reports conflicts with retained events with the batch message and precedence; property: a resume fails as the batch does, unless it must report a stale event |
+| Cross-cutting | Pass | tests/hardening.test.js: no API writes to deep-frozen inputs; a polluted Object.prototype cannot supply fields; errors never contain caller identifiers or source text; unexpected exceptions from hostile objects become a fixed message; sparse arrays are rejected instead of leaking undefined steps; every failure is a FlowError with a stable code; messages cannot be forged; a polluted prototype cannot fill holes in caller arrays; negative zero is normalized to 0 in every output. Installed consumer: scripts/consumer-check.mjs |

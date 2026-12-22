@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:open-flow-discovery:snapshot:1",
+  "title": "Open Flow Discovery snapshot, version 1",
+  "description": "Structure only. resumeInspect also checks the invariants in docs/ARCHITECTURE.md: canonical ranges, one event per sequence number and id, no reference after lastSeq or inside a missing range, and agreement between rules that share a step.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "snapshotVersion", "stream", "policyVersion", "policyDigest", "lastSeq", "last", "rules", "coverage"],
+  "properties": {
+    "format": {"const": "open-flow-discovery/snapshot"},
+    "snapshotVersion": {"const": 1},
+    "stream": {"$ref": "#/$defs/code"},
+    "policyVersion": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/code"}, {"$ref": "#/$defs/seq"}]},
+    "policyDigest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "lastSeq": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/seq"}]},
+    "last": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "step", "seq"],
+          "properties": {"id": {"$ref": "#/$defs/key"}, "step": {"$ref": "#/$defs/code"}, "seq": {"$ref": "#/$defs/seq"}}
+        }
+      ]
+    },
+    "rules": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/ruleState"}},
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["missing"],
+      "properties": {"missing": {"type": "array", "maxItems": 10000, "items": {"$ref": "#/$defs/range"}}}
+    }
+  },
+  "$defs": {
+    "code": {"type": "string", "pattern": "\\S"},
+    "seq": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+    "key": {"anyOf": [{"$ref": "#/$defs/code"}, {"type": "integer", "minimum": 1, "maximum": 9007199254740991}]},
+    "ref": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "seq"],
+          "properties": {"id": {"$ref": "#/$defs/key"}, "seq": {"$ref": "#/$defs/seq"}}
+        }
+      ]
+    },
+    "range": {"type": "array", "minItems": 2, "maxItems": 2, "prefixItems": [{"$ref": "#/$defs/seq"}, {"$ref": "#/$defs/seq"}]},
+    "ruleState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule", "trigger", "reset", "require"],
+      "properties": {
+        "rule": {"$ref": "#/$defs/code"},
+        "trigger": {"$ref": "#/$defs/ref"},
+        "reset": {"$ref": "#/$defs/ref"},
+        "require": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/ref"}}
+      }
+    }
+  }
+}

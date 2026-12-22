@@ -1,19 +1,32 @@
 #!/usr/bin/env node
-import { inspect } from './index.js'
-const chunks = []
-let bytes = 0
-try {
-  for await (const chunk of process.stdin) {
-    bytes += chunk.length
-    if (bytes > 1024 * 1024) throw new Error()
-    chunks.push(chunk)
+// flow-check: read one JSON object from stdin, write one JSON report or nothing.
+// Exit 0: every rule triggered after its latest reset, all checks observed, full coverage.
+// Exit 1: review needed. Exit 2: invalid arguments or input, or a check or output limit exceeded.
+import {parseFlags, runCli} from './src/cli-core.js'
+import {LIMITS} from './src/limits.js'
+
+const argv = process.argv.slice(2)
+let input = null
+const flags = parseFlags(argv)
+if (flags !== null && !flags.help) {
+  const chunks = []
+  let bytes = 0
+  let overflow = false
+  try {
+    for await (const chunk of process.stdin) {
+      bytes += chunk.length
+      if (bytes > LIMITS.maxInputBytes) {
+        overflow = true
+        break
+      }
+      chunks.push(chunk)
+    }
+  } catch {
+    overflow = true
   }
-  const {events, policy} = JSON.parse(Buffer.concat(chunks).toString())
-  const report = inspect(events,policy)
-  console.log(JSON.stringify(report,null,2))
-  if (!report.complete || report.untriggered.length || report.checks.some(c=>c.status!=='observed'))
-    process.exitCode = 1
-} catch {
-  console.error('Invalid input. Provide a single JSON object up to 1 MiB with events and policy.')
-  process.exitCode = 2
+  input = overflow ? null : Buffer.concat(chunks)
 }
+const {exitCode, stdout, stderr} = runCli(argv, input)
+if (stdout) process.stdout.write(stdout)
+if (stderr) process.stderr.write(stderr)
+process.exitCode = exitCode

@@ -1,0 +1,150 @@
+{
+  "name": "05-gap-hides-reset",
+  "story": "Sequences 4 and 5 are lost. A hidden change could reset the cycle, so deployment 6 is unknown. The explicit change at 7 and fresh evidence restore confidence for deployment 10 only.",
+  "input": {
+    "events": [
+      {
+        "id": 1,
+        "stream": "build-7",
+        "step": "review",
+        "seq": 1
+      },
+      {
+        "id": 2,
+        "stream": "build-7",
+        "step": "test",
+        "seq": 2
+      },
+      {
+        "id": 3,
+        "stream": "build-7",
+        "step": "deploy",
+        "seq": 3
+      },
+      {
+        "id": 6,
+        "stream": "build-7",
+        "step": "deploy",
+        "seq": 6
+      },
+      {
+        "id": 7,
+        "stream": "build-7",
+        "step": "change",
+        "seq": 7
+      },
+      {
+        "id": 8,
+        "stream": "build-7",
+        "step": "review",
+        "seq": 8
+      },
+      {
+        "id": 9,
+        "stream": "build-7",
+        "step": "test",
+        "seq": 9
+      },
+      {
+        "id": 10,
+        "stream": "build-7",
+        "step": "deploy",
+        "seq": 10
+      }
+    ],
+    "policy": {
+      "scope": "build-7",
+      "complete": true,
+      "rules": [
+        {
+          "id": "release",
+          "before": "deploy",
+          "require": [
+            "test",
+            "review"
+          ],
+          "reset": "change"
+        }
+      ]
+    },
+    "missing": [
+      [
+        4,
+        5
+      ]
+    ]
+  },
+  "window": {
+    "complete": true,
+    "checks": [
+      {
+        "rule": "release",
+        "trigger": 3,
+        "reset": null,
+        "evidence": [
+          {
+            "step": "test",
+            "id": 2
+          },
+          {
+            "step": "review",
+            "id": 1
+          }
+        ],
+        "missing": [],
+        "status": "observed",
+        "hidden": null
+      },
+      {
+        "rule": "release",
+        "trigger": 6,
+        "reset": null,
+        "evidence": [
+          {
+            "step": "test",
+            "id": 2
+          },
+          {
+            "step": "review",
+            "id": 1
+          }
+        ],
+        "missing": [],
+        "status": "unknown",
+        "hidden": [
+          4,
+          5
+        ]
+      },
+      {
+        "rule": "release",
+        "trigger": 10,
+        "reset": 7,
+        "evidence": [
+          {
+            "step": "test",
+            "id": 9
+          },
+          {
+            "step": "review",
+            "id": 8
+          }
+        ],
+        "missing": [],
+        "status": "observed",
+        "hidden": null
+      }
+    ],
+    "untriggered": [],
+    "undetermined": [],
+    "coverage": {
+      "missing": [
+        [
+          4,
+          5
+        ]
+      ]
+    }
+  },
+  "exit": 1
+}

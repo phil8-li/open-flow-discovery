@@ -1,0 +1,219 @@
+{
+  "name": "11-warehouse-reseal",
+  "story": "Warehouse: every reseal needs a fresh scan and weighing since the last opening; every shipment needs a label. Sequence 7 is lost.",
+  "input": {
+    "events": [
+      {
+        "id": "e0",
+        "stream": "dock-3",
+        "step": "label",
+        "seq": 0
+      },
+      {
+        "id": "e1",
+        "stream": "dock-3",
+        "step": "scan",
+        "seq": 1
+      },
+      {
+        "id": "e2",
+        "stream": "dock-3",
+        "step": "weigh",
+        "seq": 2
+      },
+      {
+        "id": "e3",
+        "stream": "dock-3",
+        "step": "reseal",
+        "seq": 3
+      },
+      {
+        "id": "e4",
+        "stream": "dock-3",
+        "step": "open",
+        "seq": 4
+      },
+      {
+        "id": "e5",
+        "stream": "dock-3",
+        "step": "scan",
+        "seq": 5
+      },
+      {
+        "id": "e6",
+        "stream": "dock-3",
+        "step": "reseal",
+        "seq": 6
+      },
+      {
+        "id": "e8",
+        "stream": "dock-3",
+        "step": "ship",
+        "seq": 8
+      },
+      {
+        "id": "e9",
+        "stream": "dock-3",
+        "step": "label",
+        "seq": 9
+      },
+      {
+        "id": "e10",
+        "stream": "dock-3",
+        "step": "open",
+        "seq": 10
+      },
+      {
+        "id": "e11",
+        "stream": "dock-3",
+        "step": "scan",
+        "seq": 11
+      },
+      {
+        "id": "e12",
+        "stream": "dock-3",
+        "step": "weigh",
+        "seq": 12
+      },
+      {
+        "id": "e13",
+        "stream": "dock-3",
+        "step": "reseal",
+        "seq": 13
+      },
+      {
+        "id": "e14",
+        "stream": "dock-3",
+        "step": "ship",
+        "seq": 14
+      }
+    ],
+    "policy": {
+      "scope": "dock-3",
+      "complete": true,
+      "rules": [
+        {
+          "id": "reseal",
+          "before": "reseal",
+          "require": [
+            "scan",
+            "weigh"
+          ],
+          "reset": "open"
+        },
+        {
+          "id": "dispatch",
+          "before": "ship",
+          "require": [
+            "label"
+          ]
+        }
+      ]
+    },
+    "missing": [
+      [
+        7,
+        7
+      ]
+    ]
+  },
+  "window": {
+    "complete": true,
+    "checks": [
+      {
+        "rule": "reseal",
+        "trigger": "e3",
+        "reset": null,
+        "evidence": [
+          {
+            "step": "scan",
+            "id": "e1"
+          },
+          {
+            "step": "weigh",
+            "id": "e2"
+          }
+        ],
+        "missing": [],
+        "status": "observed",
+        "hidden": null
+      },
+      {
+        "rule": "reseal",
+        "trigger": "e6",
+        "reset": "e4",
+        "evidence": [
+          {
+            "step": "scan",
+            "id": "e5"
+          }
+        ],
+        "missing": [
+          "weigh"
+        ],
+        "status": "gap",
+        "hidden": null
+      },
+      {
+        "rule": "dispatch",
+        "trigger": "e8",
+        "reset": null,
+        "evidence": [
+          {
+            "step": "label",
+            "id": "e0"
+          }
+        ],
+        "missing": [],
+        "status": "unknown",
+        "hidden": [
+          7,
+          7
+        ]
+      },
+      {
+        "rule": "reseal",
+        "trigger": "e13",
+        "reset": "e10",
+        "evidence": [
+          {
+            "step": "scan",
+            "id": "e11"
+          },
+          {
+            "step": "weigh",
+            "id": "e12"
+          }
+        ],
+        "missing": [],
+        "status": "observed",
+        "hidden": null
+      },
+      {
+        "rule": "dispatch",
+        "trigger": "e14",
+        "reset": null,
+        "evidence": [
+          {
+            "step": "label",
+            "id": "e9"
+          }
+        ],
+        "missing": [],
+        "status": "observed",
+        "hidden": null
+      }
+    ],
+    "untriggered": [],
+    "undetermined": [],
+    "coverage": {
+      "missing": [
+        [
+          7,
+          7
+        ]
+      ]
+    }
+  },
+  "exit": 1
+}

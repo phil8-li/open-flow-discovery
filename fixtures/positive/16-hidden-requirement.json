@@ -1,0 +1,76 @@
+{
+  "name": "16-hidden-requirement",
+  "story": "The missing test could be the lost sequence 2, so the gap is unknown, not a confirmed gap.",
+  "input": {
+    "events": [
+      {
+        "id": 1,
+        "stream": "build-7",
+        "step": "review",
+        "seq": 1
+      },
+      {
+        "id": 3,
+        "stream": "build-7",
+        "step": "deploy",
+        "seq": 3
+      }
+    ],
+    "policy": {
+      "scope": "build-7",
+      "complete": true,
+      "rules": [
+        {
+          "id": "release",
+          "before": "deploy",
+          "require": [
+            "test",
+            "review"
+          ],
+          "reset": "change"
+        }
+      ]
+    },
+    "missing": [
+      [
+        2,
+        2
+      ]
+    ]
+  },
+  "window": {
+    "complete": true,
+    "checks": [
+      {
+        "rule": "release",
+        "trigger": 3,
+        "reset": null,
+        "evidence": [
+          {
+            "step": "review",
+            "id": 1
+          }
+        ],
+        "missing": [
+          "test"
+        ],
+        "status": "unknown",
+        "hidden": [
+          2,
+          2
+        ]
+      }
+    ],
+    "untriggered": [],
+    "undetermined": [],
+    "coverage": {
+      "missing": [
+        [
+          2,
+          2
+        ]
+      ]
+    }
+  },
+  "exit": 1
+}

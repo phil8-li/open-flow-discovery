@@ -1,0 +1,90 @@
+{
+  "name": "15-gap-inside-cycle",
+  "story": "A lost sequence after the explicit change and before the deployment makes the check unknown.",
+  "input": {
+    "events": [
+      {
+        "id": 1,
+        "stream": "build-7",
+        "step": "change",
+        "seq": 1
+      },
+      {
+        "id": 2,
+        "stream": "build-7",
+        "step": "review",
+        "seq": 2
+      },
+      {
+        "id": 4,
+        "stream": "build-7",
+        "step": "test",
+        "seq": 4
+      },
+      {
+        "id": 5,
+        "stream": "build-7",
+        "step": "deploy",
+        "seq": 5
+      }
+    ],
+    "policy": {
+      "scope": "build-7",
+      "complete": true,
+      "rules": [
+        {
+          "id": "release",
+          "before": "deploy",
+          "require": [
+            "test",
+            "review"
+          ],
+          "reset": "change"
+        }
+      ]
+    },
+    "missing": [
+      [
+        3,
+        3
+      ]
+    ]
+  },
+  "window": {
+    "complete": true,
+    "checks": [
+      {
+        "rule": "release",
+        "trigger": 5,
+        "reset": 1,
+        "evidence": [
+          {
+            "step": "test",
+            "id": 4
+          },
+          {
+            "step": "review",
+            "id": 2
+          }
+        ],
+        "missing": [],
+        "status": "unknown",
+        "hidden": [
+          3,
+          3
+        ]
+      }
+    ],
+    "untriggered": [],
+    "undetermined": [],
+    "coverage": {
+      "missing": [
+        [
+          3,
+          3
+        ]
+      ]
+    }
+  },
+  "exit": 1
+}

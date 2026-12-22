@@ -1,0 +1,83 @@
+{
+  "name": "08-trailing-gap-after-trigger",
+  "story": "A lost sequence after the last deployment could hide a reset.",
+  "input": {
+    "events": [
+      {
+        "id": 1,
+        "stream": "build-7",
+        "step": "review",
+        "seq": 1
+      },
+      {
+        "id": 2,
+        "stream": "build-7",
+        "step": "test",
+        "seq": 2
+      },
+      {
+        "id": 3,
+        "stream": "build-7",
+        "step": "deploy",
+        "seq": 3
+      }
+    ],
+    "policy": {
+      "scope": "build-7",
+      "complete": true,
+      "rules": [
+        {
+          "id": "release",
+          "before": "deploy",
+          "require": [
+            "test",
+            "review"
+          ],
+          "reset": "change"
+        }
+      ]
+    },
+    "missing": [
+      [
+        4,
+        4
+      ]
+    ]
+  },
+  "window": {
+    "complete": true,
+    "checks": [
+      {
+        "rule": "release",
+        "trigger": 3,
+        "reset": null,
+        "evidence": [
+          {
+            "step": "test",
+            "id": 2
+          },
+          {
+            "step": "review",
+            "id": 1
+          }
+        ],
+        "missing": [],
+        "status": "observed",
+        "hidden": null
+      }
+    ],
+    "untriggered": [],
+    "undetermined": [
+      "release"
+    ],
+    "coverage": {
+      "missing": [
+        [
+          4,
+          4
+        ]
+      ]
+    }
+  },
+  "exit": 1
+}
