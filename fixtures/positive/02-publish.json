@@ -1,0 +1,82 @@
+{
+  "name": "02-publish",
+  "story": "The README example: an edit resets the review requirement.",
+  "input": {
+    "events": [
+      {
+        "stream": "demo",
+        "id": 1,
+        "step": "review",
+        "seq": 0
+      },
+      {
+        "stream": "demo",
+        "id": 2,
+        "step": "publish",
+        "seq": 1
+      },
+      {
+        "stream": "demo",
+        "id": 3,
+        "step": "edit",
+        "seq": 2
+      },
+      {
+        "stream": "demo",
+        "id": 4,
+        "step": "publish",
+        "seq": 3
+      }
+    ],
+    "policy": {
+      "scope": "demo",
+      "complete": true,
+      "rules": [
+        {
+          "id": "publish-check",
+          "before": "publish",
+          "require": [
+            "review"
+          ],
+          "reset": "edit"
+        }
+      ]
+    }
+  },
+  "window": {
+    "complete": true,
+    "checks": [
+      {
+        "rule": "publish-check",
+        "trigger": 2,
+        "reset": null,
+        "evidence": [
+          {
+            "step": "review",
+            "id": 1
+          }
+        ],
+        "missing": [],
+        "status": "observed",
+        "hidden": null
+      },
+      {
+        "rule": "publish-check",
+        "trigger": 4,
+        "reset": 3,
+        "evidence": [],
+        "missing": [
+          "review"
+        ],
+        "status": "gap",
+        "hidden": null
+      }
+    ],
+    "untriggered": [],
+    "undetermined": [],
+    "coverage": {
+      "missing": []
+    }
+  },
+  "exit": 1
+}

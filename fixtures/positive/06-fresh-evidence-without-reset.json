@@ -1,0 +1,120 @@
+{
+  "name": "06-fresh-evidence-without-reset",
+  "story": "Documented ambiguous case: all evidence follows the gap but no explicit reset does. A hidden change could still be the cycle start, so the reset witness is uncertain and the check is unknown.",
+  "input": {
+    "events": [
+      {
+        "id": 1,
+        "stream": "build-7",
+        "step": "review",
+        "seq": 1
+      },
+      {
+        "id": 2,
+        "stream": "build-7",
+        "step": "test",
+        "seq": 2
+      },
+      {
+        "id": 3,
+        "stream": "build-7",
+        "step": "deploy",
+        "seq": 3
+      },
+      {
+        "id": 6,
+        "stream": "build-7",
+        "step": "review",
+        "seq": 6
+      },
+      {
+        "id": 7,
+        "stream": "build-7",
+        "step": "test",
+        "seq": 7
+      },
+      {
+        "id": 8,
+        "stream": "build-7",
+        "step": "deploy",
+        "seq": 8
+      }
+    ],
+    "policy": {
+      "scope": "build-7",
+      "complete": true,
+      "rules": [
+        {
+          "id": "release",
+          "before": "deploy",
+          "require": [
+            "test",
+            "review"
+          ],
+          "reset": "change"
+        }
+      ]
+    },
+    "missing": [
+      [
+        4,
+        5
+      ]
+    ]
+  },
+  "window": {
+    "complete": true,
+    "checks": [
+      {
+        "rule": "release",
+        "trigger": 3,
+        "reset": null,
+        "evidence": [
+          {
+            "step": "test",
+            "id": 2
+          },
+          {
+            "step": "review",
+            "id": 1
+          }
+        ],
+        "missing": [],
+        "status": "observed",
+        "hidden": null
+      },
+      {
+        "rule": "release",
+        "trigger": 8,
+        "reset": null,
+        "evidence": [
+          {
+            "step": "test",
+            "id": 7
+          },
+          {
+            "step": "review",
+            "id": 6
+          }
+        ],
+        "missing": [],
+        "status": "unknown",
+        "hidden": [
+          4,
+          5
+        ]
+      }
+    ],
+    "untriggered": [],
+    "undetermined": [],
+    "coverage": {
+      "missing": [
+        [
+          4,
+          5
+        ]
+      ]
+    }
+  },
+  "exit": 1
+}

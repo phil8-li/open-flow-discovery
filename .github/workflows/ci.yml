@@ -1,0 +1,33 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Versions
+        run: node --version && npm --version
+      - run: npm ci
+      - run: npm test
+      - run: node example.mjs
+      - name: Pack
+        run: npm pack --pack-destination "$RUNNER_TEMP"
+      - name: Installed consumer (packed file audit, README smoke test, CLI, strict NodeNext typecheck)
+        run: node scripts/consumer-check.mjs --tarball "$RUNNER_TEMP"/open-flow-discovery-*.tgz --typescript 5.8.3
+      - name: Repository stays clean
+        run: test -z "$(git status --porcelain)"

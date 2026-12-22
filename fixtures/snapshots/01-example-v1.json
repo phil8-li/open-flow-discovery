@@ -1,0 +1,16 @@
+{
+  "source": "positive/01-example.json",
+  "snapshot": {
+    "format": "open-flow-discovery/snapshot",
+    "snapshotVersion": 1,
+    "stream": "build-7",
+    "policyVersion": null,
+    "policyDigest": "sha256:fa5c12e0ed73304828b0b29698efd427d6d4c9149b820d904b674e17390d1cfe",
+    "lastSeq": 6,
+    "last": {"id": 6, "step": "deploy", "seq": 6},
+    "rules": [
+      {"rule": "release", "trigger": {"id": 6, "seq": 6}, "reset": {"id": 4, "seq": 4}, "require": [{"id": 5, "seq": 5}, {"id": 1, "seq": 1}]}
+    ],
+    "coverage": {"missing": []}
+  }
+}

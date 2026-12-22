@@ -1,0 +1,135 @@
+{
+  "name": "09-adjacent-overlapping-ranges",
+  "story": "Adjacent and overlapping ranges merge into [4, 8]. The explicit change at 10 isolates deployment 13 from the gap.",
+  "input": {
+    "events": [
+      {
+        "id": 1,
+        "stream": "build-7",
+        "step": "review",
+        "seq": 1
+      },
+      {
+        "id": 2,
+        "stream": "build-7",
+        "step": "test",
+        "seq": 2
+      },
+      {
+        "id": 3,
+        "stream": "build-7",
+        "step": "deploy",
+        "seq": 3
+      },
+      {
+        "id": 10,
+        "stream": "build-7",
+        "step": "change",
+        "seq": 10
+      },
+      {
+        "id": 11,
+        "stream": "build-7",
+        "step": "test",
+        "seq": 11
+      },
+      {
+        "id": 12,
+        "stream": "build-7",
+        "step": "review",
+        "seq": 12
+      },
+      {
+        "id": 13,
+        "stream": "build-7",
+        "step": "deploy",
+        "seq": 13
+      }
+    ],
+    "policy": {
+      "scope": "build-7",
+      "complete": true,
+      "rules": [
+        {
+          "id": "release",
+          "before": "deploy",
+          "require": [
+            "test",
+            "review"
+          ],
+          "reset": "change"
+        }
+      ]
+    },
+    "missing": [
+      [
+        6,
+        7
+      ],
+      [
+        4,
+        5
+      ],
+      [
+        5,
+        6
+      ],
+      [
+        8,
+        8
+      ]
+    ]
+  },
+  "window": {
+    "complete": true,
+    "checks": [
+      {
+        "rule": "release",
+        "trigger": 3,
+        "reset": null,
+        "evidence": [
+          {
+            "step": "test",
+            "id": 2
+          },
+          {
+            "step": "review",
+            "id": 1
+          }
+        ],
+        "missing": [],
+        "status": "observed",
+        "hidden": null
+      },
+      {
+        "rule": "release",
+        "trigger": 13,
+        "reset": 10,
+        "evidence": [
+          {
+            "step": "test",
+            "id": 11
+          },
+          {
+            "step": "review",
+            "id": 12
+          }
+        ],
+        "missing": [],
+        "status": "observed",
+        "hidden": null
+      }
+    ],
+    "untriggered": [],
+    "undetermined": [],
+    "coverage": {
+      "missing": [
+        [
+          4,
+          8
+        ]
+      ]
+    }
+  },
+  "exit": 1
+}

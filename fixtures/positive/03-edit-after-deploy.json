@@ -1,0 +1,79 @@
+{
+  "name": "03-edit-after-deploy",
+  "story": "Acceptance story: an edit follows a successful deployment and no later deployment occurs.",
+  "input": {
+    "events": [
+      {
+        "id": 1,
+        "stream": "build-7",
+        "step": "review",
+        "seq": 1
+      },
+      {
+        "id": 2,
+        "stream": "build-7",
+        "step": "test",
+        "seq": 2
+      },
+      {
+        "id": 3,
+        "stream": "build-7",
+        "step": "deploy",
+        "seq": 3
+      },
+      {
+        "id": 4,
+        "stream": "build-7",
+        "step": "change",
+        "seq": 4
+      }
+    ],
+    "policy": {
+      "scope": "build-7",
+      "complete": true,
+      "rules": [
+        {
+          "id": "release",
+          "before": "deploy",
+          "require": [
+            "test",
+            "review"
+          ],
+          "reset": "change"
+        }
+      ]
+    },
+    "missing": []
+  },
+  "window": {
+    "complete": true,
+    "checks": [
+      {
+        "rule": "release",
+        "trigger": 3,
+        "reset": null,
+        "evidence": [
+          {
+            "step": "test",
+            "id": 2
+          },
+          {
+            "step": "review",
+            "id": 1
+          }
+        ],
+        "missing": [],
+        "status": "observed",
+        "hidden": null
+      }
+    ],
+    "untriggered": [
+      "release"
+    ],
+    "undetermined": [],
+    "coverage": {
+      "missing": []
+    }
+  },
+  "exit": 1
+}

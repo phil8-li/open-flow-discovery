@@ -1,0 +1,17 @@
+{
+  "source": "positive/11-warehouse-reseal.json",
+  "snapshot": {
+    "format": "open-flow-discovery/snapshot",
+    "snapshotVersion": 1,
+    "stream": "dock-3",
+    "policyVersion": null,
+    "policyDigest": "sha256:b78e0d8184ae36d1201a3a85945310635278f8724483b4ecae10e26e2d25a0b8",
+    "lastSeq": 14,
+    "last": {"id": "e14", "step": "ship", "seq": 14},
+    "rules": [
+      {"rule": "reseal", "trigger": {"id": "e13", "seq": 13}, "reset": {"id": "e10", "seq": 10}, "require": [{"id": "e11", "seq": 11}, {"id": "e12", "seq": 12}]},
+      {"rule": "dispatch", "trigger": {"id": "e14", "seq": 14}, "reset": null, "require": [{"id": "e9", "seq": 9}]}
+    ],
+    "coverage": {"missing": [[7, 7]]}
+  }
+}
