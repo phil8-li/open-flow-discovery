@@ -6,10 +6,12 @@ Added:
 
 - Optional asynchronous exact identity index (`asyncIdentityIndex`) for `openFlow`, with batched `getMany` and `commit`, `indexTimeoutMs`, cancellation `signal`, `createMemoryAsyncIdentityIndex`, and `ERR_CONCURRENT_WRITE` for compare-and-set / conditional-put multi-writer conflicts (FL-13).
 - Compare-and-set batch context (`{batch, expectedBatch}`) passed to `FlowStore.append` and `FlowStore.checkpoint` and enforced by `createMemoryStore` (FL-13).
+- `scripts/browser-check.mjs` and the `browsers` workflow drive the demo in Chromium, Firefox and WebKit. Repository only, not packed (FL-11).
 
 Fixed:
 
 - FL-11 demo accessibility: restored keyboard focus after editing, repairing, undoing, resolving a replay conflict, loading a sample, opening a file from the empty or failure panel, and resizing; replaced the visually-hidden file input tab stop with a native button; hid decorative header/footer SVG icons from assistive technology; added `type="button"` on tabs, landmark label on `#summary`, `aria-describedby` for reset boundaries and unavailable edit action, and keyboard-scrollable region labels for raw data and comparison tables (FL-11 review).
+- FL-11 demo: a change of the window size keeps focus and opened data; long names without a space no longer widen the page; another proposed rule, the timestamp switch and "Start again" are announced; the list no longer offers a file that was closed.
 
 Unchanged: `discover`, `inspect`, `inspectWindow`, `normalizeRanges`, `encodeReport`, `encodedLength`, `createSnapshot`, `resumeInspect`, `policyDigest`, `analyzeFlow`, `comparePolicies`, `rollbackTo`, synchronous `identityIndex`, `createFileStore`, and the CLI.
 

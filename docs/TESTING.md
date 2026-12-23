@@ -82,7 +82,31 @@ Run on 2026-12-23, macOS arm64, on clean-clone gates for Node.js 22.12.0, 22 and
 - `node --expose-gc scripts/bench.mjs async-identity-index-local` (Node.js 22.23.5): 3 trials, 2 calls per batch, 0 `unknown` checks, p50 0.3 ms, p95 0.7–0.8 ms, max 3.2–3.3 ms, peak heap 12.1–12.2 MiB, peak RSS 65 MiB, snapshot 763 bytes.
 - `node --expose-gc scripts/bench.mjs async-identity-index-remote` (Node.js 22.23.5): 3 trials, 2 calls per batch, 0 `unknown` checks, p50 10.5–10.9 ms, p95 18.3–20.0 ms, max 24.9–25.2 ms, peak heap 11.5 MiB, peak RSS 63–64 MiB, snapshot 763 bytes.
 
-**Untested environments.** Baseline 0.5.0 passed GitHub Actions CI on `ubuntu-latest` on 2026-12-23 (`9efe062`). Version 0.6.0 was verified locally on macOS arm64; Windows, GitHub Actions CI on `feat/fl-13-async-identity-index`, headless Firefox (blocked by macOS sandbox launch failure in the local Playwright browser rig), native Safari, and real assistive technology (VoiceOver, NVDA, JAWS) were not tested.
+### Demo in browsers
+
+`scripts/browser-check.mjs` drives the demo through `demo/serve.mjs`. It is checkout tooling, not packed, and not part of `npm test`. Playwright and axe-core stay outside the repository:
+
+~~~sh
+npm install --prefix /tmp/browsers playwright@1.53.0 axe-core@4.10.3
+(cd /tmp/browsers && npx playwright install chromium webkit)
+node scripts/browser-check.mjs --playwright /tmp/browsers --browsers chromium,webkit --shots /tmp/shots --out /tmp/browser-check.json
+~~~
+
+Exit code 1 means that a check failed, 2 wrong usage. [The browsers workflow](https://github.com/phil8-li/open-flow-discovery/blob/main/.github/workflows/browsers.yml) runs the same command on ubuntu-24.04, one job for each of Chromium, Firefox and WebKit.
+
+Run on 2026-12-23, macOS arm64, Playwright 1.53.0, axe-core 4.10.3-canary.344c65b (the build that the npm mirror of this computer had; the workflow uses 4.10.3), headless Chromium 138.0.7204.15 and headless WebKit 18.5: 39 checks passed and 0 failed in each browser, with 110 axe states in each browser and 0 violations (WCAG 2.0 to 2.2 A and AA, best practice).
+
+- Axe: every sample in every tab at 1280 px and at 320 px, and 15 more screens (after an edit, a rule in use and taken back, single timestamps, power off, recovered, an opened file, an invalid file and others), each in light and dark.
+- Keyboard: every kind of control that appears on an audited screen is reached with Tab and arrow keys and operated. Each stop has a focus ring of at least 2 px and is on the screen. In WebKit on macOS the key is Option+Tab.
+- Focus and announcements after each action that draws the page again, and after a valid file and six kinds of invalid file, from the header, the empty panel and the failure panel.
+- Every colored result has its words; the uncertain results of the sample with missing events are compared with the expected words on each tab.
+- No sideways scrolling at 390 and 320 px, also with long unbroken names from a file. No page error, no console error, and no request to another address, also none that the content policy stopped. The page works from disk.
+
+An announcement here means that text appeared in a live region that is in the page and not hidden. No screen reader was used. Axe marks some colors as "incomplete" when it cannot measure them; the output file lists them.
+
+Not tested: Firefox does not start on the macOS computer used here (`firefox-1487`, launch timeout). It runs in the Linux workflow, and its result is not known yet. The workflow itself has not run yet either. Native Safari, assistive technology (VoiceOver, NVDA, JAWS), a real phone, browser zoom and forced colors were not tested.
+
+**Untested environments.** Baseline 0.5.0 passed GitHub Actions CI on `ubuntu-latest` on 2026-12-23 (`9efe062`). Version 0.6.0 was verified locally on macOS arm64. Windows was not tested. For browsers, see above.
 
 ## Results for 0.5.0
 
@@ -94,17 +118,6 @@ Run on 2026-12-23, Linux x64, npm 10.9.8 and 11 (GitHub Actions push workflow pa
 - `npm pack --dry-run`: 40 files.
 - Mutation check: 33 hand-made changes to the logic of FL-08, FL-09, FL-10 and FL-12, one at a time. Six survived at first and led to new tests; now all are caught.
 - Three rounds of independent review with separate oracles: see the [handoff](HANDOFF.md#review-findings-for-fl-08).
-
-### Demo
-
-Driven with Playwright 1.53.0 and axe-core in headless Chromium 138.0.7204.15 and headless WebKit 18.5 on 2026-12-23 (through `demo/serve.mjs`):
-
-- Every sample (`approved`, `edited`, `lost`, `replayed`, `empty`), tab (`timeline`, `rules`, `time`, `recovery`) and theme (light and dark) at 1280 px: 0 axe-core violations (WCAG 2.0/2.1/2.2 A/AA + best-practice), 0 console errors, 0 page errors.
-- Keyboard navigation and focus restoration verified after Simulate edit (`#simulate`), Repair (`#repair` -> new timeline event), Undo (`#undo` -> `#undo` then `#simulate`), Record as new event (selected timeline event), Show a sample (`#simulate`), Open a file from the empty panel and failure panel (selected timeline event on valid file, failure panel first action on invalid file, `#open-file` kept from header), Crash (`#restart`), Restart (`#save`), and Tab to `#open-file` with visible 2 px focus ring in Chromium.
-- Accessible names verified: 0 decorative icons missing `aria-hidden="true"`, `#summary` named `"Result summary"`, all tabs carry `type="button"`, reset events linked via `aria-describedby` to `"Starts over"`, raw `<pre>` and rule comparison table wrapper carry region roles and labels.
-- 390 px reflow across `approved`, `lost` and `replayed` in all 4 tabs: 0 px horizontal overflow in both Chromium and WebKit.
-
-Not tested: headless Firefox (`firefox-1487` timed out on launch under the macOS sandbox: `sandbox_extension_issue_file_to_process failed` / `RenderCompositorSWGL`), native macOS Safari, real assistive technology (VoiceOver, NVDA, JAWS), a real phone, zoom above 100 %.
 
 ## Results for 0.4.0
 

@@ -10,6 +10,7 @@ body {
   background: var(--canvas);
   color: var(--foreground);
   font: 400 var(--type-body-sm-size)/var(--type-body-sm-leading) var(--font-sans);
+  overflow-wrap: anywhere; /* names from an opened file can be long, without a space */
 }
 h1, h2, h3, p, ul, ol, dl, dd { margin: 0; padding: 0; }
 ul, ol { list-style: none; }
@@ -147,7 +148,7 @@ pre { margin: 8px 0 0; padding: 12px; max-height: 300px; overflow: auto; border-
 
 /* Tables and figures */
 .table-wrap { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; }
+table { width: 100%; border-collapse: collapse; overflow-wrap: break-word; } /* scrolls instead of splitting its words */
 th, td { padding: 9px 12px 9px 0; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
 th { font-size: 12px; line-height: 16px; font-weight: 600; color: var(--muted-foreground); }
 tr:last-child td { border-bottom: 0; }

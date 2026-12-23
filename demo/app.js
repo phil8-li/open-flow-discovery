@@ -66,6 +66,7 @@
     const {events, missing = [], policy = POLICY} = SAMPLES[sample]
     Object.assign(state, {sample, phase: 'ready', failure: '', events: events.map(e => ({...e})), missing, policy, retired: null,
       rollback: null, inserted: new Set(), selected: null, undo: [], proposal: 0, recovery: null})
+    $('sample').querySelector('[value="file"]')?.remove() // the opened file is gone
     evaluate()
     const last = [...state.events].reverse().find(e => isTrigger(e.step))
     state.selected = last ? keyOf(last) : state.events.length ? keyOf(state.events[state.events.length - 1]) : null
@@ -299,8 +300,10 @@
     return [...shown, ...gaps].sort((a, b) => a.seq - b.seq)
   }
 
+  let fit = null // place the curves again after a resize, without a new timeline: focus and open data stay
   function drawTimeline() {
     const view = $('view-timeline')
+    fit = null
     if (state.phase === 'loading') return view.replaceChildren(h('div', {class: 'panel', 'aria-busy': 'true'}, h('div', {class: 'skeleton'}, h('i'), h('i'), h('i'), h('i'), h('i'))))
     if (state.phase === 'failed') return view.replaceChildren(h('div', {class: 'panel state'}, icon('triangle-alert', 'large bad'), h('h2', {}, 'Open another file'),
       h('p', {}, 'The file needs one JSON object with “events” and “policy”, and “missing” if events were lost. example.json in the repository has this form.'),
@@ -366,10 +369,14 @@
         h('p', {class: 'hint'}, 'Select an event to see why it counts. Arrow keys move along the timeline.')),
       inspector(chosen, checks, ended))
     if (scroll) wrap.scrollLeft = scroll
-    drawArcs(wrap, track, chosen, witnesses, ended)
-    const box = track.querySelector('[aria-pressed="true"]')?.closest('li')
-    if (box && (box.offsetLeft < wrap.scrollLeft || box.offsetLeft + box.offsetWidth > wrap.scrollLeft + wrap.clientWidth - 40))
-      wrap.scrollLeft = box.offsetLeft - wrap.clientWidth / 2
+    fit = () => {
+      wrap.querySelector('.arcs')?.remove()
+      drawArcs(wrap, track, chosen, witnesses, ended)
+      const box = track.querySelector('[aria-pressed="true"]')?.closest('li')
+      if (box && (box.offsetLeft < wrap.scrollLeft || box.offsetLeft + box.offsetWidth > wrap.scrollLeft + wrap.clientWidth - 40))
+        wrap.scrollLeft = box.offsetLeft - wrap.clientWidth / 2
+    }
+    fit()
   }
 
   // Curves from the selected event to its evidence. Solid: counts. Dashed: stopped counting.
@@ -521,7 +528,7 @@
       h('div', {class: 'panel'},
         h('div', {class: 'panel-head'}, h('div', {}, h('h2', {}, 'What would another rule have said?'), h('p', {}, 'Both versions are applied to the same events. Nothing is changed until you use one.')),
           h('div', {class: 'actions'}, h('label', {class: 'visually-hidden', for: 'proposal'}, 'Proposed change'),
-            h('select', {id: 'proposal', onchange: changeEvent => { state.proposal = Number(changeEvent.target.value); drawRules(); $('proposal').focus() }},
+            h('select', {id: 'proposal', onchange: changeEvent => { state.proposal = Number(changeEvent.target.value); drawRules(); $('proposal').focus(); say(`${$('diff-title').textContent}.`) }},
               options.map((option, i) => h('option', {value: i, selected: i === state.proposal}, option.name))))),
         h('div', {class: 'grid'}, card(`Version ${state.policy.version ?? 1}`, state.policy, proposal.policy, 'del', true), card(`Version ${proposal.policy.version}`, proposal.policy, state.policy, 'ins', false))),
       h('div', {class: 'panel'},
@@ -604,7 +611,7 @@
       h('div', {class: 'panel'},
         h('div', {class: 'panel-head'}, h('div', {}, h('h2', {}, known ? 'Work and waiting' : 'Waiting cannot be measured here'),
           h('p', {}, known ? `${time.of.timed} of ${plural(time.of.activities, 'activity', 'activities')} have a start and an end.` : time.reason)),
-        h('div', {class: 'actions'}, button(state.pointsOnly ? 'Use start and end times' : 'Use single timestamps', 'clock', () => { state.pointsOnly = !state.pointsOnly; drawTime(); $('points').focus() }, {quiet: true, id: 'points'}))),
+        h('div', {class: 'actions'}, button(state.pointsOnly ? 'Use start and end times' : 'Use single timestamps', 'clock', () => { state.pointsOnly = !state.pointsOnly; drawTime(); $('points').focus(); say(`${view.querySelector('h2').textContent}.`) }, {quiet: true, id: 'points'}))),
         h('dl', {class: 'figures'}, figure('Active', known ? duration(time.active) : null, known ? 'Someone was working' : 'Needs a start and an end'),
           figure('Waiting', time.waiting === null ? null : duration(time.waiting), time.waiting === null ? time.waitingReason : 'Nobody was working, and nothing is missing'),
           figure('Cannot tell', known ? duration(time.unattributed) : null, known ? 'Idle time that missing or untimed work could fill' : 'No part of the time can be explained')),
@@ -709,7 +716,7 @@
         h('div', {class: 'panel-head'}, h('div', {}, h('h2', {}, r.down ? 'The power is off' : done ? (same ? 'Recovered: the same result as without a crash' : 'The result differs') : 'What if the power fails?'),
           h('p', {}, r.down ? 'Only what is on disk is left. Restart to continue from there.' : done ? `${plural(checks.length, 'result')} compared with an uninterrupted run.` : 'The history is saved in parts of two events. Cut the power at the worst moment, then restart.')),
         h('div', {class: 'actions'}, r.down ? button('Restart', 'power', () => recoveryStep(r, 'restart'), {id: 'restart'})
-          : done ? button('Start again', 'rotate-ccw', () => { state.recovery = null; drawRecovery(); $('save').focus() }, {id: 'again'})
+          : done ? button('Start again', 'rotate-ccw', () => { state.recovery = null; drawRecovery(); $('save').focus(); say('Started again. Nothing is saved yet.') }, {id: 'again'})
             : [button('Save the next part', 'save', () => recoveryStep(r, 'none'), {id: 'save'}), button('Crash before saving', 'power', () => recoveryStep(r, 'before'), {quiet: true, id: 'crash-before'}),
               button('Crash after saving', 'power', () => recoveryStep(r, 'after'), {quiet: true, id: 'crash-after'})])),
         r.log.length ? h('ol', {class: 'log', 'aria-label': 'What happened'}, r.log.map(({name, tone, text}) => h('li', {}, icon(name, tone), h('span', {}, text)))) : null),
@@ -818,16 +825,7 @@
   let resized
   addEventListener('resize', () => {
     clearTimeout(resized)
-    resized = setTimeout(() => {
-      if (state.view !== 'timeline') return
-      const active = document.activeElement
-      const view = $('view-timeline')
-      const keepId = active && view.contains(active) ? active.id : null
-      const keepKey = active && view.contains(active) ? active.dataset?.key : null
-      drawTimeline()
-      if (keepId) $(keepId)?.focus()
-      else if (keepKey) view.querySelector(`[data-key="${CSS.escape(keepKey)}"]`)?.focus()
-    }, 120)
+    resized = setTimeout(() => { if (state.view === 'timeline') fit?.() }, 120)
   })
 
   const asked = location.hash.slice(1).split('/') // for example #lost/time

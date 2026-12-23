@@ -91,11 +91,24 @@ A third independent review round ran mutation testing on the round-2 anchor-veri
 | FL13-R3-01 | Four R2-01 recovery safety branches in `src/durable.js` had no behavior test (`recoveryNeedsComplete` on a witness-free `complete: true` bridge, `requiresComplete` carried across detached checkpoints and read on open, `confirmedAnchor = witness` carried across a detached checkpoint, and `!pendingCommitIds.has(nextIndexed.id)` on sync/no-index journal records); case 4 of the emptied-index test went through the witness path instead of the `complete: true` branch | Added three targeted regression tests in `tests/async-identity.test.js` covering all four histories (asserting zero commits to the empty index on (a)-(c) and preserved `requiresComplete` across two detached checkpoints), clarified case 4's comment, verified all 7 mutations are killed (`evidence/fl-13/r3-mutation-kills.out`), and corrected HANDOFF, REQUIREMENTS and TESTING |
 | FL13-R3-02 | A healthy backfilled index bridged via `complete: true` with no pre-existing witness is refused at open if the host stops passing `complete: true` before writing a checkpoint with the index attached, which was undocumented | Documented in `docs/ARCHITECTURE.md`, `index.d.ts` (`AsyncIdentityIndex.complete`), and `docs/MIGRATION.md` that the host must keep passing `complete: true` until a checkpoint has been written with the index attached, and asserted both pre-checkpoint and post-checkpoint reopen behavior in `tests/async-identity.test.js` |
 
+## Findings of the browser check for FL-11
+
+The demo review was only a set of outputs. `scripts/browser-check.mjs` now repeats it. Its first run on `c39b545` failed in Chromium 138 and WebKit 18.5 on six defects of the demo, all fixed:
+
+| ID | Finding | Fix |
+| --- | --- | --- |
+| FL11-B1 | A change of the window size, which zoom also makes, drew the timeline again: focus on an evidence button, the data or its switch was lost, and opened data closed | Only the curves are placed again; the timeline stays |
+| FL11-B2 | A long name without a space from an opened file made the page 1,163 px too wide at 320 px | Long words break; the comparison table still scrolls inside its own area |
+| FL11-B3 | Another proposed rule changed the results without an announcement | The number of changed results is announced |
+| FL11-B4 | The switch between single timestamps and start and end times was silent | The new heading is announced |
+| FL11-B5 | "Start again" on the recovery tab was silent | It is announced |
+| FL11-B6 | After going back to a sample, the list still offered "Your file", which did nothing | The entry is removed with the file |
+
 ## Residual risks
 
 The full list is in the [architecture](ARCHITECTURE.md#residual-risks). In short:
 
-1. Baseline 0.5.0 passed GitHub Actions CI on `ubuntu-latest` (Node.js 22.12.0, 22, 24) on 2026-12-23. Version 0.6.0 was verified locally on macOS arm64 with Node.js 22.12.0, 22, 24 and headless Chromium and WebKit. Windows, headless Firefox (blocked by macOS sandbox launch failure in the local browser rig), native Safari, and real assistive technology were not tested.
+1. Baseline 0.5.0 passed GitHub Actions CI on `ubuntu-latest` (Node.js 22.12.0, 22, 24) on 2026-12-23. Version 0.6.0 was verified locally on macOS arm64 with Node.js 22.12.0, 22, 24 and headless Chromium 138 and WebKit 18.5 (`scripts/browser-check.mjs`). Firefox does not start on that Mac; it runs in the Linux workflow `browsers.yml`, and its result is not known yet. Windows, native Safari and assistive technology were not tested.
 2. With random ids, more than 1,024 events and no index, later checks are `unknown`.
 3. An index that loses records makes their ids look new. Only the loss of the latest known event is noticed.
 4. The crash tests do not cover storage that loses confirmed data.

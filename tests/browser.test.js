@@ -1,5 +1,5 @@
 // FL-11 and FL-12: the browser entry, the demo bundle and the demo files, without a browser. The demo
-// itself was driven in Chromium; docs/TESTING.md has the list.
+// itself is driven by scripts/browser-check.mjs; docs/TESTING.md has the list.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
