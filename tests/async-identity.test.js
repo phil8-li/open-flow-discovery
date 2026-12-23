@@ -1334,7 +1334,7 @@ test('FL-13: emptied or replaced async index fails with ERR_IDENTITY_INDEX in pa
     await assert.rejects(f4.append([ev('m', 'review', 7), ev('P', 'publish', 8)]), {code: 'ERR_CONFLICTING_REPLAY'})
   }
 
-  // 4. Detached batch + complete:true journal batch (no checkpoint) -> empty non-complete index fails.
+  // 4. Detached batch + complete:true journal batch with pre-existing held witnesses (no checkpoint) -> empty index fails.
   {
     const store = createMemoryStore()
     const opts = {policy: gate, store, maxIdentityEntries: 0}
@@ -1348,9 +1348,18 @@ test('FL-13: emptied or replaced async index fails with ERR_IDENTITY_INDEX in pa
     ])
     const f2 = await openFlow({...opts, asyncIdentityIndex: {complete: true, getMany: idxA.getMany, commit: idxA.commit}})
     await f2.append(batches3[1])
-    // Empty non-complete index must fail with ERR_IDENTITY_INDEX (never falsely clear m@5).
-    await assert.rejects(openFlow({...opts, asyncIdentityIndex: createMemoryAsyncIdentityIndex()}), {code: 'ERR_IDENTITY_INDEX'})
-    // Original backfilled index succeeds even when reopened without complete: true.
+    // Empty non-complete index must fail with ERR_IDENTITY_INDEX without committing anything.
+    let emptyCommits = 0
+    const empty = createMemoryAsyncIdentityIndex()
+    await assert.rejects(openFlow({
+      ...opts,
+      asyncIdentityIndex: {
+        getMany: (s, ids) => empty.getMany(s, ids),
+        commit: (s, entries) => { emptyCommits++; return empty.commit(s, entries) },
+      },
+    }), {code: 'ERR_IDENTITY_INDEX'})
+    assert.equal(emptyCommits, 0)
+    // Original backfilled index succeeds even when reopened without complete: true (witness verified).
     const f3 = await openFlow({...opts, asyncIdentityIndex: idxA})
     await assert.rejects(f3.append([ev('m', 'review', 5), ev('P', 'publish', 6)]), {code: 'ERR_CONFLICTING_REPLAY'})
   }
@@ -1368,12 +1377,18 @@ test('FL-13: emptied or replaced async index fails with ERR_IDENTITY_INDEX in pa
     ])
     const f2 = await openFlow({policy: gate, store, asyncIdentityIndex: idxA, maxIdentityEntries: 0})
     await f2.append(batches3[1]) // m@1 is now forgotten; toCommit was only [q@4]
+    let emptyCommits = 0
+    const empty = createMemoryAsyncIdentityIndex()
     await assert.rejects(openFlow({
       policy: gate,
       store,
-      asyncIdentityIndex: createMemoryAsyncIdentityIndex(),
+      asyncIdentityIndex: {
+        getMany: (s, ids) => empty.getMany(s, ids),
+        commit: (s, entries) => { emptyCommits++; return empty.commit(s, entries) },
+      },
       maxIdentityEntries: 0,
     }), {code: 'ERR_IDENTITY_INDEX'})
+    assert.equal(emptyCommits, 0)
     const f3 = await openFlow({policy: gate, store, asyncIdentityIndex: idxA, maxIdentityEntries: 0})
     await assert.rejects(f3.append([ev('m', 'review', 5), ev('P', 'publish', 6)]), {code: 'ERR_CONFLICTING_REPLAY'})
   }
@@ -1527,4 +1542,161 @@ test('FL-13: openFlow signal aborts carried-entry commit and anchor verification
       await assert.rejects(openFlow({policy: gate, store: corruptStore, asyncIdentityIndex: backing}), {code: 'ERR_CORRUPT_STORAGE'})
     }
   }
+})
+
+test('FL-13: complete:true bridge without prior witness requires complete:true until checkpoint and rejects empty index without committing', async () => {
+  const b1 = [ev('m', 'review', 1), ev('n', 'review', 2), ev('a', 'edit', 3)]
+  const b2 = [ev('q', 'x', 4)]
+  const b3 = [ev('c', 'review', 5), ev('b', 'edit', 6)]
+  const replay = [ev('m', 'review', 50), ev('P', 'publish', 51)]
+  const attach = (idx, complete) => ({
+    asyncIdentityIndex: {
+      getMany: (s, ids) => idx.getMany(s, ids),
+      commit: (s, entries) => idx.commit(s, entries),
+      ...(complete ? {complete: true} : {}),
+    },
+  })
+  const makeSpyEmpty = () => {
+    const empty = createMemoryAsyncIdentityIndex()
+    let commits = 0
+    return {
+      get commits() { return commits },
+      asyncIdentityIndex: {
+        getMany: (s, ids) => empty.getMany(s, ids),
+        commit: (s, entries) => { commits++; return empty.commit(s, entries) },
+      },
+    }
+  }
+  async function buildBridge(writeCheckpoint) {
+    const store = createMemoryStore()
+    const opts = {policy: gate, store, maxIdentityEntries: 0}
+    const idxA = createMemoryAsyncIdentityIndex()
+    await (await openFlow(opts)).append(b1) // m@1 forgotten
+    await (await openFlow({...opts, ...attach(idxA, false)})).append(b2) // n,a,q queued; indexed stays null
+    await idxA.commit('doc-1', b1.map(({id, step, seq}) => ({id, seq, step}))) // host backfills idxA
+    const f = await openFlow({...opts, ...attach(idxA, true)})
+    await f.append(b3) // all getMany hits are in pendingCommitIds -> witness is null -> requiresComplete
+    if (writeCheckpoint) await f.checkpoint()
+    return {store, opts, idxA}
+  }
+
+  // (a) No checkpoint after complete:true bridge: empty index fails without writing; filled index needs complete:true until checkpoint.
+  {
+    const {opts, idxA} = await buildBridge(false)
+    const spy = makeSpyEmpty()
+    await assert.rejects(async () => {
+      const f = await openFlow({...opts, asyncIdentityIndex: spy.asyncIdentityIndex})
+      await f.append(replay)
+    }, {code: 'ERR_IDENTITY_INDEX'})
+    assert.equal(spy.commits, 0)
+
+    // FL13-R3-02: even the healthy backfilled index fails closed without complete:true before a checkpoint.
+    let filledCommits = 0
+    await assert.rejects(openFlow({
+      ...opts,
+      asyncIdentityIndex: {
+        getMany: (s, ids) => idxA.getMany(s, ids),
+        commit: (s, entries) => { filledCommits++; return idxA.commit(s, entries) },
+      },
+    }), {code: 'ERR_IDENTITY_INDEX'})
+    assert.equal(filledCommits, 0)
+
+    // Passing complete:true opens and catches the replayed m@50.
+    const fOk = await openFlow({...opts, ...attach(idxA, true)})
+    await assert.rejects(fOk.append(replay), {code: 'ERR_CONFLICTING_REPLAY'})
+  }
+
+  // Once a checkpoint is written with the index attached, reopening without complete:true succeeds.
+  {
+    const {opts, idxA} = await buildBridge(true)
+    const fOk = await openFlow({...opts, ...attach(idxA, false)})
+    await assert.rejects(fOk.append(replay), {code: 'ERR_CONFLICTING_REPLAY'})
+  }
+
+  // (b) Detached reopen + checkpoint (and a second detached checkpoint) carries requiresComplete; empty index fails without writing.
+  {
+    const {opts, idxA} = await buildBridge(false)
+    await (await openFlow(opts)).checkpoint()
+    const spy1 = makeSpyEmpty()
+    await assert.rejects(async () => {
+      const f = await openFlow({...opts, asyncIdentityIndex: spy1.asyncIdentityIndex})
+      await f.append(replay)
+    }, {code: 'ERR_IDENTITY_INDEX'})
+    assert.equal(spy1.commits, 0)
+
+    // Second detached reopen + append + checkpoint must preserve requiresComplete.
+    const d2 = await openFlow(opts)
+    await d2.append([ev('d', 'x', 7)])
+    await d2.checkpoint()
+    const spy2 = makeSpyEmpty()
+    await assert.rejects(async () => {
+      const f = await openFlow({...opts, asyncIdentityIndex: spy2.asyncIdentityIndex})
+      await f.append(replay)
+    }, {code: 'ERR_IDENTITY_INDEX'})
+    assert.equal(spy2.commits, 0)
+
+    // Reopening with the real backfilled index and complete:true succeeds and rejects the replay.
+    const fOk = await openFlow({...opts, ...attach(idxA, true)})
+    await assert.rejects(fOk.append(replay), {code: 'ERR_CONFLICTING_REPLAY'})
+  }
+})
+
+test('FL-13: prefilled index witness survives detached checkpoint and rejects empty index without committing', async () => {
+  const b1 = [ev('m', 'review', 1), ev('n', 'review', 2), ev('a', 'edit', 3)]
+  const b2 = [ev('q', 'x', 4)]
+  const replay = [ev('m', 'review', 50), ev('P', 'publish', 51)]
+  const store = createMemoryStore()
+  const idxA = createMemoryAsyncIdentityIndex()
+
+  await (await openFlow({policy: gate, store, maxIdentityEntries: 10})).append(b1) // nothing forgotten
+  await idxA.commit('doc-1', b1.map(({id, step, seq}) => ({id, seq, step}))) // prefill idxA
+  const zero = {policy: gate, store, maxIdentityEntries: 0}
+  await (await openFlow({...zero, asyncIdentityIndex: idxA})).append(b2) // witness captured from prefilled idxA
+  await (await openFlow(zero)).checkpoint() // carries uncommitted [q@4] and confirmedIndexed witness
+
+  let emptyCommits = 0
+  const empty = createMemoryAsyncIdentityIndex()
+  await assert.rejects(async () => {
+    const f = await openFlow({
+      ...zero,
+      asyncIdentityIndex: {
+        getMany: (s, ids) => empty.getMany(s, ids),
+        commit: (s, entries) => { emptyCommits++; return empty.commit(s, entries) },
+      },
+    })
+    await f.append(replay)
+  }, {code: 'ERR_IDENTITY_INDEX'})
+  assert.equal(emptyCommits, 0)
+
+  // Real prefilled index opens, commits carried q@4, and catches the replayed m@50.
+  const fOk = await openFlow({...zero, asyncIdentityIndex: idxA})
+  assert.deepEqual(await idxA.getMany('doc-1', ['q']), [{id: 'q', record: {seq: 4, step: 'x'}}])
+  await assert.rejects(fOk.append(replay), {code: 'ERR_CONFLICTING_REPLAY'})
+})
+
+test('FL-13: detached append without checkpoint after failed async commit still allows healthy index to reattach', async () => {
+  const store = createMemoryStore()
+  const idxA = createMemoryAsyncIdentityIndex()
+  const opts = {policy: gate, store}
+
+  // Batch 1 journaled, but index commit fails so id 1 is not in idxA yet.
+  const failing = await openFlow({
+    ...opts,
+    asyncIdentityIndex: {
+      getMany: (s, ids) => idxA.getMany(s, ids),
+      commit: async () => { throw new Error('down') },
+    },
+  })
+  await assert.rejects(failing.append([ev(1, 'review', 1)]), {code: 'ERR_IDENTITY_INDEX'})
+
+  // Detached append without a checkpoint leaves both records in the journal.
+  await (await openFlow(opts)).append([ev(2, 'edit', 2)])
+
+  // Reattaching the same healthy index must open (id 1 is pending commit, not a required prior anchor) and commit id 1.
+  const recovered = await openFlow({...opts, asyncIdentityIndex: idxA})
+  assert.equal(recovered.batch, 2)
+  assert.deepEqual(await idxA.getMany('doc-1', [1]), [{id: 1, record: {seq: 1, step: 'review'}}])
+  const r3 = await recovered.append([ev(3, 'review', 3), ev(4, 'publish', 4)])
+  assert.equal(r3.report.checks[0].status, 'observed')
+  await assert.rejects(recovered.append([ev(1, 'review', 5)]), {code: 'ERR_CONFLICTING_REPLAY'})
 })

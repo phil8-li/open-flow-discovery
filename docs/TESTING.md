@@ -16,7 +16,7 @@ Install the tarball in an empty ESM project. Copy the package-name import exampl
 
 ## Test inventory
 
-`npm test` runs `node --test index.test.js "tests/*.test.js"`: 149 tests.
+`npm test` runs `node --test index.test.js "tests/*.test.js"`: 152 tests.
 
 | File | Tests | Scope |
 | --- | --- | --- |
@@ -26,7 +26,7 @@ Install the tarball in an empty ESM project. Copy the package-name import exampl
 | `tests/identity.test.js` | 21 | FL-08 replay identity, host index, v1 migration, range compaction, corrupted v2 snapshots. |
 | `tests/snapshot.test.js` | 16 | FL-07 snapshots and resume, snapshot validation order, error precedence against the batch. |
 | `tests/durable.test.js` | 14 | FL-09 crash points, delivery retries, damaged storage, the file store with real process kills, long runs. |
-| `tests/async-identity.test.js` | 24 | FL-13 batched `getMany`/`commit`, ordering and pre-commit anchor verification, strict answer validation, deterministic conflicts, full FL-09 crash matrix across store and index writes, timeouts/signals (`<= 2^31 - 1`), two-writer CAS + conditional put (`{conflict: true}`), detached checkpoint preservation of uncommitted entries and confirmed anchors across multiple reopens, emptied/replaced index sync/async parity, attach/detach sync differential (including non-rule steps), 0.5.0 error precedence, late attach without `complete` and held backfill, sealed corrupt uncommitted metadata rejection, batch parity, replay story. |
+| `tests/async-identity.test.js` | 27 | FL-13 batched `getMany`/`commit`, ordering and pre-commit anchor verification, strict answer validation, deterministic conflicts, full FL-09 crash matrix across store and index writes, timeouts/signals (`<= 2^31 - 1`), two-writer CAS + conditional put (`{conflict: true}`), detached checkpoint preservation of uncommitted entries, confirmed anchors and `requiresComplete` across multiple reopens, emptied/replaced index sync/async parity, witness-free `complete: true` and prefilled witness bridges, detached append after failed async commit reattach, attach/detach sync differential (including non-rule steps), 0.5.0 error precedence, late attach without `complete` and held backfill, sealed corrupt uncommitted metadata rejection, batch parity, replay story. |
 | `tests/process.test.js` | 11 | FL-10 hand-computed example, abstention, uncertainty, hypotheses. |
 | `tests/policies.test.js` | 4 | FL-12 comparison and rollback. |
 | `tests/browser.test.js` | 5 | FL-11 and FL-12/13: module graph, SHA-256, demo bundle (including async identity index), demo files, demo server. |
@@ -75,7 +75,7 @@ Fixtures `positive/03` (the story), `positive/04` (late review) and `positive/07
 
 Run on 2026-12-23, macOS arm64, on clean-clone gates for Node.js 22.12.0, 22 and 24 (`npm ci`, `npm test`, `node example.mjs`, `node scripts/build-demo.mjs --check`, `npm pack`, `node scripts/consumer-check.mjs --typescript 5.8.3`, clean tree):
 
-- `npm test`: 149 tests, 149 pass.
+- `npm test`: 152 tests, 152 pass.
 - `node example.mjs`: runs.
 - `node scripts/build-demo.mjs --check`: demo bundle current.
 - `node scripts/consumer-check.mjs --typescript 5.8.3`: passed (40 packed files, relative links, README smoke, CLI, schemas, browser & file-store entries, strict NodeNext typecheck with `exactOptionalPropertyTypes`).

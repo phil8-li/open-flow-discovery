@@ -295,6 +295,9 @@ export type AsyncIdentityIndex = {
   /**
    * true (an own property) attests that the index already holds, for every id accepted in the
    * stream so far, the first event with that id, and no event that was rejected.
+   * When used to bridge a stream that already forgot events, keep passing `complete: true` on
+   * reopens until a checkpoint has been written with the index attached; before that checkpoint,
+   * recovery fails closed with ERR_IDENTITY_INDEX without it when no pre-existing witness exists.
    */
   complete?: boolean | undefined
 }
