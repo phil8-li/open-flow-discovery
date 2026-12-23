@@ -24,6 +24,8 @@ const CODES = new Map([
   ['policy digest mismatch', 'ERR_POLICY_DIGEST'],
   ['stale event', 'ERR_STALE_EVENT'],
   ['stale range', 'ERR_STALE_RANGE'],
+  ['expired event', 'ERR_EXPIRED_EVENT'],
+  ['identity index', 'ERR_IDENTITY_INDEX'],
 ])
 
 export class FlowError extends Error {

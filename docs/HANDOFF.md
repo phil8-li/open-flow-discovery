@@ -1,6 +1,6 @@
 # Open Flow Discovery — engineering handoff
 
-**State:** version 0.4.0 on the review branch `feat/fl-05-07`. FL-05, FL-06 and FL-07 are implemented and tested, and hardened after a cross-family adversarial review (5 minor findings and 2 nits, all fixed with regression tests; see below). They are not merged or released, and need human review. No production readiness claim. Read [requirements](REQUIREMENTS.md), [architecture](ARCHITECTURE.md), [testing](TESTING.md) and [roadmap](ROADMAP.md).
+**State:** FL-01 to FL-07 are merged (0.4.0). FL-08 is implemented and tested on `feat/fl-08-replay-identity-compaction` and needs human review. Nothing is released. No production readiness claim. Read [requirements](REQUIREMENTS.md), [architecture](ARCHITECTURE.md), [testing](TESTING.md) and [roadmap](ROADMAP.md).
 
 **Reproduce first:** run npm test and node example.mjs. Inspect [index.js](../index.js), [the modules in src](../src), [types](../index.d.ts) and [tests](../index.test.js) with [the new test files](../tests). Compare with this scenario:
 
@@ -38,8 +38,8 @@ The reviewer's own oracle (21 checks) passes 21/21 on this tree; it passed 17/21
 The full list, with status, is in the [architecture](ARCHITECTURE.md#residual-risks). In short:
 
 1. Verified on macOS arm64 with Node.js 26.8.2 only. Node 22, Node 24 and Ubuntu run in CI, which has not run for this branch yet.
-2. A resume detects id reuse only against retained events, and carried ranges count toward the 10,000-range limit for the life of a snapshot (FL-08).
-3. An event at or below `lastSeq` that the snapshot no longer holds fails with `stale event`, where the batch could report another error or accept it.
+2. With random ids, more than 1,024 events and no identity index, later checks are `unknown` (FL-08).
+3. An event at or below `lastSeq` that the snapshot no longer holds fails with `stale event` or `expired event`, where the batch could report another error or accept it.
 4. An unstable getter passed to `encodeReport` cannot return over-budget text, but `JSON.stringify` builds that text once before the length check rejects it.
 5. More than 10,000 declared ranges fail even when they would merge to fewer.
 
@@ -47,7 +47,7 @@ The full list, with status, is in the [architecture](ARCHITECTURE.md#residual-ri
 
 1. **Fresh evidence after a gap, without an explicit reset** (`fixtures/positive/06`): unknown. The status alone would be certain, but the cycle start and its reset witness are not. This follows the requirement wording: only "a later explicit reset with all fresh evidence restores confidence for the new cycle only".
 2. **An observed event inside a missing range** is rejected (`event inside missing range`): sequence numbers are unique, so an observed one is not lost.
-3. **Replays across calls** are accepted only when the snapshot can prove them identical (the last event, or the latest event of a policy step). Anything else at or below `lastSeq` is `stale event`.
+3. **Replays across calls** are accepted only when the snapshot or the host index can prove them identical. Anything else at or below `lastSeq` is `stale event` or `expired event`.
 4. **Limits come from the host.** The CLI takes them from flags; the input JSON cannot raise them.
 
 ## Failure modes
@@ -56,10 +56,10 @@ Every failure is a `FlowError` with a fixed message and a stable code; the table
 
 ## Migration notes
 
-Valid 0.3 calls behave the same. Invalid input now always fails with a `FlowError`; inherited fields and sparse arrays are rejected, also when a prototype defines the missing index; the CLI rejects unknown input keys and, by default, reports larger than 16 MiB. The new APIs accept `maxChecks` from 1 to 100,000 and at most 10,000 declared ranges. Details: [migration](ARCHITECTURE.md#migration-from-03-to-04).
+Valid 0.3 calls behave the same. Invalid input now always fails with a `FlowError`; inherited fields and sparse arrays are rejected, also when a prototype defines the missing index; the CLI rejects unknown input keys and, by default, reports larger than 16 MiB. The new APIs accept `maxChecks` from 1 to 100,000 and at most 10,000 declared ranges. Details: [migration](MIGRATION.md).
 
 ## Next ticket
 
-FL-08 | Cross-call identity and snapshot compaction (proposed in the [roadmap](ROADMAP.md#next-unresolved-ticket)). Known limitations it addresses: a resume detects id reuse only against retained events, and carried ranges count toward the 10,000-range limit for the life of a snapshot.
+See the [roadmap](ROADMAP.md).
 
 Before coding, write down one ambiguous case and the expected behavior. Add a failing regression, implement the smallest compatible interface and test from a real packed consumer. Deliver a branch with the original and updated results, documented API, failure modes, migration notes and the next unresolved ticket. Do not require any outside context or claim that planned work is implemented.

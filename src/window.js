@@ -7,9 +7,9 @@ import {LIMITS} from './limits.js'
 
 const OPTION_KEYS = new Set(['missing', 'maxChecks'])
 
-export function parseOptions(options) {
+export function parseOptions(options, allowed = OPTION_KEYS) {
   if (options === undefined) return {ranges: [], maxChecks: LIMITS.maxChecks}
-  if (!isRecord(options) || !onlyKeys(options, OPTION_KEYS)) fail('invalid options')
+  if (!isRecord(options) || !onlyKeys(options, allowed)) fail('invalid options')
   const maxChecks = own(options, 'maxChecks')
   // 1 to LIMITS.maxChecks, the same range the CLI accepts for --max-checks.
   if (maxChecks !== undefined && !(Number.isSafeInteger(maxChecks) && maxChecks > 0 && maxChecks <= LIMITS.maxChecks))
@@ -17,9 +17,12 @@ export function parseOptions(options) {
   return {ranges: parseRanges(own(options, 'missing')), maxChecks: maxChecks ?? LIMITS.maxChecks}
 }
 
-export function buildReport(compiled, latest, ranges, checks) {
+// `compacted` is set only when a snapshot has summarized old ranges (FL-08), so every other report
+// keeps the exact 0.4 shape.
+export function buildReport(compiled, latest, ranges, checks, compacted = null) {
   const {untriggered, undetermined} = pending(compiled, latest, ranges)
-  return {complete: compiled.complete, checks, untriggered, undetermined, coverage: {missing: ranges}}
+  const coverage = compacted === null ? {missing: ranges} : {missing: ranges, compacted}
+  return {complete: compiled.complete, checks, untriggered, undetermined, coverage}
 }
 
 export function inspectWindow(events, policy, options) {

@@ -1,4 +1,4 @@
-// A minimal JSON Schema 2020-12 validator for the keywords used in schema/snapshot-v1.schema.json:
+// A minimal JSON Schema 2020-12 validator for the keywords used in the snapshot schemas:
 // type, const, anyOf, $ref (#/$defs/...), required, properties, additionalProperties: false,
 // items, prefixItems, minItems, maxItems, minimum, maximum, pattern. Test support only.
 // It is an independent structural oracle for snapshots; resumeInspect checks more invariants.
@@ -42,6 +42,7 @@ function hasType(type, value) {
   switch (type) {
     case 'null': return value === null
     case 'string': return typeof value === 'string'
+    case 'boolean': return typeof value === 'boolean'
     case 'integer': return Number.isInteger(value)
     case 'array': return Array.isArray(value)
     case 'object': return value !== null && typeof value === 'object' && !Array.isArray(value)

@@ -12,21 +12,22 @@ node scripts/consumer-check.mjs --typescript 5.8.3   # or --tsc /path/to/tsc whe
 
 Install the tarball in an empty ESM project. Copy the package-name import example from README.md to smoke.mjs. Run node smoke.mjs from there. Confirm that it runs without the source checkout. Verify declarations with a strict NodeNext TypeScript consumer. Inspect packed files for unintended data, absolute paths and private imports.
 
-`scripts/consumer-check.mjs` does all of this in a temporary directory outside the repository and removes it afterwards: it packs (or takes `--tarball`), installs the tarball, compares the packed file list with the expected 24 files, scans them for absolute paths, file URLs, private hosts and non-relative imports, runs the README example, runs the installed CLI (exit 1 for the sample, 2 for a 64-byte budget and for invalid input), imports the schema export, and type-checks [tests/consumer/consumer.ts](../tests/consumer/consumer.ts) with `strict`, `module` and `moduleResolution` `NodeNext`, `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`, `verbatimModuleSyntax` and no `@types/node`. Six `@ts-expect-error` lines prove that wrong usage fails to compile, and a policy with an explicit `version: undefined` proves that correct usage compiles under `exactOptionalPropertyTypes`. CI ([.github/workflows/ci.yml](../.github/workflows/ci.yml)) runs all of the above on Node 22 and 24 and then checks that the working tree is still clean.
+`scripts/consumer-check.mjs` does all of this in a temporary directory outside the repository and removes it afterwards: it packs (or takes `--tarball`), installs the tarball, compares the packed file list with the expected list, scans them for absolute paths, file URLs, private hosts and non-relative imports, runs the README example, runs the installed CLI (exit 1 for the sample, 2 for a 64-byte budget and for invalid input), imports the schema exports, and type-checks [tests/consumer/consumer.ts](../tests/consumer/consumer.ts) with `strict`, `module` and `moduleResolution` `NodeNext`, `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`, `verbatimModuleSyntax` and no `@types/node`. The `@ts-expect-error` lines prove that wrong usage fails to compile, and a policy with an explicit `version: undefined` proves that correct usage compiles under `exactOptionalPropertyTypes`. CI ([.github/workflows/ci.yml](../.github/workflows/ci.yml)) runs all of the above on Node 22 and 24 and then checks that the working tree is still clean.
 
 ## Test inventory
 
-`npm test` runs `node --test index.test.js "tests/*.test.js"`: 71 tests.
+`npm test` runs `node --test index.test.js "tests/*.test.js"`: 91 tests.
 
 | File | Tests | Scope |
 | --- | --- | --- |
 | `index.test.js` | 14 | The original 0.3 tests, unchanged (FL-01 to FL-04). |
 | `tests/window.test.js` | 16 | FL-05 coverage intervals, range and check limits, policy validation order. |
 | `tests/output.test.js` | 15 | FL-06 bounded output and the CLI. |
-| `tests/snapshot.test.js` | 17 | FL-07 snapshots and resume, snapshot validation order, error precedence against the batch. |
+| `tests/identity.test.js` | 21 | FL-08 replay identity, host index, v1 migration, range compaction, corrupted v2 snapshots. |
+| `tests/snapshot.test.js` | 16 | FL-07 snapshots and resume, snapshot validation order, error precedence against the batch. |
 | `tests/hardening.test.js` | 9 | Compatibility with 0.3.0, immutability, prototype safety (fields and array holes), `-0`, error trust boundary. |
 
-Fixtures: 16 positive cases with hand-computed reports and exit codes (`fixtures/positive/`), 14 negative cases with their error message (`fixtures/negative/`), and 2 golden v1 snapshots whose digests were computed independently with `shasum -a 256` (`fixtures/snapshots/`). All are synthetic. Fixtures and tests are not packed.
+Fixtures: 16 positive cases with hand-computed reports and exit codes (`fixtures/positive/`), 14 negative cases with their error message (`fixtures/negative/`), and 2 golden snapshots in versions 1 and 2, whose digests were computed independently with `shasum -a 256` (`fixtures/snapshots/`). All are synthetic. Fixtures and tests are not packed.
 
 ## Independent oracles and property tests
 
@@ -37,6 +38,8 @@ Fixtures: 16 positive cases with hand-computed reports and exit codes (`fixtures
 | Encoded size | `Buffer.byteLength(JSON.stringify(value, null, space))` on random JSON with escapes, controls, lone surrogates and emoji, for space 0, 1, 2, 4 and 10. `utf8Length` against `Buffer.byteLength`. `encodeReport` succeeds at exactly that size and fails one byte below on 4,000 random values. |
 | Incremental replay | The batch result: every fixture split at every boundary and every pair of boundaries, with three range-declaration strategies and a text round trip of each snapshot; 400 random histories with exact replays; event-by-event streaming. |
 | Resume errors | The batch outcome on 3,000 random continuations with extra events whose ids are retained or new: the resume fails with the batch message, or with `stale event` for an event the snapshot no longer holds, or returns the batch checks. |
+| Identity across calls | Every `observed` check on 6,000 random histories with reused ids, window sizes and chunkings: each witness id has one sequence number so far, and the steps alone give the same status. With a host index, 3,000 random histories equal the batch, errors included. |
+| Range compaction | The same scan with every range in memory (the batch API stops at 10,000), and a brute-force count of the ranges in each envelope. |
 | inspect and discover hardening | Differential test against the frozen 0.3.0 code on 20,000 random valid and invalid inputs. |
 | Snapshot structure | A minimal JSON Schema 2020-12 validator in the tests; out of tree also `ajv@8.20.0`. |
 
@@ -57,7 +60,7 @@ Fixtures `positive/03` (the story), `positive/04` (late review) and `positive/07
 - Reject wrong snapshot versions, wrong policy versions and digests, cross-stream snapshots, stale events and ranges, and malformed snapshots. An exact replay of a retained event is a no-op.
 - No error message, stack or serialized error contains caller identifiers or source text.
 
-## Results on the review branch
+## Results for 0.4.0
 
 Run on 2026-12-22, macOS 27.2.1 (arm64, Apple M5 Pro), Node.js 26.8.2, npm 11.19.1, after the adversarial review fixes:
 

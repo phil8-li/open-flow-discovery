@@ -18,10 +18,10 @@ const {values} = parseArgs({options: {tarball: {type: 'string'}, tsc: {type: 'st
 if (!values.tsc && !values.typescript) throw new Error('pass --tsc <path> or --typescript <version>')
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
 
-const EXPECTED_FILES = ['LICENSE', 'README.md', 'cli.js', 'docs/ARCHITECTURE.md', 'docs/HANDOFF.md',
-  'docs/REQUIREMENTS.md', 'docs/ROADMAP.md', 'docs/TESTING.md', 'example.json', 'example.mjs', 'index.d.ts',
-  'index.js', 'package.json', 'schema/snapshot-v1.schema.json', 'src/cli-core.js', 'src/encode.js',
-  'src/engine.js', 'src/errors.js', 'src/input.js', 'src/inspect.js', 'src/limits.js', 'src/ranges.js',
+const EXPECTED_FILES = ['LICENSE', 'README.md', 'cli.js', 'docs/ARCHITECTURE.md', 'docs/BENCHMARKS.md', 'docs/HANDOFF.md',
+  'docs/MIGRATION.md', 'docs/REQUIREMENTS.md', 'docs/ROADMAP.md', 'docs/TESTING.md', 'example.json', 'example.mjs', 'index.d.ts',
+  'index.js', 'package.json', 'schema/snapshot-v1.schema.json', 'schema/snapshot-v2.schema.json',
+  'src/cli-core.js', 'src/compact.js', 'src/encode.js', 'src/engine.js', 'src/errors.js', 'src/identity.js', 'src/input.js', 'src/inspect.js', 'src/limits.js', 'src/ranges.js',
   'src/snapshot.js', 'src/window.js']
 // Absolute paths, file URLs and private hosts must not ship.
 const FORBIDDEN = [/\/Users\//, /\/home\//, /[A-Z]:\\/, /file:\/\//, /airlock/i, /corp\.google/i, /googleplex/i]
@@ -84,10 +84,11 @@ try {
     run(join(app, 'node_modules', '.bin', 'flow-check'), [], app, 1, readFileSync(join(installed, 'example.json')))
   console.log('installed CLI ok')
 
-  // 4. The schema subpath export resolves.
-  run(process.execPath, ['--input-type=module', '-e',
-    "const {default: s} = await import('open-flow-discovery/schema/snapshot-v1.schema.json', {with: {type: 'json'}}); if (s.properties.snapshotVersion.const !== 1) process.exit(3)"],
-  app, 0)
+  // 4. The schema subpath exports resolve.
+  for (const version of [1, 2])
+    run(process.execPath, ['--input-type=module', '-e',
+      `const {default: s} = await import('open-flow-discovery/schema/snapshot-v${version}.schema.json', {with: {type: 'json'}}); if (s.properties.snapshotVersion.const !== ${version}) process.exit(3)`],
+    app, 0)
 
   // 5. Strict NodeNext TypeScript consumer.
   for (const file of ['consumer.ts', 'tsconfig.json']) copyFileSync(join(repo, 'tests', 'consumer', file), join(app, file))

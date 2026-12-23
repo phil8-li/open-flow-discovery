@@ -320,9 +320,12 @@ test('negative zero is normalized to 0 in every output', () => {
   edited.lastSeq = -0
   edited.last.seq = -0
   edited.rules[0].require[0].seq = -0
+  edited.identity.entries[0][0] = -0
   outputs.push(resumeInspect(edited, [], zero), resumeInspect(edited, [events[1]], zero))
   const empty = JSON.parse(JSON.stringify(createSnapshot(zero)))
-  outputs.push(resumeInspect({...empty, coverage: {missing: [[-0, -0]]}}, [], zero))
+  outputs.push(resumeInspect({...empty, coverage: {...empty.coverage, missing: [[-0, -0]]},
+    identity: {...empty.identity, limit: -0}}, [], zero))
+  outputs.push(createSnapshot(zero, {maxIdentityEntries: -0}))
   for (const output of outputs) assert.equal(hasNegativeZero(output), false, JSON.stringify(output))
   assert.equal(policyDigest(policy), policyDigest(zero), 'the digest already treated -0 as 0')
   // The normalized snapshot still resumes, and a policy declared with -0 matches one declared with 0.

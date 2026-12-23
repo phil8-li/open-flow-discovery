@@ -49,10 +49,25 @@ discover(events, options) compares a linear path. inspect(events, policy) sorts 
 | `inspectWindow(events, policy, {missing, maxChecks})` | inspect with closed ranges `[start, end]` of lost sequence numbers. A check that a lost event could change is `unknown` and names the range in `hidden`. Pending rules split into `untriggered` and `undetermined`. `maxChecks` is 1 to 100,000, as `--max-checks`. | FL-05 |
 | `normalizeRanges(ranges)` | Validate, sort and merge adjacent or overlapping ranges. | FL-05 |
 | `encodeReport(value, {maxOutputBytes, space})`, `encodedLength(value, {space})` | Exact UTF-8 size of `JSON.stringify(value, null, space)`, measured without building the text. Encode only when it fits. | FL-06 |
-| `createSnapshot(policy)`, `resumeInspect(snapshot, events, policy, options)`, `policyDigest(policy)` | Versioned JSON snapshot (`snapshotVersion: 1`) and a pure resume function. Concatenated checks equal the batch result. | FL-07 |
+| `createSnapshot(policy, {maxIdentityEntries, maxRanges})`, `resumeInspect(snapshot, events, policy, options)`, `policyDigest(policy)` | Versioned JSON snapshot (`snapshotVersion: 2`, reads 1) and a pure resume function. Concatenated checks equal the batch result. | FL-07 |
+| `resumeInspect(..., {identityIndex, maxIdentityEntries, maxRanges})` | A replayed id cannot resurrect an approval: it conflicts, or the check is `unknown` and says why. Old missing ranges are summarized with a stated loss of precision, so a snapshot stays bounded. | FL-08 |
 | `FlowError`, `LIMITS`, `SNAPSHOT_VERSION` | Errors with a fixed message and a stable `code`. Resource limits. | all |
 
-Types are in [index.d.ts](index.d.ts). The snapshot JSON Schema is exported as `open-flow-discovery/schema/snapshot-v1.schema.json`. Outputs of the new functions are deeply frozen. The [architecture](docs/ARCHITECTURE.md) gives the exact semantics, the snapshot invariants and the migration notes.
+Types are in [index.d.ts](index.d.ts). The snapshot JSON Schemas are exported as `open-flow-discovery/schema/snapshot-v2.schema.json` and `snapshot-v1.schema.json`. Outputs of the new functions are deeply frozen. The [architecture](docs/ARCHITECTURE.md) gives the exact semantics and the snapshot invariants. Upgrading: [migration](docs/MIGRATION.md).
+
+### Ids across calls
+
+A snapshot holds the latest 1,024 event ids and the highest id it has forgotten. Ids that increase (integers, ULID, UUIDv7) are therefore exact without a limit. For random ids on longer streams, pass a host index:
+
+~~~ts
+const index = {
+  get: (stream, id) => db.find(stream, id),              // {seq, step} or undefined
+  set: (stream, id, record) => db.insert(stream, id, record),
+}
+resumeInspect(snapshot, events, policy, {identityIndex: index})
+~~~
+
+Without it, a check whose approval has an id that could be an old one is `unknown`, never `observed`. Its `identity` field names the event.
 
 ## CLI
 
@@ -68,7 +83,7 @@ flow-check [--max-output-bytes N] [--max-checks N] < input.json
 
 ## Limits
 
-Expected O(n log n + rules + evaluated requirements + r log r) time for n events and r missing ranges, with map lookups, plus output. The evaluation budget is 100,000 requirements per call. At most 10,000 missing ranges per declared list (counted before merging, so 10,001 copies of one range fail), per merged call result and per snapshot. The CLI input ceiling is 1 MiB and its output budget defaults to 16 MiB. Hosts must validate identifiers. JSON input assumes unique keys. Measured runtimes and memory are in [testing](docs/TESTING.md#benchmarks); known limits that remain are the [residual risks](docs/ARCHITECTURE.md#residual-risks).
+Expected O(n log n + rules + evaluated requirements + r log r) time for n events and r missing ranges, with map lookups, plus output. The evaluation budget is 100,000 requirements per call. At most 10,000 missing ranges per declared list (counted before merging, so 10,001 copies of one range fail), and at most 10,000 exact ranges per batch result and per snapshot; a snapshot summarizes older ones. The CLI input ceiling is 1 MiB and its output budget defaults to 16 MiB. Hosts must validate identifiers. JSON input assumes unique keys. Measured runtimes and memory are in [testing](docs/TESTING.md#benchmarks); known limits that remain are the [residual risks](docs/ARCHITECTURE.md#residual-risks).
 
 ## Start contributing
 

@@ -20,6 +20,8 @@ Expected O(n log n + rules + evaluated requirements + r log r) time for n events
 | `src/window.js` | `inspectWindow`, `normalizeRanges`, option parsing. |
 | `src/encode.js` | Exact encoded-size measurement and `encodeReport`. |
 | `src/snapshot.js` | Snapshot format, validation, `createSnapshot`, `resumeInspect`, `policyDigest`. |
+| `src/identity.js` | The bounded memory of accepted ids in a snapshot, and the host identity index. |
+| `src/compact.js` | The bounded summary of old missing ranges in a snapshot. |
 | `src/cli-core.js` | The CLI as a pure function: flags and input bytes in, exit code and output text out. |
 | `src/errors.js`, `src/limits.js` | `FlowError` with fixed messages, and the resource limits. |
 | `cli.js` | Reads stdin up to the ceiling, calls `runCli`, writes once. |
@@ -60,53 +62,90 @@ The CLI reads at most 1 MiB, evaluates with `--max-checks`, encodes with `--max-
 
 ## FL-07 incremental replay
 
-**Snapshot v1.** Plain JSON, schema in [schema/snapshot-v1.schema.json](../schema/snapshot-v1.schema.json):
+**Snapshot v2.** Plain JSON, schema in [schema/snapshot-v2.schema.json](../schema/snapshot-v2.schema.json). Version 1 ([schema](../schema/snapshot-v1.schema.json)) has no `identity`, no `verified`, and only `missing` in `coverage`; it is still read (see [FL-08](#fl-08-identity-and-compaction)).
 
 ~~~json
 {
   "format": "open-flow-discovery/snapshot",
-  "snapshotVersion": 1,
+  "snapshotVersion": 2,
   "stream": "build-7",
   "policyVersion": null,
   "policyDigest": "sha256:fa5c12e0ed73304828b0b29698efd427d6d4c9149b820d904b674e17390d1cfe",
   "lastSeq": 6,
   "last": {"id": 6, "step": "deploy", "seq": 6},
-  "rules": [{"rule": "release", "trigger": {"id": 6, "seq": 6}, "reset": {"id": 4, "seq": 4},
-             "require": [{"id": 5, "seq": 5}, {"id": 1, "seq": 1}]}],
-  "coverage": {"missing": []}
+  "rules": [{"rule": "release", "trigger": {"id": 6, "seq": 6, "verified": true},
+             "reset": {"id": 4, "seq": 4, "verified": true},
+             "require": [{"id": 5, "seq": 5, "verified": true}, {"id": 1, "seq": 1, "verified": true}]}],
+  "coverage": {"limit": 10000, "missing": [], "compacted": null},
+  "identity": {"limit": 1024, "entries": [[1, 1, "review"], [2, 2, "test"], [3, 3, "deploy"],
+               [4, 4, "change"], [5, 5, "test"], [6, 6, "deploy"]], "forgotten": null, "indexed": null}
 }
 ~~~
 
 - `policyDigest` is `sha256:` and the hex SHA-256 of the RFC 8785 (JCS) canonical JSON of `{complete, rules: [{before, id, require, reset}], scope, version}`, with an absent reset or version as null. Rule order is part of the policy because it orders checks and untriggered. The canonical text is independently reproducible with `canonicalize@5.1.0` (see the reuse assessment).
 - `rules` holds, per rule and in policy order, the latest trigger, the latest reset (null for a rule without one) and the latest event of each required step. This is all the forward scan needs.
-- `coverage.missing` carries all merged missing ranges, so the final report's coverage equals the batch.
+- `coverage.missing` carries the merged missing ranges, at most `limit` of them. While `compacted` is null it carries all of them, so the final report's coverage equals the batch.
 
-**Invariants checked on resume** (beyond the schema), in this order: the snapshot is a plain object whose own `format` is `open-flow-discovery/snapshot`, else `invalid snapshot` (an object that is not a snapshot at all); `snapshotVersion` is 1, else `snapshot version` (checked before the key set, so a later version with new keys reports its version); the key set is exact; then stream, policy version and digest match, in that order. Then every field: nested key sets are exact; `lastSeq` and `last` agree; no reference is after `lastSeq` or inside a missing range; one event per sequence number and per id; rules that share a step agree on its latest event; the last event is the latest event of its own step; ranges are canonical (sorted, merged, not adjacent); array elements are own elements. Any failure is `invalid snapshot`, except `snapshot version` and the three named mismatches. A `-0` in a stored snapshot is read as `0`.
+**Invariants checked on resume** (beyond the schema), in this order: the snapshot is a plain object whose own `format` is `open-flow-discovery/snapshot`, else `invalid snapshot` (an object that is not a snapshot at all); `snapshotVersion` is 1 or 2, else `snapshot version` (checked before the key set, so a later version with new keys reports its version); the key set of that version is exact; then stream, policy version and digest match, in that order. Then every field: nested key sets are exact; `lastSeq` and `last` agree; no reference is after `lastSeq` or inside a missing range; one event per sequence number and per id; rules that share a step agree on its latest event; the last event is the latest event of its own step; ranges are canonical (sorted, merged, not adjacent); identity entries are ordered, agree with the rules, and never hold a policy step later than the rules do; an unverified reference needs a forgotten history; envelopes are ordered, disjoint, in different buckets, with possible counts, and before the exact ranges; array elements are own elements. Any failure is `invalid snapshot`, except `snapshot version` and the three named mismatches. A `-0` in a stored snapshot is read as `0`.
 
-**Resume rules.** Events are normalized together with what the snapshot retains (the last event and the latest event of each policy step), exactly as if the retained events were the earlier events of one batch. So `invalid stream`, `conflicting replay` and `ambiguous sequence` against retained events are reported with the same message and precedence as inspectWindow on the whole stream, before `stale event` and `event inside missing range`. Then:
+**Resume rules.** Events are normalized together with what the snapshot holds (the identity entries, the last event and the latest event of each policy step), exactly as if those were the earlier events of one batch. So `invalid stream`, `conflicting replay` and `ambiguous sequence` against held events are reported with the same message and precedence as inspectWindow on the whole stream, before the errors below and `event inside missing range`. Then:
 
 | Event | Result |
 | --- | --- |
-| seq > lastSeq, new id | processed |
-| seq > lastSeq, id of a retained event | `conflicting replay` |
-| seq ≤ lastSeq, identical to a retained event | skipped (idempotent replay) |
-| seq ≤ lastSeq, id of a retained event with another seq or step | `conflicting replay` |
-| seq ≤ lastSeq, another id at a retained seq | `ambiguous sequence` |
-| seq ≤ lastSeq, not retained | `stale event` (it cannot be proven identical) |
+| seq > lastSeq, id provably new and not in the index with another seq or step | processed |
+| seq > lastSeq, id may be a forgotten one | processed as unverified: checks that rely on it are `unknown` |
+| seq > lastSeq, id of a held or indexed event | `conflicting replay` |
+| seq ≤ lastSeq, identical to a held or indexed event | skipped (exact delivery retry) |
+| seq ≤ lastSeq, id of a held or indexed event with another seq or step | `conflicting replay` |
+| seq ≤ lastSeq, another id at a held seq | `ambiguous sequence` |
+| seq ≤ lastSeq, provably not a retry | `stale event` (out of order) |
+| seq ≤ `forgotten.throughSeq`, id may be a forgotten one | `expired event` (a retry or a conflict: the snapshot can no longer tell) |
 
-A declared range may only add lost sequence numbers after `lastSeq`. The part at or below `lastSeq` must already be carried, else `stale range`: emitted checks are never revised. Re-declaring a carried range is accepted. A range may be declared before its events would arrive; an event that later falls inside it is rejected.
+A declared range may only add lost sequence numbers after `lastSeq`. The part at or below `lastSeq` must already be carried, else `stale range`: emitted checks are never revised. Re-declaring a carried range is accepted while the snapshot holds it exactly. A range may be declared before its events would arrive; an event that later falls inside it is rejected.
 
-**Equivalence.** For a valid batch split anywhere into chunks, with each range declared no later than the chunk that holds the first event after it, the concatenated checks, the final untriggered, undetermined, coverage and complete equal inspectWindow on the whole batch, and the final snapshot is identical. The evaluation budget and `maxChecks` apply per call.
+**Equivalence.** For a valid batch split anywhere into chunks, with each range declared no later than the chunk that holds the first event after it, the concatenated checks, the final untriggered, undetermined, coverage and complete equal inspectWindow on the whole batch, and the final snapshot is identical, as long as nothing was forgotten or compacted and no identity index is used (it adds `indexed`, which moves with each call). After that, the differences are the stated ones: `unknown` with an `identity` reason, and `coverage.compacted`. The evaluation budget and `maxChecks` apply per call.
 
-**Limitation.** Id uniqueness across calls is checked only against retained events. A batch rejects an old id reused at a new sequence number; a resume accepts it when the old event is no longer retained. Hosts that need global id uniqueness must enforce it. Carried ranges count toward the 10,000-range limit for the life of the snapshot. Both are listed under [residual risks](#residual-risks).
+## FL-08 identity and compaction
+
+**The defect.** Rule: review before publish, reset on edit. Stream: `(review, id 1)`, `(review, id 2)`, `(edit, id 3)`, `(review, id 1)`, `(publish, id 4)`. The batch rejects the repeated id. In 0.4 a resume after the edit had forgotten id 1, because id 2 had replaced it as the latest review, so the replayed approval passed as fresh and the publish was `observed`.
+
+**What cannot be done.** Bounded memory cannot decide in general whether an arbitrary id was seen before. So a snapshot has a horizon, and the horizon is explicit. Inside it a resume behaves as the batch. Outside it, it never claims more than it can prove.
+
+**Inside the snapshot.** `identity.entries` holds the latest `limit` accepted events as `[seq, id, step]` (default 1,024, `maxIdentityEntries` from 0 to 100,000). When an event leaves both the entries and the rules, it is added to `forgotten`: how many, the highest sequence number, and the highest id of each type. An id above the highest forgotten id of its type cannot be a forgotten one. This is exact and needs no memory, so streams with increasing ids (integer keys, ULID, UUIDv7) never leave the horizon. Strings compare by UTF-16 code units, and `1` and `'1'` are different ids.
+
+**In doubt.** A new id that is not above the maximum, after something was forgotten, is accepted as unverified. Every check that has it as trigger, reset or evidence is `unknown` and carries `identity: {reason: 'identity-horizon', unverified: [{role, step, id}]}`. A rule whose pending state rests on it is `undetermined`. The doubt is stored with the reference (`verified: false`) and ends when a verified event replaces it. The call reports `identity.unverified` and `identity.certain`. Only the latest event per step can decide a check, so an unverified event that was replaced does not matter any more.
+
+**Host index.** With `identityIndex` (`get` and `set`, or an atomic `commit`), identity is exact without a bound: a property test compares every chunking with the batch, errors included. Rules:
+
+- Only events of the input snapshot are written, and only after the call has succeeded otherwise. The events of the current call stay in the returned snapshot until the next call, even above `limit`. So an event is in the index only if a snapshot that holds it was handed back. Store the snapshot before passing it back.
+- The first record of an id is never overwritten. Repeating a call after a crash is harmless.
+- `indexed` is the last event up to which the index has everything. The next call reads it back; an index that lost it fails with `identity index`. The loss of any other record is not noticed and makes that id look new, so the index must be durable, without eviction or expiry.
+- Every id outside the snapshot is looked up, also one above all forgotten ids. A record that disagrees is a `conflicting replay`.
+- An index attached after something was forgotten can prove a conflict, but not that an id is new. The host may attest with `complete: true` that it has backfilled the index: for each accepted id, the first event with it. An index never clears a doubt that is already on record, because an index filled with the last event of each id would confirm the replay itself. That doubt ends when newer events replace it.
+- The adapter is synchronous. For an asynchronous database, read the ids of the chunk into a Map first and write the Map back after the call. Do not share one index between two independent replays of a stream.
+- An adapter that throws, returns a promise or a malformed record fails the call with `identity index`. Its text is not passed on.
+
+**Compaction.** A missing range that ends before `lastSeq` can affect a later check only if it is the latest such range: `hidden` names the latest range before a trigger, and pending rules read only the end of the last range. All others can be summarized without changing any later check, `hidden`, `untriggered` or `undetermined`. When more than `maxRanges` ranges remain at the end of a call (1 to 10,000, default 10,000, the 0.4 limit), the oldest go into `coverage.compacted`:
+
+~~~json
+{"precisionLoss": true, "width": 4096, "envelopes": [{"start": 1, "end": 4095, "ranges": 2048, "sequences": 2048}]}
+~~~
+
+An envelope says that inside `[start, end]`, `sequences` sequence numbers in `ranges` separate ranges are missing. Which ones is lost, and the report says so: none of them may be read as observed. Envelopes are aligned to power-of-two buckets, and the width doubles when there would be more than 64. So the summary depends only on the set of ranges, not on how the stream was split. A range that ends after `lastSeq` still matters and is never compacted, and neither is the latest one before it. When those alone are more than `maxRanges`, the call fails with `range limit`. A range that was compacted cannot be declared again (`stale range`): the snapshot can no longer prove that the declaration is the same.
+
+**Version 1.** A v1 snapshot is validated as before and becomes version 2 in the result. Its history of ids is unknown (`forgotten.events: null`), so nothing can be proven new, and its references are unverified: 0.4 may already have accepted a replayed id. All later checks are `unknown` until the host replays the stream from its log into a new snapshot, or supplies a complete identity index. With the index, a check is certain again as soon as all its witnesses are new events. An empty v1 snapshot has no history to doubt.
+
+**Decided before coding.** Ambiguous case: a new random id arrives after the window has overflowed. Failing the call would stop every stream with random ids after 1,024 events. Accepting it silently is the defect. It is accepted, marked, and cannot make a check `observed`.
+
+**Rejected design.** A Bloom filter of accepted ids with old ranges rounded out to fixed buckets. Measured in [benchmarks](BENCHMARKS.md#fl-08-design-experiment).
 
 ## Residual risks
 
-Known limits that remain after the adversarial review of 0.4.0, each tested or measured where noted. No risk changes a report for valid input. Only risk 2 lets a resume accept input that the batch rejects.
+Known limits, each tested or measured where noted. Only risk 2 changes a report for valid input, and only to `unknown` with a reason. It also lets a resume accept input that the batch rejects, with the same doubt stated.
 
 1. **Untested environments.** Verified on macOS arm64 with Node.js 26.8.2 only. Node.js 22 and 24 and Ubuntu run only in CI ([.github/workflows/ci.yml](../.github/workflows/ci.yml)), which has not run for this branch yet. Windows is not run. Browsers are unsupported (`node:crypto`).
-2. **Cross-call identity (FL-08).** A resume detects id reuse only against retained events (`documented limitation: id reuse across calls is detected only against retained events`), and carried missing ranges count toward the 10,000-range limit for the life of a snapshot.
-3. **Errors for events a snapshot no longer holds.** Conflicts with retained events now fail with the batch message and precedence (`a resume reports conflicts with retained events with the batch message and precedence`; property-tested over 3,000 random continuations). An event at or below `lastSeq` that the snapshot does not retain fails with `stale event`, where the batch could report `conflicting replay` or `ambiguous sequence`, or accept a new event in a gap. Every such call still fails.
+2. **The identity horizon.** With random ids, more than `maxIdentityEntries` events and no index, later checks are `unknown`. This is safe and not useful: use an index or increasing ids. A `complete: true` attestation, like a snapshot itself, is trusted; a host that attests an incomplete index, or loses records of an index, can hide a conflict.
+3. **Errors for events a snapshot no longer holds.** Conflicts with held events fail with the batch message and precedence. An event at or below `lastSeq` that is not held fails with `stale event` or `expired event`, where the batch could report another error or accept a new event in a gap. Every such call still fails.
 4. **Unstable getters in `encodeReport`.** A getter or Proxy that returns a larger value on the second read is caught by the length check after `JSON.stringify` (`invalid report`), so no text over the budget is returned. `JSON.stringify` has then built that text once; its size is proportional to what the getter itself returns (at most six bytes per UTF-16 code unit, for `\u00XX` escapes). Pass plain data (for example the frozen reports of this package, or `JSON.parse` output) when the source is not trusted.
 5. **The range limit counts declared ranges.** More than 10,000 declared ranges fail with `range limit` even when they would merge to fewer, so a merge never sorts an unbounded list. `normalizeRanges` has the same limit; a host with more raw ranges must merge them first (for example with `drange`, see the reuse assessment).
 
@@ -127,7 +166,8 @@ Every failure is a `FlowError` (`instanceof Error`) with a fixed `message` and a
 | evaluation limit | ERR_EVALUATION_LIMIT | snapshot stream mismatch | ERR_SNAPSHOT_STREAM |
 | check limit | ERR_CHECK_LIMIT | policy version mismatch | ERR_POLICY_VERSION |
 | stale event | ERR_STALE_EVENT | policy digest mismatch | ERR_POLICY_DIGEST |
-| stale range | ERR_STALE_RANGE | | |
+| stale range | ERR_STALE_RANGE | identity index | ERR_IDENTITY_INDEX |
+| expired event | ERR_EXPIRED_EVENT | | |
 
 ## Reuse assessment
 
@@ -159,12 +199,3 @@ Reused proven components are Node.js built-ins: `node:crypto` (SHA-256), `node:u
 Accept plain JSON from a caller that has authorized the input and chosen its revision. Never resolve network locations or assume an ID is proof of access. Scope equality is an integrity check only. The host owns permissions, persistence, evidence collection, human decisions and redaction. Keep source text and identifiers out of errors. Fail the whole call on invalid input. New adapters must live behind optional entry points and pass the core tests without their dependencies.
 
 Fields and array elements are read as own properties, so a polluted `Object.prototype` or `Array.prototype` cannot supply a reset, step, stream, scope, version, option or a hole in a caller array or snapshot. A snapshot is caller data too: it is validated completely on every resume, and its policy digest is an integrity check, not a signature. The CLI takes limits from flags only; the input JSON cannot raise them. Outputs of the new functions are deeply frozen and never alias caller objects.
-
-## Migration from 0.3 to 0.4
-
-- **No change** for valid input to `inspect`, `discover` and the CLI without `missing`: same outputs, same messages, same exit codes. The differential test compares 40,000 random calls with the 0.3.0 code.
-- **Invalid input that used to escape as a TypeError** (null event, missing policy, null rule) now fails with a `FlowError` and a fixed message. Inherited fields are ignored, so an object whose fields live only on its prototype is now invalid. Sparse `require` and `expected` arrays, which 0.3 accepted and reported as `undefined` steps, are rejected, also when a polluted prototype defines the missing index; so are holes in events and rules. A `-0` sequence number is accepted as `0`.
-- **Errors** are `FlowError` instances: `instanceof Error` still holds, `name` is `FlowError`, and `code` is new.
-- **CLI input** with keys other than `events`, `policy` and `missing` exits 2, so a misspelled `missing` cannot pass silently. A report larger than 16 MiB now exits 2 with empty stdout; raise `--max-output-bytes` (up to 256 MiB) to keep it.
-- **New APIs validate their options strictly**: `maxChecks` is an integer from 1 to 100,000 (as `--max-checks`), and a declared range list holds at most 10,000 ranges before merging.
-- **New**: `inspectWindow`, `normalizeRanges`, `encodeReport`, `encodedLength`, `createSnapshot`, `resumeInspect`, `policyDigest`, `FlowError`, `LIMITS`, `SNAPSHOT_VERSION`, the optional policy `version`, the CLI `missing` key and flags, and the `./schema/snapshot-v1.schema.json` export. Snapshot v1 is the first snapshot format; a future v2 must keep rejecting or reading v1 deterministically, and the golden v1 fixtures in `fixtures/snapshots/` guard that.
