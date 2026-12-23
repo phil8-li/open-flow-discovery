@@ -1,0 +1,397 @@
+// FL-09: recovery from a crash at every write gives the result of an uninterrupted run.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {spawnSync} from 'node:child_process'
+import {appendFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {fileURLToPath} from 'node:url'
+import {createMemoryStore, createSnapshot, inspectWindow, openFlow, resumeInspect} from '../index.js'
+import {createFileStore} from '../file-store.js'
+import {crashStore} from './support/crash-store.js'
+import {batches, makeBatches, policy} from './support/durable-input.js'
+
+const plain = value => JSON.parse(JSON.stringify(value))
+const checksOf = delivered => [...delivered.keys()].sort((a, b) => a - b).flatMap(n => delivered.get(n).checks)
+
+// A host with at-least-once delivery: it repeats a batch until append has returned, and it keeps
+// each report under its batch number, so a repeated report must be the same one.
+async function drive(input, open, {rewind = 0} = {}) {
+  const delivered = new Map()
+  let restarts = 0
+  let next = 0
+  const deliver = ({batch, report}) => {
+    if (delivered.has(batch)) assert.deepEqual(plain(report), delivered.get(batch), `batch ${batch} has one report`)
+    delivered.set(batch, plain(report))
+  }
+  for (;;) {
+    try {
+      const flow = await open()
+      if (flow.last) deliver(flow.last)
+      while (next < input.length) {
+        deliver(await flow.append(...input[next]))
+        next++
+      }
+      await flow.checkpoint()
+      return {delivered, snapshot: plain(flow.snapshot), restarts, batch: flow.batch, recovered: flow.recovered}
+    } catch (error) {
+      assert.equal(error.code, 'ERR_STORAGE', error.stack)
+      assert(!/secret/.test(error.stack), 'the text of a storage error is not passed on')
+      restarts++
+      next = Math.max(0, next - rewind)
+    }
+  }
+}
+
+const crashing = (crashes, extra = {}) => {
+  const disk = new Map()
+  const clock = {writes: 0}
+  return {disk, clock, open: () => openFlow({policy, store: crashStore(disk, clock, crashes), checkpointEvery: 3, ...extra})}
+}
+
+const MODES = ['before', 'after', 'between']
+
+test('FL-09: a crash before, after or inside any write, and any two crashes, equal the uninterrupted run', async () => {
+  const quiet = crashing(new Map())
+  const truth = await drive(batches, quiet.open)
+  const writes = quiet.clock.writes
+  assert.equal(writes, 16, '12 journal records and 4 checkpoints')
+  // The uninterrupted run is the batch result.
+  const events = batches.flatMap(([list]) => list)
+  const missing = batches.flatMap(([, options]) => options?.missing ?? [])
+  assert.deepEqual(checksOf(truth.delivered), plain(inspectWindow(events, policy, {missing}).checks))
+  assert(checksOf(truth.delivered).length > 10)
+
+  const plans = []
+  for (let a = 0; a < writes; a++)
+    for (const first of MODES) {
+      plans.push([[a, first]])
+      for (let b = a + 1; b < writes + 2; b++) for (const second of MODES) plans.push([[a, first], [b, second]])
+    }
+  let restarts = 0
+  for (const plan of plans) {
+    const run = await drive(batches, crashing(new Map(plan)).open)
+    const label = JSON.stringify(plan)
+    assert.deepEqual([...run.delivered].sort((a, b) => a[0] - b[0]), [...truth.delivered], label)
+    assert.deepEqual(run.snapshot, truth.snapshot, label)
+    assert(run.restarts >= 1, label)
+    restarts += run.restarts
+  }
+  assert(plans.length > 1000 && restarts > 1800, `${plans.length} plans, ${restarts} restarts`)
+})
+
+test('a crash loop makes no wrong progress: ten crashes in a row, then recovery', async () => {
+  const truth = await drive(batches, crashing(new Map()).open)
+  for (const mode of MODES) {
+    const run = await drive(batches, crashing(new Map(Array.from({length: 10}, (_, i) => [i, mode]))).open)
+    assert.deepEqual(run.snapshot, truth.snapshot)
+    assert.deepEqual(checksOf(run.delivered), checksOf(truth.delivered))
+  }
+})
+
+test('redelivery of older batches after a crash changes no check and no state', async () => {
+  const truth = await drive(batches, crashing(new Map()).open)
+  for (let at = 0; at < 16; at++)
+    for (const mode of MODES) {
+      const run = await drive(batches, crashing(new Map([[at, mode]])).open, {rewind: 3})
+      assert.deepEqual(checksOf(run.delivered), checksOf(truth.delivered), `${at} ${mode}`)
+      assert.deepEqual(run.snapshot, truth.snapshot, `${at} ${mode}`)
+    }
+})
+
+test('with random ids, a small window and a host index, recovery is exact and still rejects a replayed approval', async () => {
+  const input = makeBatches(5, 12, {id: seq => `id-${(seq * 7919) % 1009}`})
+  const make = crashes => {
+    const records = new Map()
+    const identityIndex = {
+      get: (stream, id) => records.get(`${stream} ${typeof id} ${id}`),
+      set: (stream, id, record) => { records.set(`${stream} ${typeof id} ${id}`, record) },
+    }
+    return crashing(crashes, {identityIndex, maxIdentityEntries: 0, maxRanges: 2})
+  }
+  const truth = await drive(input, make(new Map()).open)
+  const events = input.flatMap(([list]) => list)
+  const missing = input.flatMap(([, options]) => options?.missing ?? [])
+  assert.deepEqual(checksOf(truth.delivered), plain(inspectWindow(events, policy, {missing}).checks))
+  for (let at = 0; at < 16; at++)
+    for (const mode of MODES) {
+      const world = make(new Map([[at, mode]]))
+      const run = await drive(input, world.open)
+      assert.deepEqual([...run.delivered].sort((a, b) => a[0] - b[0]), [...truth.delivered], `${at} ${mode}`)
+      assert.deepEqual(run.snapshot, truth.snapshot, `${at} ${mode}`)
+      const flow = await world.open()
+      const reused = {...events[0], seq: 10000}
+      await assert.rejects(flow.append([reused]), {code: 'ERR_CONFLICTING_REPLAY'})
+      // A rejected batch leaves nothing behind.
+      assert.equal(flow.batch, 12)
+      assert.deepEqual(plain((await world.open()).snapshot), truth.snapshot)
+    }
+})
+
+test('an index that is attached, filled or detached later does not change a recorded report', async () => {
+  // Found in review: recovery used the index of the new process for the batches of the old one.
+  const doc = {scope: 's', complete: true, rules: [{id: 'p', before: 'publish', require: ['review'], reset: 'edit'}]}
+  const ev = (id, step, seq) => ({id, stream: 's', step, seq})
+  const makeIndex = (records, extra) => ({get: (_, id) => records.get(id), set: (_, id, record) => { records.set(id, record) }, ...extra})
+  const input = [[ev(1, 'review', 0), ev(2, 'review', 1)], [ev(3, 'edit', 2)], [ev(1, 'review', 3)], [ev(9, 'review', 4), ev(4, 'publish', 5)]]
+  const complete = new Map(input.flat().reverse().map(({id, seq, step}) => [id, {seq, step}])) // the first event of each id
+  const without = undefined
+  for (const [before, after] of [[without, makeIndex(new Map(complete), {complete: true})], [makeIndex(new Map()), without], [makeIndex(new Map()), makeIndex(new Map(complete), {complete: true})]]) {
+    const store = createMemoryStore()
+    const flow = await openFlow({policy: doc, store, maxIdentityEntries: 0, identityIndex: before})
+    const given = []
+    for (const batch of input) given.push(await flow.append(batch).catch(error => error.code))
+    const again = await openFlow({policy: doc, store, maxIdentityEntries: 0, identityIndex: after})
+    assert.deepEqual(plain(again.last), {...plain(given.findLast(x => typeof x !== 'string')), replayed: true})
+    assert.deepEqual(plain(again.snapshot), plain(flow.snapshot))
+    assert.equal(again.batch, flow.batch)
+    // The new index counts from here on.
+    if (after) await assert.rejects(again.append([ev(1, 'review', 50)]), {code: 'ERR_CONFLICTING_REPLAY'})
+  }
+})
+
+test('append reads the events at once; a retry in another order or with duplicates is the same batch', async () => {
+  const store = createMemoryStore()
+  const flow = await openFlow({policy, store})
+  const buffer = [...batches[0][0]]
+  const missing = [...batches[0][1]?.missing ?? []]
+  const first = flow.append(buffer, {missing})
+  buffer.length = 0
+  assert.equal((await first).report.checks.length, resumeInspect(createSnapshot(policy), ...batches[0].toSpliced(1, 0, policy)).report.checks.length)
+  assert.equal(flow.snapshot.identity.entries.length, new Set(batches[0][0].map(e => e.id)).size)
+  const reversed = await flow.append([...batches[0][0]].reverse(), {missing})
+  assert.deepEqual([reversed.replayed, reversed.batch], [true, 1])
+  const doubled = await flow.append([...batches[0][0], ...batches[0][0]], {missing})
+  assert.deepEqual([doubled.replayed, doubled.batch], [true, 1])
+  assert.equal((await openFlow({policy, store})).batch, 1)
+})
+
+test('the same batch again returns its report; a rejected batch is not recorded; calls are serialized', async () => {
+  const disk = new Map()
+  const store = crashStore(disk, {writes: 0}, new Map())
+  const flow = await openFlow({policy, store})
+  assert.deepEqual([flow.batch, flow.last, flow.stream], [0, null, 's'])
+  const first = await flow.append(...batches[0])
+  const again = await flow.append(...batches[0])
+  assert.deepEqual([first.replayed, again.replayed, again.batch], [false, true, 1])
+  assert.deepEqual(plain(again.report), plain(first.report))
+  assert.equal(disk.get('s').journal.length, 1)
+  await assert.rejects(flow.append([{id: 1, stream: 's', step: 'test', seq: 900}]), {message: 'conflicting replay'})
+  await assert.rejects(flow.append([{id: 9999, stream: 'other', step: 'test', seq: 900}]), {message: 'invalid stream'})
+  await assert.rejects(flow.append('events'), {message: 'invalid stream'})
+  await assert.rejects(flow.append([], {maxChecks: 0}), {message: 'invalid options'})
+  assert.equal(disk.get('s').journal.length, 1)
+  // Without await: the queue keeps the order.
+  const results = await Promise.all(batches.slice(1).map(batch => flow.append(...batch)))
+  assert.deepEqual(results.map(r => r.batch), batches.slice(1).map((_, i) => i + 2))
+  assert(Object.isFrozen(results[0]) && Object.isFrozen(results[0].report.checks) && Object.isFrozen(flow.snapshot))
+  // The bounds of the original run are part of the journal: other bounds later do not change old reports.
+  const other = await openFlow({policy, store, maxIdentityEntries: 0})
+  assert.deepEqual(plain(other.last.report), plain(results.at(-1).report))
+  assert.deepEqual(plain(other.snapshot), plain(flow.snapshot))
+  // It equals the pure functions.
+  let snapshot = createSnapshot(policy)
+  for (const [events, options] of batches) snapshot = resumeInspect(snapshot, events, policy, options).snapshot
+  assert.deepEqual(plain(flow.snapshot), plain(snapshot))
+})
+
+test('damaged or foreign storage is refused, never repaired by guessing', async () => {
+  const world = crashing(new Map(), {checkpointEvery: 5})
+  const flow = await world.open()
+  let ninth
+  for (const batch of batches) {
+    await flow.append(...batch)
+    if (flow.batch === 9) ninth = world.disk.get('s').journal.at(-1)
+  }
+  const good = world.disk.get('s')
+  assert(good.checkpoint && good.journal.length === 2)
+  const reopen = (state, extra = {}) => openFlow({policy, store: {load: () => state, append() {}, checkpoint() {}}, ...extra})
+  assert.deepEqual(plain((await reopen(good)).snapshot), plain(flow.snapshot))
+  assert.deepEqual((await reopen(good)).recovered, {checkpoint: 10, replayed: 2, skipped: 0})
+  const flip = (text, at) => text.slice(0, at) + (text[at] === '0' ? '1' : '0') + text.slice(at + 1)
+  const [one, two] = good.journal
+  let damaged = 0
+  for (let at = 0; at < one.length; at++) {
+    await assert.rejects(reopen({...good, journal: [flip(one, at), two]}), error => ['ERR_CORRUPT_STORAGE', 'ERR_POLICY_DIGEST'].includes(error.code), `byte ${at}`)
+    damaged++
+  }
+  for (let at = 0; at < good.checkpoint.length; at += 7)
+    await assert.rejects(reopen({...good, checkpoint: flip(good.checkpoint, at)}), {code: 'ERR_CORRUPT_STORAGE'}, `byte ${at}`)
+  assert(damaged > 300)
+  for (const journal of [[two], [two, one], [one, one], [one, two, one], [one.slice(0, -3), two], [''], [null], [good.checkpoint]])
+    await assert.rejects(reopen({...good, journal}), {code: 'ERR_CORRUPT_STORAGE'})
+  // An old record is skipped before the new ones, where a crash can leave it, and nowhere else.
+  assert.deepEqual((await reopen({...good, journal: [ninth, one, two]})).recovered, {checkpoint: 10, replayed: 2, skipped: 1})
+  await assert.rejects(reopen({...good, journal: [one, ninth, two]}), {code: 'ERR_CORRUPT_STORAGE'})
+  await assert.rejects(reopen({...good, checkpoint: one}), {code: 'ERR_CORRUPT_STORAGE'})
+  await assert.rejects(reopen({checkpoint: null, journal: good.journal}), {code: 'ERR_CORRUPT_STORAGE'}, 'a lost checkpoint is not an empty one')
+  for (const state of [null, undefined, {}, {checkpoint: undefined, journal: []}, {checkpoint: null}, {checkpoint: 5, journal: []}])
+    await assert.rejects(reopen(state), {code: 'ERR_STORAGE'})
+  // Another policy, version or stream: refused, whether the state is a checkpoint or a journal.
+  const edited = {...policy, rules: [policy.rules[0]]}
+  await assert.rejects(reopen(good, {policy: edited}), {code: 'ERR_POLICY_DIGEST'})
+  await assert.rejects(reopen(good, {policy: {...policy, version: 'r2'}}), {code: 'ERR_POLICY_VERSION'})
+  await assert.rejects(reopen(good, {policy: {...policy, scope: 'other'}}), {code: 'ERR_SNAPSHOT_STREAM'})
+  const early = crashing(new Map())
+  await (await early.open()).append(...batches[0])
+  await assert.rejects(reopen(early.disk.get('s'), {policy: edited}), {code: 'ERR_POLICY_DIGEST'})
+})
+
+test('a failed write stops the flow until it is opened again', async () => {
+  const world = crashing(new Map([[1, 'after']]))
+  const flow = await world.open()
+  await flow.append(...batches[0])
+  await assert.rejects(flow.append(...batches[1]), {code: 'ERR_STORAGE'})
+  await assert.rejects(flow.append(...batches[1]), {code: 'ERR_STORAGE'})
+  await assert.rejects(flow.checkpoint(), {code: 'ERR_STORAGE'})
+  assert.equal(flow.batch, 1, 'nothing in doubt is shown as done')
+  const next = await world.open()
+  assert.deepEqual([next.batch, next.last.batch, next.recovered.replayed], [2, 2, 2])
+  assert.equal((await next.append(...batches[1])).replayed, true)
+})
+
+test('a write that fails on a living store does not lead to a second record for the same batch', async () => {
+  const store = createMemoryStore()
+  let failing = false
+  const flaky = {...store, async append(stream, record) {
+    await store.append(stream, record)
+    if (failing) throw new Error('timeout after the write')
+  }}
+  const flow = await openFlow({policy, store: flaky})
+  await flow.append(...batches[0])
+  failing = true
+  await assert.rejects(flow.append(...batches[1]), {code: 'ERR_STORAGE'})
+  failing = false
+  await assert.rejects(flow.append(...batches[2]), {code: 'ERR_STORAGE'}, 'the state of batch 2 is unknown')
+  const next = await openFlow({policy, store: flaky})
+  assert.equal(next.batch, 2)
+  assert.equal((await next.append(...batches[2])).batch, 3)
+})
+
+test('openFlow validates its options before it touches the store', async () => {
+  const store = {load() { throw new Error('touched') }, append() {}, checkpoint() {}}
+  for (const options of [undefined, null, {}, {policy}, {policy, store: {}}, {policy, store, extra: 1}, {policy, store, checkpointEvery: 0},
+    {policy, store, checkpointEvery: 1.5}, {policy, store, maxRanges: 0}, {policy, store, maxIdentityEntries: -1}, {policy, store, identityIndex: {}}, {policy, store, identityIndex: null}])
+    await assert.rejects(openFlow(options), {message: 'invalid options'})
+  await assert.rejects(openFlow({policy: {...policy, rules: []}, store}), {message: 'invalid policy'})
+  await assert.rejects(openFlow({policy, store}), {message: 'storage failure'})
+})
+
+test('the memory store and the file store give the same flow; no stream name reaches the file system', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'ofd-store-'))
+  try {
+    const scope = '../../etc/passwd\n s'
+    const own = {...policy, scope}
+    const input = batches.map(([events, options]) => [events.map(e => ({...e, stream: scope})), options])
+    const files = createFileStore(join(directory, 'flows'))
+    const results = []
+    for (const store of [createMemoryStore(), files]) results.push(await drive(input, () => openFlow({policy: own, store, checkpointEvery: 5})))
+    assert.deepEqual(results[0], results[1])
+    const names = readdirSync(join(directory, 'flows'))
+    assert(names.every(name => /^[0-9a-f]{64}\.(journal|checkpoint)$/.test(name)), String(names))
+    assert.deepEqual(readdirSync(directory), ['flows'])
+    // A torn last line was never acknowledged: it is dropped. A damaged whole line is not.
+    const flow = await openFlow({policy: own, store: files})
+    await flow.append([{id: 5000, stream: scope, step: 'test', seq: 5000}])
+    await files.close()
+    const journal = join(directory, 'flows', names.find(name => name.endsWith('.journal')))
+    const whole = readFileSync(journal, 'utf8')
+    appendFileSync(journal, whole.slice(0, 40))
+    const torn = createFileStore(join(directory, 'flows'))
+    const recovered = await openFlow({policy: own, store: torn})
+    assert.equal(recovered.recovered.replayed, 1)
+    assert.equal(readFileSync(journal, 'utf8'), whole)
+    await recovered.append([{id: 5001, stream: scope, step: 'test', seq: 5001}])
+    assert.equal((await openFlow({policy: own, store: torn})).batch, flow.batch + 1)
+    await torn.close()
+    // Found in review: an acknowledged record was dropped when only its newline was damaged.
+    for (let at = whole.lastIndexOf('\n', whole.length - 2) + 1; at < whole.length; at++) {
+      const bytes = Buffer.from(whole)
+      bytes[at] ^= 0x15
+      writeFileSync(journal, bytes)
+      const changed = createFileStore(join(directory, 'flows'))
+      await assert.rejects(openFlow({policy: own, store: changed}), {code: 'ERR_CORRUPT_STORAGE'}, `byte ${at}`)
+      await changed.close()
+    }
+    // A length that grew would look like a torn line, if the newline at the end did not show a whole one.
+    writeFileSync(journal, whole.replace(/^\d/, '9'))
+    const longer = createFileStore(join(directory, 'flows'))
+    await assert.rejects(openFlow({policy: own, store: longer}), {code: 'ERR_CORRUPT_STORAGE'})
+    await longer.close()
+    assert.equal(readFileSync(journal, 'utf8')[0], '9', 'nothing was removed')
+    // Every torn length: the record is gone, or whole without its newline.
+    for (let length = 0; length < whole.length; length++) {
+      writeFileSync(journal, whole.slice(0, length))
+      const cut = createFileStore(join(directory, 'flows'))
+      const {recovered: found} = await openFlow({policy: own, store: cut})
+      assert.equal(found.replayed, length === whole.length - 1 ? 1 : 0, `cut at ${length}`)
+      assert.equal(readFileSync(journal, 'utf8'), length === whole.length - 1 ? whole : '')
+      await cut.close()
+    }
+    writeFileSync(journal, whole.replace('5000', '5009'))
+    const damaged = createFileStore(join(directory, 'flows'))
+    await assert.rejects(openFlow({policy: own, store: damaged}), {code: 'ERR_CORRUPT_STORAGE'})
+    await damaged.close()
+    assert.throws(() => createFileStore(''), {message: 'invalid options'})
+  } finally {
+    rmSync(directory, {recursive: true, force: true})
+  }
+})
+
+test('file store: a process killed with SIGKILL around any write recovers to the uninterrupted result', {skip: process.platform === 'win32'}, async () => {
+  const child = fileURLToPath(new URL('./support/crash-child.mjs', import.meta.url))
+  const truth = await drive(batches, crashing(new Map()).open)
+  const directory = mkdtempSync(join(tmpdir(), 'ofd-kill-'))
+  const run = (dir, at, mode) => spawnSync(process.execPath, [child, dir, String(at), mode], {encoding: 'utf8'})
+  try {
+    let kills = 0
+    for (const at of [0, 1, 2, 3, 4, 7, 15])
+      for (const mode of ['before', 'after']) {
+        const dir = join(directory, `${at}-${mode}`)
+        const reports = new Map()
+        const collect = result => {
+          for (const line of result.stdout.split('\n').filter(Boolean)) {
+            const {batch, checks} = JSON.parse(line)
+            if (reports.has(batch)) assert.deepEqual(checks, reports.get(batch))
+            reports.set(batch, checks)
+          }
+        }
+        const first = run(dir, at, mode)
+        assert.equal(first.signal, 'SIGKILL', first.stderr)
+        kills++
+        collect(first)
+        const second = run(dir, 1000, 'before')
+        assert.equal(second.status, 0, second.stderr)
+        collect(second)
+        assert.deepEqual([...reports.keys()].sort((a, b) => a - b).flatMap(n => reports.get(n)), checksOf(truth.delivered), `${at} ${mode}`)
+      }
+    assert.equal(kills, 14)
+  } finally {
+    rmSync(directory, {recursive: true, force: true})
+  }
+})
+
+test('long run: 100,000 events keep the journal and the checkpoint within a fixed size', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'ofd-long-'))
+  try {
+    const files = createFileStore(directory)
+    const flow = await openFlow({policy, store: files, checkpointEvery: 8, maxIdentityEntries: 64, maxRanges: 16})
+    const sizes = []
+    let checks = 0
+    for (let start = 0; start < 110000; start += 1100) {
+      const events = []
+      const missing = []
+      for (let seq = start; seq < start + 1100; seq++)
+        if (seq % 11 === 10) missing.push([seq, seq])
+        else events.push({id: seq + 1, stream: 's', step: ['test', 'review', 'deploy', 'change'][seq % 4], seq})
+      checks += (await flow.append(events, {missing})).report.checks.length
+      sizes.push(readdirSync(directory).reduce((n, name) => n + statSync(join(directory, name)).size, 0))
+    }
+    assert.equal(checks, 50000)
+    assert(Math.max(...sizes.slice(20)) <= Math.max(...sizes.slice(0, 20)) * 1.1, 'no growth')
+    assert(JSON.stringify(flow.snapshot).length < 6500, String(JSON.stringify(flow.snapshot).length))
+    await files.close()
+  } finally {
+    rmSync(directory, {recursive: true, force: true})
+  }
+})

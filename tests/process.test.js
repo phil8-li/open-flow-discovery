@@ -1,0 +1,260 @@
+// FL-10: process diagnostics. Expected numbers are worked out by hand in the comments.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {analyzeFlow} from '../index.js'
+import {rng, pick} from './support/random.js'
+
+const plain = value => JSON.parse(JSON.stringify(value))
+const PATH = ['draft', 'review', 'approve', 'publish']
+const options = {scope: 'doc', complete: true, expected: PATH}
+const e = (seq, step, extra = {}) => ({id: seq, stream: 'doc', seq, step, ...extra})
+const span = (seq, step, actor, startedAt, endedAt) => e(seq, step, {actor, startedAt, endedAt})
+
+// ana drafts 0-60, ben reviews 100-120, ana drafts again 200-230, ben reviews 300-310, ben publishes 310-320.
+const story = [span(1, 'draft', 'ana', 0, 60), span(2, 'review', 'ben', 100, 120), span(3, 'draft', 'ana', 200, 230),
+  span(4, 'review', 'ben', 300, 310), span(5, 'publish', 'ben', 310, 320)]
+
+test('FL-10: handoffs, skipped steps, rework, active and waiting time with denominators and witnesses', () => {
+  const report = plain(analyzeFlow(story, options))
+  assert.deepEqual([report.events, report.activities, report.transitions], [5, 5, {total: 4, uncertain: 0}])
+  // ana>ben, ben>ana, ana>ben, ben>ben: 3 handoffs in 4 transitions, ana>ben twice.
+  assert.deepEqual(report.handoffs, {status: 'measured', reason: null, total: 3, uncertain: 0, of: 4, unknownActor: 0, repeated: [
+    {from: 'ana', to: 'ben', count: 2, uncertain: 0, witnesses: [{from: {id: 1, seq: 1}, to: {id: 2, seq: 2}}, {from: {id: 3, seq: 3}, to: {id: 4, seq: 4}}]}]})
+  // approve was passed over once, between review 4 and publish 5. Forward moves: start>draft, draft>review twice, review>publish.
+  assert.deepEqual(report.skipped, {status: 'measured', reason: null, of: 4, steps: [
+    {step: 'approve', count: 1, uncertain: 0, doneEarlier: 0, witnesses: [{after: {id: 4, seq: 4}, before: {id: 5, seq: 5}, uncertain: false, doneEarlier: false}]}]})
+  assert.deepEqual(report.rework, {status: 'measured', reason: null, total: 2, of: 4, possible: 0, steps: [
+    {step: 'draft', count: 1, witnesses: [{first: {id: 1, seq: 1}, again: {id: 3, seq: 3}, activitiesBetween: 1, between: ['review']}]},
+    {step: 'review', count: 1, witnesses: [{first: {id: 2, seq: 2}, again: {id: 4, seq: 4}, activitiesBetween: 1, between: ['draft']}]}]})
+  // Active 60+20+30+10+10 = 130. Idle 40+80+70 = 190. Elapsed 320.
+  assert.deepEqual(report.time, {status: 'measured', reason: null, active: 130, waiting: 190, unattributed: 0, elapsed: 320, overlap: 0,
+    of: {activities: 5, timed: 5, pointOnly: 0, unpaired: 0, untimed: 0}, idle: [
+      {after: {id: 2, seq: 2}, before: {id: 3, seq: 3}, ms: 80}, {after: {id: 3, seq: 3}, before: {id: 4, seq: 4}, ms: 70},
+      {after: {id: 1, seq: 1}, before: {id: 2, seq: 2}, ms: 40}], waitingReason: null})
+  // One transition without a handoff is no comparison group.
+  assert.deepEqual(report.hypotheses, [])
+  assert.deepEqual(report.abstained.map(a => [a.kind, a.withHandoff.of, a.without.of]), [['handoff-rework', 3, 1], ['handoff-waiting', 3, 0]])
+})
+
+test('FL-10 abstains when timestamps cannot tell waiting from active work', () => {
+  const points = story.map(({startedAt, endedAt, ...event}) => ({...event, at: endedAt}))
+  const time = analyzeFlow(points, options).time
+  assert.equal(time.status, 'abstained')
+  assert.match(time.reason, /cannot tell waiting from active work/)
+  assert.deepEqual([time.active, time.waiting, time.unattributed, time.elapsed], [null, null, null, null])
+  assert.equal(time.of.pointOnly, 5)
+  // A start without an end is no interval either.
+  assert.equal(analyzeFlow(story.map(({endedAt, ...event}) => event), options).time.status, 'abstained')
+  const none = analyzeFlow(story.map(({id, stream, step, seq}) => ({id, stream, step, seq})), {scope: 'doc', complete: true})
+  assert.deepEqual([none.time.status, none.time.reason, none.handoffs.status, none.handoffs.total, none.skipped.status],
+    ['abstained', 'No event has timing.', 'abstained', null, 'abstained'])
+  assert.equal(none.rework.total, 2, 'rework needs only the order')
+  assert.equal(analyzeFlow([], options).time.status, 'abstained')
+})
+
+test('one piece of unseen work anywhere leaves all idle time unattributed', () => {
+  // Work 0-10, 50-60 and 100-110: 80 idle.
+  const events = [span(5, 'draft', 'ana', 0, 10), span(7, 'review', 'ben', 50, 60), span(8, 'approve', 'cat', 100, 110)]
+  const seen = analyzeFlow(events, options).time
+  assert.deepEqual([seen.status, seen.waiting, seen.unattributed, seen.waitingReason], ['measured', 80, 0, null])
+  const cases = [
+    ['lost between', events, {missing: [[6, 6]]}, /missing/],
+    // Found in review: the lost event may be the start of long work, or an interval recorded late.
+    ['lost before all of them', events, {missing: [[0, 0]]}, /missing/],
+    ['lost after all of them', events, {missing: [[9, 9]]}, /missing/],
+    ['incomplete window', events, {complete: false}, /incomplete/],
+    ['untimed event', [...events, e(6, 'note')], {}, /no start and end/],
+    // Found in review: work that was started and never ended could fill every idle period.
+    ['started, never ended', [...events, e(4, 'check', {phase: 'start', at: 0, work: 'w'})], {}, /no start and end/],
+    ['startedAt alone', [...events, e(4, 'check', {startedAt: 0})], {}, /no start and end/],
+    ['ended, never started', [...events, e(9, 'check', {phase: 'end', at: 120, work: 'w'})], {}, /no start and end/],
+  ]
+  for (const [label, list, extra, reason] of cases) {
+    const {time, transitions} = analyzeFlow(list, {...options, ...extra})
+    assert.deepEqual([time.status, time.waiting, time.unattributed, time.active], ['partial', null, 80, 30], label)
+    assert.match(time.waitingReason, reason, label)
+    assert.equal(time.idle.length, 2, label)
+    if (extra.complete === false) assert.equal(transitions.uncertain, 2)
+  }
+})
+
+test('start and end events of one piece of work are one activity; parallel work is not counted twice', () => {
+  const p = (seq, step, phase, at, work, actor) => e(seq, step, {phase, at, work, actor})
+  const events = [p(1, 'review', 'start', 0, 'a', 'ana'), p(2, 'review', 'start', 10, 'b', 'ben'), p(3, 'review', 'end', 30, 'a', 'ana'),
+    p(4, 'review', 'end', 50, 'b', 'ben'), p(5, 'publish', 'start', 80, 1), p(6, 'publish', 'end', 90, 1, 'ben')]
+  const {activities, time, rework, handoffs} = analyzeFlow(events, options)
+  assert.equal(activities, 3)
+  // Intervals 0-30, 10-50, 80-90: active 60, counted twice 20, idle 30.
+  assert.deepEqual([time.active, time.overlap, time.waiting, time.elapsed, time.status], [60, 20, 30, 90, 'measured'])
+  assert.equal(handoffs.unknownActor, 0, 'an actor named only at the end counts')
+  assert.deepEqual(plain(time.idle), [{after: {id: 4, seq: 4}, before: {id: 5, seq: 5}, ms: 30}])
+  assert.equal(rework.total, 0)
+})
+
+test('a skipped step says whether it was done earlier and whether missing events could contain it', () => {
+  const report = analyzeFlow([e(2, 'review'), e(3, 'approve'), e(4, 'draft'), e(5, 'publish'), e(8, 'draft'), e(12, 'approve')],
+    {...options, missing: [[0, 1], [10, 10]]})
+  assert.deepEqual(plain(report.skipped.steps).map(({witnesses, ...rest}) => rest), [
+    {step: 'draft', count: 1, uncertain: 1, doneEarlier: 0}, // before review 2: sequences 0 and 1 are lost
+    {step: 'review', count: 2, uncertain: 1, doneEarlier: 2}, // draft 4 > publish 5, and draft 8 > approve 12 over a gap
+    {step: 'approve', count: 1, uncertain: 0, doneEarlier: 1}])
+  assert.equal(report.skipped.steps[0].witnesses[0].after, null)
+  // The same step on both sides of a gap may be rework or not.
+  assert.deepEqual(analyzeFlow([e(1, 'draft'), e(4, 'draft')], {...options, missing: [[2, 3]]}).rework.possible, 1)
+})
+
+test('parallel work on one step is not rework; work that never ended leaves it open', () => {
+  const p = (seq, step, phase, at, work) => e(seq, step, {phase, at, work})
+  const parallel = [p(1, 'review', 'start', 0, 'a'), p(2, 'test', 'start', 1, 't'), p(3, 'review', 'start', 2, 'b'), p(4, 'review', 'end', 5, 'a'),
+    p(5, 'test', 'end', 6, 't'), p(6, 'review', 'end', 7, 'b')]
+  assert.deepEqual([analyzeFlow(parallel, options).rework.total, analyzeFlow(parallel, options).rework.possible], [0, 0])
+  const open = parallel.filter(event => event.seq !== 4)
+  assert.deepEqual([analyzeFlow(open, options).rework.total, analyzeFlow(open, options).rework.possible], [0, 1])
+  // Found in review: the same overlap given as intervals, and an early piece that spans later ones.
+  const spans = [span(1, 'review', 'ana', 0, 100), span(2, 'test', 'ben', 5, 6), span(3, 'review', 'ben', 50, 60)]
+  assert.equal(analyzeFlow(spans, options).rework.total, 0)
+  assert.equal(analyzeFlow([...spans, span(4, 'test', 'ben', 61, 62), span(5, 'review', 'ben', 70, 80)], options).rework.total, 1, 'only test is done again')
+  assert.equal(analyzeFlow([...spans, span(4, 'test', 'ben', 101, 102), span(5, 'review', 'ben', 103, 104)], options).rework.total, 2)
+  const spanning = [p(1, 'review', 'start', 0, 'long'), span(2, 'review', 'ben', 5, 6), span(3, 'test', 'ben', 7, 8), span(4, 'review', 'ben', 9, 10), p(5, 'review', 'end', 100, 'long')]
+  assert.equal(analyzeFlow(spanning, options).rework.total, 0)
+  const far = analyzeFlow(Array.from({length: 12}, (_, i) => e(i + 1, i % 11 ? `s${i}` : 'draft')), options).rework.steps[0].witnesses[0]
+  assert.deepEqual([far.activitiesBetween, far.between.length], [10, 8])
+})
+
+test('handoffs across missing events are counted as uncertain and never support a hypothesis', () => {
+  const events = Array.from({length: 40}, (_, i) => e(i * 2 + 1, i % 2 ? 'review' : 'draft', {actor: i % 4 < 2 ? 'ana' : 'ben'}))
+  const {handoffs, hypotheses, abstained} = analyzeFlow(events, {...options, complete: false})
+  assert.deepEqual([handoffs.total, handoffs.uncertain, handoffs.of], [19, 19, 39])
+  assert.deepEqual([hypotheses.length, abstained[0].withHandoff.of], [0, 0])
+})
+
+test('property: skipped steps match a direct count, and long paths stay fast', () => {
+  const random = rng(77)
+  for (let round = 0; round < 1500; round++) {
+    const path = Array.from({length: 1 + Math.floor(random() * 8)}, (_, i) => `s${i}`)
+    const events = []
+    const missing = []
+    for (let seq = 1; seq < 15; seq++)
+      if (random() < 0.1) missing.push([seq, seq])
+      else events.push(e(seq, random() < 0.1 ? 'other' : pick(random, path)))
+    const {steps, of} = analyzeFlow(events, {scope: 'doc', complete: random() > 0.1, expected: path, missing, maxWitnesses: 2}).skipped
+    const complete = analyzeFlow(events, {scope: 'doc', complete: true, expected: path, missing, maxWitnesses: 100}).skipped
+    const truth = new Map()
+    const done = new Set()
+    let [at, last, moves] = [-1, -1, 0]
+    for (const event of events) {
+      const to = path.indexOf(event.step)
+      if (to < 0) continue
+      if (to > at) moves++
+      for (let i = at + 1; i < to; i++) {
+        if (!truth.has(path[i])) truth.set(path[i], {count: 0, uncertain: 0, doneEarlier: 0})
+        const entry = truth.get(path[i])
+        entry.count++
+        if (missing.some(([seq]) => seq > last && seq < event.seq)) entry.uncertain++
+        if (done.has(i)) entry.doneEarlier++
+      }
+      done.add(to)
+      ;[at, last] = [to, event.seq]
+    }
+    assert.equal(of, moves)
+    assert.deepEqual(new Map(complete.steps.map(({step, count, uncertain, doneEarlier}) => [step, {count, uncertain, doneEarlier}])),
+      new Map([...truth].sort((a, b) => path.indexOf(a[0]) - path.indexOf(b[0]))))
+    for (const step of complete.steps) {
+      assert.equal(step.witnesses.length, step.count)
+      assert.equal(step.witnesses.filter(w => w.doneEarlier).length, step.doneEarlier)
+      assert.equal(step.witnesses.filter(w => w.uncertain).length, step.uncertain)
+    }
+    for (const step of steps) assert.equal(step.witnesses.length, Math.min(2, step.count))
+  }
+  // Found in review: 100,000 moves over 1,000 steps took 45 s and one object per step passed.
+  const path = Array.from({length: 1000}, (_, i) => `s${i}`)
+  const started = process.hrtime.bigint()
+  const {steps} = analyzeFlow(Array.from({length: 100000}, (_, i) => e(i + 1, i % 2 ? 's999' : 's0')), {scope: 'doc', complete: true, expected: path}).skipped
+  assert.deepEqual([steps.length, steps[0].count, steps[0].witnesses.length], [998, 50000, 5])
+  assert(Number(process.hrtime.bigint() - started) / 1e6 < 5000)
+})
+
+test('correlations are labeled hypotheses, carry both groups, and need three cases on each side', () => {
+  // Every handoff goes back to an earlier step after a long wait; no other transition does.
+  const events = []
+  let clock = 0
+  const add = (step, actor, wait) => {
+    clock += wait
+    events.push(span(events.length + 1, step, actor, clock, clock + 10))
+    clock += 10
+  }
+  for (let round = 0; round < 4; round++) {
+    add('draft', 'ana', round ? 1000 : 0)
+    add(`check-${round}`, 'ana', 5)
+    add(`sign-${round}`, 'ana', 5)
+  }
+  for (const event of events) if (event.seq % 6 > 3 || event.seq % 6 === 0) event.actor = 'ben'
+  const {hypotheses, abstained} = analyzeFlow(events, {scope: 'doc', complete: true, maxWitnesses: 2})
+  assert.deepEqual(abstained, [])
+  assert.deepEqual(plain(hypotheses).map(h => [h.label, h.kind, h.withHandoff, h.without, h.witnesses.length]), [
+    ['hypothesis', 'handoff-rework', {value: 3, of: 3}, {value: 0, of: 8}, 2],
+    ['hypothesis', 'handoff-waiting', {value: 3000, of: 3}, {value: 40, of: 8}, 2]])
+  for (const {statement} of hypotheses) assert.match(statement, /not a cause/)
+})
+
+test('property: active, waiting and unattributed time match a millisecond-by-millisecond count', () => {
+  const random = rng(31)
+  let partial = 0
+  for (let round = 0; round < 2000; round++) {
+    const events = []
+    const missing = []
+    for (let seq = 1; seq <= 7; seq++) {
+      const roll = random()
+      if (roll < 0.1) missing.push([seq, seq])
+      else if (roll < 0.2) events.push(e(seq, 'note'))
+      else {
+        const start = seq * 8 + Math.floor(random() * 10)
+        events.push(span(seq, pick(random, PATH), pick(random, ['ana', 'ben']), start, start + Math.floor(random() * 12)))
+      }
+    }
+    const {time} = analyzeFlow(events, {...options, missing})
+    const timed = events.filter(event => event.startedAt !== undefined)
+    if (!timed.length) {
+      assert.equal(time.status, 'abstained')
+      continue
+    }
+    const from = Math.min(...timed.map(t => t.startedAt))
+    const to = Math.max(...timed.map(t => t.endedAt))
+    const busy = Array.from({length: to - from}, (_, i) => timed.some(t => t.startedAt <= from + i && t.endedAt > from + i))
+    assert.equal(time.active, busy.filter(Boolean).length)
+    assert.equal(time.elapsed, to - from)
+    const idle = busy.filter(x => !x).length
+    const inView = !missing.length && timed.length === events.length
+    assert.deepEqual([time.waiting, time.unattributed], inView ? [idle, 0] : [null, idle])
+    assert.equal(time.overlap, timed.reduce((n, t) => n + t.endedAt - t.startedAt, 0) - time.active)
+    assert.equal(time.status, inView ? 'measured' : 'partial')
+    if (!inView) partial++
+  }
+  assert(partial > 500)
+})
+
+test('invalid timing, actors and options fail with fixed messages; output is frozen and input untouched', () => {
+  const bad = extra => () => analyzeFlow([e(1, 'draft', extra)], options)
+  for (const extra of [{startedAt: 5, endedAt: 4}, {startedAt: '0', endedAt: 4}, {startedAt: -1}, {startedAt: 1.5}, {at: NaN}, {startedAt: 1, at: 1},
+    {phase: 'start', at: 1}, {phase: 'middle', at: 1, work: 'a'}, {phase: 'start', work: 'a'}, {work: 'a'}, {actor: ' '}, {actor: 7}])
+    assert.throws(bad(extra), {name: 'FlowError', message: 'invalid timing', code: 'ERR_INVALID_TIMING'}, JSON.stringify(extra))
+  const p = (seq, phase, at) => e(seq, 'draft', {phase, at, work: 'a'})
+  assert.throws(() => analyzeFlow([p(1, 'start', 5), p(2, 'end', 4)], options), {message: 'invalid timing'})
+  assert.throws(() => analyzeFlow([p(1, 'start', 5), p(2, 'start', 6)], options), {message: 'invalid timing'})
+  assert.throws(() => analyzeFlow([{...p(1, 'start', 5), actor: 'ana'}, {...p(2, 'end', 6), actor: 'ben'}], options), {message: 'invalid timing'}, 'one piece of work, two actors')
+  assert.throws(() => analyzeFlow([story[0], {...story[0], endedAt: 61}], options), {message: 'invalid timing'}, 'a replay with another time')
+  assert.deepEqual(plain(analyzeFlow([...story, {...story[0], note: 'again'}], options)), plain(analyzeFlow(story, options)))
+  for (const bad of [undefined, null, {...options, extra: 1}, {scope: 'doc'}, {...options, maxWitnesses: 0}, {...options, maxWitnesses: 101}])
+    assert.throws(() => analyzeFlow(story, bad), {message: 'invalid options'})
+  assert.throws(() => analyzeFlow(story, {...options, expected: []}), {message: 'invalid plan'})
+  assert.throws(() => analyzeFlow(story, {...options, scope: 'other'}), {message: 'invalid stream'})
+  assert.throws(() => analyzeFlow(story, {...options, missing: [[3, 3]]}), {message: 'event inside missing range'})
+  const frozen = Object.freeze(story.map(event => Object.freeze({...event})))
+  const stack = [analyzeFlow(frozen, Object.freeze({...options}))]
+  while (stack.length) {
+    const item = stack.pop()
+    if (item === null || typeof item !== 'object') continue
+    assert(Object.isFrozen(item))
+    stack.push(...Object.values(item))
+  }
+})

@@ -45,3 +45,58 @@ Both designs cost 0.15 to 0.5 s for 1,000,000 events.
 - A proves the conflicts it can see and fails as the batch does. B can never tell a reuse from a hash collision, so it can never report one.
 - B's buckets call observed sequence numbers lost. That contradicts the input and turns checks at call boundaries into false unknowns. A counts exactly what is missing.
 - **Where B is better:** random ids on streams between 1,024 and roughly 100,000 events, for 175 KB of opaque state. A leaves those checks `unknown`. The host identity index covers that case exactly and without a size to choose, so B was not added next to it.
+
+## One million events
+
+`node scripts/bench.mjs durable-1m-events`: one stream through `openFlow` and the file store, 1,000 batches of 1,000 events, every record synced, a checkpoint every 16 batches, one lost sequence number after every ten events, `maxRanges` 256. The second run drops everything in memory and recovers from the files every 7 batches. Linux x64, Node.js 22.23.2, 2026-12-23.
+
+| | Uninterrupted | 142 restarts |
+| --- | --- | --- |
+| Checks (unknown) | 250,000 (74,999) | 250,000 (74,999) |
+| SHA-256 of the final snapshot, first 16 digits | `4b8e6f731571b393` | `4b8e6f731571b393` |
+| Lost sequence numbers accounted for | 99,999 | 99,999 |
+| Time | 8.7 s | 13.7 s |
+| Heap after collection, at 20, 40, 60, 80 and 100 % | 5.8, 5.9, 5.9, 5.9, 5.9 MiB | 5.9, 5.9, 5.9, 6.0, 6.0 MiB |
+| RSS, at the same points | 98, 98, 97, 98, 98 MiB | 108, 108, 109, 108, 107 MiB |
+| Peak RSS (bare Node: 63 MiB) | 105 MiB | 116 MiB |
+| Largest snapshot | 36,373 bytes | 36,373 bytes |
+| Largest size on disk | 451,931 bytes | 451,931 bytes |
+
+Nothing grows with the number of events. The snapshot holds 1,024 ids, 256 ranges and at most 64 envelopes.
+
+## All scenarios
+
+`npm run bench` runs each scenario in a fresh child process and reports wall time for the measured call and peak RSS for the whole process, input generation included. Same machine and day; 0.4.0 is the code of `main`, three runs each, interleaved.
+
+| Scenario | Input | Result | 0.5.0 | 0.4.0 |
+| --- | --- | --- | --- | --- |
+| inspect | 100,000 events, 1 rule with 2 requirements | 25,000 checks | 100–103 ms | 114–115 ms |
+| inspectWindow | 100,000 events, 6,249 missing ranges | 25,000 checks, 4,687 unknown | 167–189 ms | 164–184 ms |
+| resumeInspect | the same, in 100 calls, snapshot stored as text between calls | 25,000 checks | 555–633 ms, 112,686 bytes | 388–432 ms, 87,365 bytes |
+| comparePolicies | 100,000 events, two policies | 25,000 changed | 483 ms | |
+| encodedLength / JSON.stringify / encodeReport | report with 25,000 checks, space 2 | 7,488,971 bytes | 42 / 28 / 88 ms | |
+| CLI, FL-06 acceptance input | 1,048,548 bytes, one 16,003-character identifier | exit 2, 0 stdout bytes | 23 ms | |
+| CLI, ordinary input | 1,048,521 bytes | exit 0, 1,385,455 stdout bytes | 63 ms | |
+
+A resume costs about 1.4 times as much as in 0.4, because it validates and writes 1,024 ids per call. With increasing ids, `maxIdentityEntries: 0` avoids that.
+
+100,000 single-sequence gaps, from `tests/identity.test.js`: largest snapshot 4,661 bytes with `maxRanges` 1, 5,670 bytes with 64, 164,649 bytes with the default 10,000. These are without a window of ids; the default window adds about 25 KB. Without compaction the ranges alone take 1.5 MB.
+
+Limitations: one shared machine, synthetic inputs with a single rule, no warm-up. Sync speed depends on the disk.
+
+## Results for 0.4.0
+
+macOS 27.2.1 (arm64, Apple M5 Pro), Node.js 26.8.2, 2026-12-22. A bare Node process peaks at 44 MiB. Four runs after the review fixes, with other work running on the machine:
+
+| Scenario | Input | Result | Time | Peak RSS |
+| --- | --- | --- | --- | --- |
+| inspect | 100,000 events, 1 rule with 2 requirements | 25,000 checks | 24–44 ms | 98–103 MiB |
+| inspectWindow | 100,000 events, 6,249 missing ranges | 25,000 checks, 4,687 unknown | 46–73 ms | 120–123 MiB |
+| resumeInspect | the same, in 100 calls of 1,000 events, snapshot stored as text between calls | 25,000 checks; final snapshot 87,365 bytes | 102–124 ms total | 93 MiB |
+| encodedLength / JSON.stringify / encodeReport | report with 25,000 checks, space 2 | 7,488,971 bytes | 14–26 / 9–13 / 32–42 ms | 133–144 MiB |
+| CLI, FL-06 acceptance input | 1,048,548 bytes, one 16,003-character identifier | exit 2, 0 stdout bytes | 4.5 ms | 57 MiB |
+| CLI, ordinary input | 1,048,521 bytes, 20,000+ events | exit 0, 1,385,455 stdout bytes | 16 ms | 74 MiB |
+
+The real `cli.js` process on the FL-06 acceptance input, measured with `/usr/bin/time -l`: 0.05 to 0.09 s, peak RSS 56,918,016 to 57,131,008 bytes, 0 stdout bytes (0.3.0: 0.27 s, 442,056,704 bytes, 85,107,821 stdout bytes). The 0.4.0 inspect runs within about 10 to 30 % of 0.3.0 on 100,000 events (own-property reads and the error guard). An interleaved A/B run of the reviewed code and the fixed code (4 rounds each of inspect, inspectWindow and resumeInspect) showed no difference beyond run-to-run noise: inspect 24–36 ms both, inspectWindow 47–53 ms against 48–56 ms, resumeInspect 103–108 ms against 103–118 ms.
+
+Limitations: one machine, one Node version, synthetic inputs with a single rule; times are for warm-up-free single runs and vary by several milliseconds, more when the machine is busy. `encodeReport` costs about four times `JSON.stringify` alone, because it measures first and checks the length after. Resume time is dominated by snapshot validation and the JSON round trip of carried ranges, which grows with the number of ranges (at most 10,000).

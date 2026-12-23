@@ -1,65 +1,78 @@
 # Open Flow Discovery — engineering handoff
 
-**State:** FL-01 to FL-07 are merged (0.4.0). FL-08 is implemented and tested on `feat/fl-08-replay-identity-compaction` and needs human review. Nothing is released. No production readiness claim. Read [requirements](REQUIREMENTS.md), [architecture](ARCHITECTURE.md), [testing](TESTING.md) and [roadmap](ROADMAP.md).
+**State:** version 0.5.0 on two stacked review branches. FL-08 is on `feat/fl-08-replay-identity-compaction`; FL-09 to FL-12 are on `feat/fl-09-12-durable-metrics-ui-versioning`, which contains the first. Nothing is merged, tagged or released. Human review is required. No production readiness claim. Read [requirements](REQUIREMENTS.md), [architecture](ARCHITECTURE.md), [testing](TESTING.md) and [roadmap](ROADMAP.md).
 
-**Reproduce first:** run npm test and node example.mjs. Inspect [index.js](../index.js), [the modules in src](../src), [types](../index.d.ts) and [tests](../index.test.js) with [the new test files](../tests). Compare with this scenario:
+**Reproduce first:** clone the [repository](https://github.com/phil8-li/open-flow-discovery), run `npm test` and `node example.mjs`, then open `demo/index.html` and choose "Simulate an edit". Inspect [index.js](../index.js), [the types](../index.d.ts), [the core scan](../src/engine.js) and the [tests](https://github.com/phil8-li/open-flow-discovery/blob/main/tests). Compare with this scenario:
 
-An edit follows a successful deployment. No later deployment occurs. Keep the old check, but report the new cycle as pending. One late review cannot repair a past deployment.
+An edit follows a successful deployment. No later deployment occurs. Keep the old check, but report the new cycle as pending. One late review cannot repair a past deployment. A copy of an old review cannot do it either.
 
 ## What changed
 
-| Ticket | Before (0.3.0) | After (0.4.0) |
+| Ticket | Before (0.4.0) | After (0.5.0) |
 | --- | --- | --- |
-| FL-05 | Coverage was one boolean. With sequences 4 and 5 lost, `complete: true` reported deployment 6 as observed; `complete: false` also hid the recovered deployment 10. | `inspectWindow(events, policy, {missing: [[4, 5]]})` reports 3 observed, 6 unknown (`hidden: [4, 5]`), 10 observed. Pending rules split into `untriggered` and `undetermined`. |
-| FL-06 | The CLI printed whatever the report was: a 1,048,548-byte input produced 85,107,821 bytes, peak RSS 442 MB. | `--max-output-bytes` and `--max-checks`, enforced before any report text exists. The same input exits 2 with 0 bytes on stdout in 0.05 s, peak RSS 54 MiB. |
-| FL-07 | No incremental API. | `createSnapshot` and `resumeInspect` with snapshot v1. Every split of every fixture equals the batch, and the final snapshot does not depend on the split. |
-| Hardening | Fields could come from `Object.prototype`; sparse arrays leaked `undefined` steps; some invalid input escaped as a TypeError. | Own-property reads, dense-array checks and one `FlowError` type with fixed messages and stable codes. Outputs of 0.3 functions are unchanged for valid input. |
-
-## Adversarial review fixes
-
-The review found no critical or major bugs. Each finding below was reproduced first, then fixed with a minimized regression test that fails on the reviewed code (except the two marked "pins"), in `npm test`:
-
-| Finding | Fix | Regression test |
-| --- | --- | --- |
-| Holes in caller arrays read inherited elements when a prototype defines that index | Own-element reads in events, rules, `require`, `expected`, ranges and snapshots | a polluted prototype cannot fill holes in caller arrays |
-| A non-snapshot object reported `snapshot version` | Format first, then version, then the key set | snapshot checks run in order: format, version, then the exact key set |
-| `-0` reached snapshots through the policy version, an event sequence or a carried range | Accepted numbers normalized with `+ 0` | negative zero is normalized to 0 in every output |
-| Docs said the range limit applies after merging | Docs and `LIMITS` comment now say before merging; behavior kept for DoS safety | the range limit counts the declared ranges before merging, and the merged result too (pins) |
-| Strict policy validation checked the scope before the rules | Scope checked after the rules, as inspect does and as documented | strict policy validation reports rule errors before a blank scope, as inspect does |
-| API `maxChecks` had no upper bound (nit) | 1 to 100,000, as `--max-checks` | maxChecks above LIMITS.maxChecks is rejected, as the CLI flag is |
-| `encodeReport` scanned a huge string before failing (nit) | Length lower bound checked before the scan | encodeReport rejects a string that cannot fit without scanning it; property: encodeReport fits at exactly its encoded size and fails one byte below (pins) |
-| `WindowPolicy.version` rejected an explicit `undefined` under `exactOptionalPropertyTypes` (nit) | `version?: string \| number \| undefined` | `tests/consumer/consumer.ts` (strict typecheck in the consumer check) |
-| Residual risk: a resume reported `ambiguous sequence` where the batch reported `conflicting replay` | Retained events take part in normalization, so conflicts with them follow the batch precedence | a resume reports conflicts with retained events with the batch message and precedence; property: a resume fails as the batch does, unless it must report a stale event |
-
-The reviewer's own oracle (21 checks) passes 21/21 on this tree; it passed 17/21 on the reviewed code.
-
-## Residual risks
-
-The full list, with status, is in the [architecture](ARCHITECTURE.md#residual-risks). In short:
-
-1. Verified on macOS arm64 with Node.js 26.8.2 only. Node 22, Node 24 and Ubuntu run in CI, which has not run for this branch yet.
-2. With random ids, more than 1,024 events and no identity index, later checks are `unknown` (FL-08).
-3. An event at or below `lastSeq` that the snapshot no longer holds fails with `stale event` or `expired event`, where the batch could report another error or accept it.
-4. An unstable getter passed to `encodeReport` cannot return over-budget text, but `JSON.stringify` builds that text once before the length check rejects it.
-5. More than 10,000 declared ranges fail even when they would merge to fewer.
+| FL-08 | A resume forgot replaced events. An approval replayed after an edit was `observed`, where the batch rejects the stream. Snapshots failed after 10,000 gaps. | It is a conflict, or `unknown` with the witness named. An optional host index makes identity exact. 100,000 gaps fit in 5 KB with 64 exact ranges and 165 KB with 10,000, plus about 25 KB for the default window of ids. No check changes. |
+| FL-09 | The host had to store snapshots and handle crashes. | `openFlow` with a journal and checkpoints. Every crash point and every pair of them equals the uninterrupted run. |
+| FL-10 | No process view. | `analyzeFlow`. It abstains when timestamps cannot separate waiting from work. |
+| FL-11 | No demo. | `demo/index.html`, from disk or with `node demo/serve.mjs`. |
+| FL-12 | A changed policy only failed with a digest mismatch. Browsers were unsupported. | `comparePolicies`, `rollbackTo`, `open-flow-discovery/browser`. |
 
 ## Decisions written down before coding
 
-1. **Fresh evidence after a gap, without an explicit reset** (`fixtures/positive/06`): unknown. The status alone would be certain, but the cycle start and its reset witness are not. This follows the requirement wording: only "a later explicit reset with all fresh evidence restores confidence for the new cycle only".
-2. **An observed event inside a missing range** is rejected (`event inside missing range`): sequence numbers are unique, so an observed one is not lost.
-3. **Replays across calls** are accepted only when the snapshot or the host index can prove them identical. Anything else at or below `lastSeq` is `stale event` or `expired event`.
-4. **Limits come from the host.** The CLI takes them from flags; the input JSON cannot raise them.
+1. **Fresh evidence after a gap, without an explicit reset** (`fixtures/positive/06`): unknown. The cycle start is not certain.
+2. **An observed event inside a missing range** is rejected: an observed sequence number is not lost.
+3. **A new id that might be a forgotten one** is accepted and marked, not rejected and not trusted ([architecture](ARCHITECTURE.md#fl-08-identity-and-compaction)).
+4. **A v1 snapshot has an unknown id history.** Its later checks are unknown. 0.4 may already have accepted a replayed id, so trusting it would carry the defect into 0.5.
+5. **After a failed write** a flow stops. Nobody can tell whether the record is on disk without reading it back.
+6. **Idle time is waiting only when all work is in view.** One lost or unfinished event leaves all of it unattributed, wherever it is in the sequence.
+7. **State is never converted between policies.** It is refused, and the stream is replayed.
+8. **Limits come from the host.** The CLI takes them from flags; the input JSON cannot raise them.
+
+## Review findings for FL-08
+
+An independent reviewer attacked the FL-08 commit with its own oracle: 200,000 streams with 885,364 resumes, and 340,055 single-value corruptions of snapshots. Without an index it found no false clear. Fixed, each with a regression test in `tests/identity.test.js`:
+
+| Finding | Fix |
+| --- | --- |
+| A host that backfills an index with the last event of each id confirmed the replay itself: `observed` | An index never clears a doubt already on record; the migration guide says "keep the first event" |
+| A pending rule was certain although an unverified reset and an earlier missing range left it open | It is `undetermined` |
+| An index record that disagrees was ignored for ids above the forgotten maximum | Every id outside the snapshot is looked up |
+| `identity.held` left out events held by the rules; wrong error code for a non-object adapter; a bucket width next to a large power of two was accepted; an inherited `commit` replaced the own `set` | Fixed |
+| Documentation claimed more than holds: loss of index records, the range limit, identical snapshots with an index | Corrected |
+
+## Review findings for FL-09 to FL-12
+
+The same reviewer attacked the first version of the second branch: 31,200 durable streams with 29,949 injected crashes, 16,116 damaged stores (repeated on the fixes with a changing index: 29,200 streams, 28,034 crashes), 60,000 process analyses and 60,000 policy comparisons, each against its own oracle, and 75,000 more streams for FL-08 without a new finding. Fixed, each with a regression test:
+
+| Finding | Fix |
+| --- | --- |
+| An identity index attached or detached between two runs changed recorded reports, or made the flow impossible to open | The journal records what the index answered; recovery does not ask the new one |
+| Idle time was called waiting while a piece of work had no end, or an event was lost outside the idle period | Waiting needs all work in view |
+| `append` read the caller's array only when its turn came | It is read at once |
+| A retry in another order was a new batch, without its report | The order within a batch has no meaning |
+| The file store dropped a confirmed record when only its newline was damaged | Records carry their length |
+| Skipped steps took 45 s for 100,000 events and 1,000 steps | Ranges are counted, not steps: below 1 s |
+| A third round, on the fixes: overlapping intervals of one step counted as rework; an exact duplicate made a retry a new batch; an invalid index failed at the first batch instead of on open; five statements in the documents were wrong | Fixed |
+| Uncertain handoffs supported a hypothesis; an actor named only on the end event was ignored; parallel work counted as rework | Fixed |
+| `comparePolicies` did not name a change of `complete` or of the rule order; `rollbackTo` preferred the first of two equal states even when its ids were in doubt | Fixed |
+
+A black-box audit of the packed 0.5.0 tarball found no false `observed` check. It led to `replayFrom: null` at the highest sequence number, and to clearer words about `complete`, ids and the meaning of "the same batch" in the README and the types.
+
+## Residual risks
+
+The full list is in the [architecture](ARCHITECTURE.md#residual-risks). In short:
+
+1. Verified on Linux x64 with Node.js 22.12.0, 22.23.2 and 24.23.0 and in Chromium. CI has not run for these branches.
+2. With random ids, more than 1,024 events and no index, later checks are `unknown`.
+3. An index that loses records makes their ids look new. Only the loss of the latest known event is noticed.
+4. The crash tests do not cover storage that loses confirmed data.
+5. Timing input is checked for consistency, not for truth.
 
 ## Failure modes
 
-Every failure is a `FlowError` with a fixed message and a stable code; the table is in the [architecture](ARCHITECTURE.md#errors). The CLI maps every failure to exit 2 and empty stdout, with one of three stderr messages (invalid input, output limit, check limit) or the usage text for invalid flags.
-
-## Migration notes
-
-Valid 0.3 calls behave the same. Invalid input now always fails with a `FlowError`; inherited fields and sparse arrays are rejected, also when a prototype defines the missing index; the CLI rejects unknown input keys and, by default, reports larger than 16 MiB. The new APIs accept `maxChecks` from 1 to 100,000 and at most 10,000 declared ranges. Details: [migration](MIGRATION.md).
+Every failure is a `FlowError` with a fixed message and a stable code; the table is in the [architecture](ARCHITECTURE.md#errors). The CLI maps every failure to exit 2 and empty stdout.
 
 ## Next ticket
 
-See the [roadmap](ROADMAP.md).
+FL-13, an asynchronous identity index ([roadmap](ROADMAP.md#next-unresolved-ticket)).
 
-Before coding, write down one ambiguous case and the expected behavior. Add a failing regression, implement the smallest compatible interface and test from a real packed consumer. Deliver a branch with the original and updated results, documented API, failure modes, migration notes and the next unresolved ticket. Do not require any outside context or claim that planned work is implemented.
+Before coding, write down one ambiguous case and the expected behavior. Add a failing regression, implement the smallest compatible interface and test from a real packed consumer. Deliver a branch with the original and updated results, documented API, failure modes, [migration notes](MIGRATION.md) and the next unresolved ticket. Do not require any outside context or claim that planned work is implemented.

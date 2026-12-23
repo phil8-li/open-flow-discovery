@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Flow replay | Open Flow Discovery</title>
+  <meta name="description" content="See which review counted for each publish, and why an earlier one stopped counting.">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="vendor/palette.css">
+  <link rel="stylesheet" href="vendor/tokens.css">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <!-- Symbols from open-icon-library (sprite.svg, commit 8e54741), authored set only, MIT License,
+       Copyright (c) 2026 Haoyang Li. See vendor/LICENSE-icons.txt. Inline, because a page opened from
+       disk cannot reference an external sprite. -->
+  <svg width="0" height="0" class="sprite" aria-hidden="true" focusable="false">
+    <symbol id="icon-circle-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"></circle><path d="m7.5 12 3 3 6-6"></path></symbol>
+    <symbol id="icon-circle-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"></circle><path d="m9 9 6 6m0-6-6 6"></path></symbol>
+    <symbol id="icon-circle-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"></circle><path d="M12 7v6"></path><circle cx="12" cy="17" r="1.4" fill="currentColor" stroke="none"></circle></symbol>
+    <symbol id="icon-triangle-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9c.8-1.4 2.6-1.4 3.4 0l7.9 13.9c.8 1.4-.1 3.2-1.7 3.2H4.1c-1.6 0-2.5-1.8-1.7-3.2Z"></path><path d="M12 8.5V13"></path><circle cx="12" cy="17" r="1.25" fill="currentColor" stroke="none"></circle></symbol>
+    <symbol id="icon-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12c2-5 5.3-7.5 10-7.5s8 2.5 10 7.5c-2 5-5.3 7.5-10 7.5S4 17 2 12Z"></path><circle cx="12" cy="12" r="3.5"></circle></symbol>
+    <symbol id="icon-pencil" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21 4.7 15.62 16.16 4.16A2.6 2.6 0 0 1 19.84 7.84L8.38 19.3Z"></path><path d="M13.76 6.56 17.44 10.24"></path></symbol>
+    <symbol id="icon-share" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11.5"></path><path d="m7.5 7.5 4.5-4.5 4.5 4.5"></path><path d="M4 12v6c0 2 1 3 3 3h10c2 0 3-1 3-3v-6"></path></symbol>
+    <symbol id="icon-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"></circle><path d="M12 6v6l4 2.5"></path></symbol>
+    <symbol id="icon-refresh-cw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 12a8.5 8.5 0 1 1-2.5-6l2.5 2.5"></path><path d="M20.5 4v4.5H16"></path></symbol>
+    <symbol id="icon-rotate-ccw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6L3.5 8.5"></path><path d="M3.5 4v4.5H8"></path></symbol>
+    <symbol id="icon-source-diff" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11.5V7c0-3 1.5-4.5 5-4.5h5.3c1 0 1.7.3 2.4 1L20 7.8c.7.7 1 1.4 1 2.4V17c0 3-1.5 4.5-4.5 4.5H16"></path><path d="M14 3v4c0 2 1 3 3 3h3"></path><path d="m6 15.5-3 3 3 3"></path><path d="m10 21.5 3-3-3-3"></path></symbol>
+    <symbol id="icon-users" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21c-.6 0-1-.4-1-1 0-2.8 2.5-5 6.5-5s6.5 2.2 6.5 5c0 .6-.4 1-1 1Z"></path><path d="M15.5 4.1a3.5 3.5 0 1 1 0 6.8"></path><path d="M17.5 15c2.4.4 4 2.2 4 5 0 .6-.4 1-1 1H19"></path><circle cx="8.5" cy="7.5" r="3.25"></circle></symbol>
+    <symbol id="icon-history" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6L3.5 8.5"></path><path d="M3.5 4v4.5H8"></path><path d="M12 7.5V12l3 2"></path></symbol>
+    <symbol id="icon-lightbulb" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18v-1c0-2-4-3-4-7a7 7 0 0 1 14 0c0 4-4 5-4 7v1Z"></path><path d="M9 22h6"></path></symbol>
+    <symbol id="icon-loader-circle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 12a8.5 8.5 0 1 1-5.73-8.04"></path></symbol>
+    <symbol id="icon-power" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v9M6.5 5a9 9 0 1 0 11 0"></path></symbol>
+    <symbol id="icon-folder-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-folder-state="open"><path d="M2 10V6c0-1.1.4-2 1.5-2h4c.7 0 1.1.2 1.5.8L11 7h9c1.1 0 2 .9 2 2v1.5"></path><path d="M2 18l4.6-6.3c.5-.8 1.3-1.2 2.2-1.2H20c1.3 0 2.2 1.2 1.9 2.5l-1.3 5.1c-.3 1.2-1.1 1.9-2.4 1.9H4c-1.1 0-2-.9-2-2Z"></path></symbol>
+    <symbol id="icon-flag" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 22V3h16l-3 5 3 5H4"></path></symbol>
+    <symbol id="icon-arrow-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><g transform="rotate(180 12 12)"><path d="M21 12H3m8-8-8 8 8 8"></path></g></symbol>
+    <symbol id="icon-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 6c0-1.9 1.4-2.7 3-1.7l10 6.2c1.6 1 1.6 2.4 0 3.4l-10 6.2c-1.6 1-3 .2-3-1.7Z"></path></symbol>
+    <symbol id="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11.5 8.2 17c.5.5 1 .5 1.5 0L21 5.5"></path></symbol>
+    <symbol id="icon-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 4.5 15 15M19.5 4.5l-15 15"></path></symbol>
+    <symbol id="icon-bar-chart-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21V12c0-.7.3-1 1-1h5V4c0-.7.3-1 1-1h4c.7 0 1 .3 1 1v3h5c.7 0 1 .3 1 1v13ZM9 11v10M15 7v14"></path></symbol>
+    <symbol id="icon-trash-2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path data-trash-part="body" d="M5 5.5l1.2 13.7c.1 1.2.9 1.8 2 1.8h7.6c1.1 0 1.9-.6 2-1.8L19 5.5"></path><path data-trash-part="lid" d="M3 5.5h18"></path><path data-trash-part="lid" d="M9 5.5v-2c0-1 .5-1.5 1.5-1.5h3c1 0 1.5.5 1.5 1.5v2"></path></symbol>
+    <symbol id="icon-minus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16"></path></symbol>
+    <symbol id="icon-file-text" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5h5.3c1 0 1.7.3 2.4 1L20 7.8c.7.7 1 1.4 1 2.4V17c0 3-1.5 4.5-4.5 4.5h-9C4.5 21.5 3 20 3 17V7c0-3 1.5-4.5 5-4.5Z"></path><path d="M14 3v4c0 2 1 3 3 3h3"></path><path d="M7.5 14h9m-9 4h6"></path></symbol>
+    <symbol id="icon-system-appearance" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="15" height="10" rx="2" /><path d="M7.5 17h5" /></symbol>
+    <symbol id="icon-hand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 15V7c0-2.3 3.5-2.3 3.5 0v4.5V5c0-2.3 3.5-2.3 3.5 0v6.5V6.5c0-2.3 3.5-2.3 3.5 0v5V9c0-2.3 3.5-2.3 3.5 0v5.5c0 4.1-3 7-7 7h-3.5c-2.4 0-3.9-.8-5.3-2.5l-2.8-3.4c-1.3-1.7.9-3.6 2.4-2.2l2.2 1.6"></path></symbol>
+    <symbol id="icon-save" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 2.5h9c1 0 1.6.3 2.3 1L21 6.2v11.3c0 2.7-1.3 4-4 4H7c-2.7 0-4-1.3-4-4v-11c0-2.7 1.3-4 4-4Z"></path><path d="M8 3v5h8V3M8 21v-6c0-1 .5-1.5 1.5-1.5h5c1 0 1.5.5 1.5 1.5v6"></path></symbol>  </svg>
+
+  <a class="skip" href="#main">Skip to the timeline</a>
+
+  <header class="top">
+    <div class="brand">
+      <h1>Flow replay</h1>
+      <p>Which review counted for each publish?</p>
+    </div>
+    <div class="source">
+      <label for="sample">History</label>
+      <select id="sample"></select>
+      <label class="button quiet" for="file"><svg class="icon"><use href="#icon-folder-open"/></svg>Open a file</label>
+      <input id="file" type="file" accept="application/json,.json" class="visually-hidden">
+    </div>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <section id="summary" class="summary" aria-live="polite" aria-atomic="true"></section>
+
+    <div class="tabs" role="tablist" aria-label="Views">
+      <button role="tab" id="tab-timeline" aria-controls="view-timeline" aria-selected="true">Timeline</button>
+      <button role="tab" id="tab-rules" aria-controls="view-rules" aria-selected="false" tabindex="-1">Rule change</button>
+      <button role="tab" id="tab-time" aria-controls="view-time" aria-selected="false" tabindex="-1">Waiting and rework</button>
+      <button role="tab" id="tab-recovery" aria-controls="view-recovery" aria-selected="false" tabindex="-1">Recovery</button>
+    </div>
+
+    <section role="tabpanel" id="view-timeline" aria-labelledby="tab-timeline"></section>
+    <section role="tabpanel" id="view-rules" aria-labelledby="tab-rules" hidden></section>
+    <section role="tabpanel" id="view-time" aria-labelledby="tab-time" hidden></section>
+    <section role="tabpanel" id="view-recovery" aria-labelledby="tab-recovery" hidden></section>
+  </main>
+
+  <footer>
+    <p>Everything runs in this page. No data leaves your computer. The samples are made up.</p>
+    <button id="theme" class="button quiet" type="button"><svg class="icon"><use href="#icon-system-appearance"/></svg><span>Dark appearance</span></button>
+  </footer>
+
+  <noscript><p class="noscript">This page needs JavaScript to replay a history.</p></noscript>
+  <script src="vendor/open-flow-discovery.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,12 +1,20 @@
 {
   "name": "open-flow-discovery",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "exports": {
     ".": {
       "types": "./index.d.ts",
       "default": "./index.js"
+    },
+    "./browser": {
+      "types": "./browser.d.ts",
+      "default": "./browser.js"
+    },
+    "./file-store": {
+      "types": "./file-store.d.ts",
+      "default": "./file-store.js"
     },
     "./schema/snapshot-v1.schema.json": "./schema/snapshot-v1.schema.json",
     "./schema/snapshot-v2.schema.json": "./schema/snapshot-v2.schema.json",
@@ -19,7 +27,9 @@
     "test": "node --test index.test.js \"tests/*.test.js\"",
     "example": "node example.mjs",
     "bench": "node scripts/bench.mjs",
-    "consumer": "node scripts/consumer-check.mjs"
+    "consumer": "node scripts/consumer-check.mjs",
+    "demo": "node demo/serve.mjs",
+    "demo:build": "node scripts/build-demo.mjs"
   },
   "description": "Check event prerequisites at each occurrence, with revision resets and explicit coverage.",
   "license": "MIT",
@@ -31,11 +41,16 @@
   "files": [
     "index.js",
     "index.d.ts",
+    "browser.js",
+    "browser.d.ts",
+    "file-store.js",
+    "file-store.d.ts",
     "src",
     "schema",
     "example.json",
     "cli.js",
     "docs",
+    "CHANGELOG.md",
     "example.mjs"
   ]
 }

@@ -4,9 +4,13 @@ Check event prerequisites at each occurrence, with revision resets and explicit 
 
 Release engineering teams need to know which test and review preceded each deployment. A warehouse needs to know whether every reseal followed a fresh scan and weighing.
 
+**The problem in short.** A review, then an edit, then a publish. The review approved an older version, so it does not count for that publish. This package finds such cases, names the events that count, and says "unknown" when missing data could change the answer.
+
+To see it, clone the [repository](https://github.com/phil8-li/open-flow-discovery) and open `demo/index.html` in a browser, or run `node demo/serve.mjs`. Choose **Simulate an edit** and watch the earlier review stop counting.
+
 ## Run locally
 
-Node.js 22.12+ or 24. No accounts, paid APIs, model or runtime dependencies. This is a reference implementation with open work. The private npm flag prevents accidental registry publication.
+Node.js 22.12+ or 24, or a browser. No accounts, paid APIs, model or runtime dependencies. This is a reference implementation with open work. The private npm flag prevents accidental registry publication.
 
 ~~~sh
 npm test
@@ -14,7 +18,7 @@ node example.mjs
 npm pack
 ~~~
 
-Install the resulting tarball in a separate ESM project with npm install /absolute/path/to/open-flow-discovery-0.4.0.tgz. Import using the package name. No npm registry availability is implied. `node scripts/consumer-check.mjs --tsc <path to tsc>` does this in a temporary project, then runs the example below, the CLI and a strict TypeScript check from there.
+Install the resulting tarball in a separate ESM project with npm install /absolute/path/to/open-flow-discovery-0.5.0.tgz. Import using the package name. No npm registry availability is implied. In the repository, `node scripts/consumer-check.mjs --tsc <path to tsc>` does this in a temporary project, then runs the example below, the CLI and a strict TypeScript check from there.
 
 ~~~js
 import {inspect, inspectWindow, createSnapshot, resumeInspect, encodeReport} from 'open-flow-discovery'
@@ -51,7 +55,14 @@ discover(events, options) compares a linear path. inspect(events, policy) sorts 
 | `encodeReport(value, {maxOutputBytes, space})`, `encodedLength(value, {space})` | Exact UTF-8 size of `JSON.stringify(value, null, space)`, measured without building the text. Encode only when it fits. | FL-06 |
 | `createSnapshot(policy, {maxIdentityEntries, maxRanges})`, `resumeInspect(snapshot, events, policy, options)`, `policyDigest(policy)` | Versioned JSON snapshot (`snapshotVersion: 2`, reads 1) and a pure resume function. Concatenated checks equal the batch result. | FL-07 |
 | `resumeInspect(..., {identityIndex, maxIdentityEntries, maxRanges})` | A replayed id cannot resurrect an approval: it conflicts, or the check is `unknown` and says why. Old missing ranges are summarized with a stated loss of precision, so a snapshot stays bounded. | FL-08 |
+| `openFlow({store, policy})`, `createMemoryStore()` | Durable use: a journal and checkpoints in a store you provide. After a crash, state and reports equal an uninterrupted run. `open-flow-discovery/file-store` has a store for local files. | FL-09 |
+| `analyzeFlow(events, options)` | Repeated handoffs, skipped steps, rework, active and waiting time, with counts and witnesses. Says when timestamps cannot answer. | FL-10 |
+| `comparePolicies(events, before, after, options)`, `rollbackTo(policy, snapshots)` | What another version of the rules would have said about the same history, and the saved state to continue from after a return. | FL-12 |
 | `FlowError`, `LIMITS`, `SNAPSHOT_VERSION` | Errors with a fixed message and a stable `code`. Resource limits. | all |
+
+**Before you treat a history as complete**, look at more than the checks. `complete` in a report only repeats what the policy says. All checks can be `observed` while events are missing elsewhere. The history is covered when `complete` is true, `coverage.missing` is empty and `coverage.compacted` is absent, and nothing is pending in `untriggered` or `undetermined`. A resumed report lists the checks of its own call only: keep the reports of earlier batches and look at their checks too.
+
+An event id is a non-blank string or an integer from 1. A sequence number is an integer from 0. An id of 0 fails with `invalid stream`.
 
 Types are in [index.d.ts](index.d.ts). The snapshot JSON Schemas are exported as `open-flow-discovery/schema/snapshot-v2.schema.json` and `snapshot-v1.schema.json`. Outputs of the new functions are deeply frozen. The [architecture](docs/ARCHITECTURE.md) gives the exact semantics and the snapshot invariants. Upgrading: [migration](docs/MIGRATION.md).
 
@@ -69,6 +80,37 @@ resumeInspect(snapshot, events, policy, {identityIndex: index})
 
 Without it, a check whose approval has an id that could be an old one is `unknown`, never `observed`. Its `identity` field names the event.
 
+### Survive a crash
+
+~~~ts
+import {openFlow} from 'open-flow-discovery'
+import {createFileStore} from 'open-flow-discovery/file-store'
+
+const flow = await openFlow({policy, store: createFileStore('./flows')})
+if (flow.last) save(flow.last)                       // the last report, in case it was lost
+const {batch, report} = await flow.append(events)    // returns once the batch is on disk
+~~~
+
+Await each `append`, repeat a batch until it returns, and store reports under their `batch` number. The same batch again gives the same report. The same batch means the same events, the same `missing` ranges and the same `maxChecks`: with another limit it is a new batch, and its events, already known, give no checks. After `ERR_STORAGE`, call `openFlow` again first.
+
+### Where the time goes
+
+~~~ts
+import {analyzeFlow} from 'open-flow-discovery'
+
+const {time, rework, handoffs} = analyzeFlow([
+  {id: 1, stream: 'doc', seq: 1, step: 'edit', actor: 'ana', startedAt: 0, endedAt: 60000},
+  {id: 2, stream: 'doc', seq: 2, step: 'review', actor: 'ben', startedAt: 90000, endedAt: 120000},
+], {scope: 'doc', complete: true})
+// time.active 90000, time.waiting 30000
+~~~
+
+With one timestamp per event, `time.status` is `abstained` and the durations are null. When an event is missing or has no end, `time.waiting` is null. Waiting is never guessed.
+
+### In a browser
+
+`import {inspectWindow} from 'open-flow-discovery/browser'` has the same functions. No module behind it uses Node.js.
+
 ## CLI
 
 Run node cli.js < example.json. The sample deliberately exits 1 for review.
@@ -83,8 +125,8 @@ flow-check [--max-output-bytes N] [--max-checks N] < input.json
 
 ## Limits
 
-Expected O(n log n + rules + evaluated requirements + r log r) time for n events and r missing ranges, with map lookups, plus output. The evaluation budget is 100,000 requirements per call. At most 10,000 missing ranges per declared list (counted before merging, so 10,001 copies of one range fail), and at most 10,000 exact ranges per batch result and per snapshot; a snapshot summarizes older ones. The CLI input ceiling is 1 MiB and its output budget defaults to 16 MiB. Hosts must validate identifiers. JSON input assumes unique keys. Measured runtimes and memory are in [testing](docs/TESTING.md#benchmarks); known limits that remain are the [residual risks](docs/ARCHITECTURE.md#residual-risks).
+Expected O(n log n + rules + evaluated requirements + r log r) time for n events and r missing ranges, with map lookups, plus output. The evaluation budget is 100,000 requirements per call. At most 10,000 missing ranges per declared list (counted before merging, so 10,001 copies of one range fail), and at most 10,000 exact ranges per batch result and per snapshot; a snapshot summarizes older ones. The CLI input ceiling is 1 MiB and its output budget defaults to 16 MiB. Hosts must validate identifiers. JSON input assumes unique keys. Measured runtimes and memory are in [benchmarks](docs/BENCHMARKS.md); known limits that remain are the [residual risks](docs/ARCHITECTURE.md#residual-risks).
 
 ## Start contributing
 
-Read [AGENTS.md](AGENTS.md), [handoff](docs/HANDOFF.md), [requirements](docs/REQUIREMENTS.md), [architecture](docs/ARCHITECTURE.md), [testing](docs/TESTING.md) and [roadmap](docs/ROADMAP.md). See the [API](index.d.ts). [MIT](LICENSE). No third-party code is bundled: the package uses only Node.js built-in modules.
+Read [AGENTS.md](https://github.com/phil8-li/open-flow-discovery/blob/main/AGENTS.md), [about](docs/ABOUT.md), [handoff](docs/HANDOFF.md), [requirements](docs/REQUIREMENTS.md), [architecture](docs/ARCHITECTURE.md), [testing](docs/TESTING.md), [roadmap](docs/ROADMAP.md) and the [changelog](CHANGELOG.md). See the [API](index.d.ts). [MIT](LICENSE). No third-party code is packed: the core uses plain JavaScript, and the CLI and file store use Node.js built-in modules.

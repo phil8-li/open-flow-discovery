@@ -12,6 +12,7 @@
 - **`unknown` has a second cause.** Read `check.identity` as well as `check.hidden`. With increasing ids, up to 1,024 events, or an identity index, it never appears.
 - **`coverage.compacted` may appear** in a resumed report after more than 10,000 ranges, where 0.4 failed with `range limit`. `coverage.missing` alone is then not the whole list.
 - **A snapshot is larger** by the identity window: about 20 to 55 bytes per entry, at most 1,024 entries by default. Set `maxIdentityEntries: 0` when ids increase.
+- **New**: `openFlow`, `createMemoryStore`, `analyzeFlow`, `comparePolicies`, `rollbackTo`, and the entries `open-flow-discovery/browser` and `open-flow-discovery/file-store`. `policyDigest` gives the same digests as before, now without `node:crypto`.
 - `resumeInspect` returns a third field, `identity`, next to `report` and `snapshot`.
 
 ## From 0.3 to 0.4
