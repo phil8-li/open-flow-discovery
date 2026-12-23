@@ -108,7 +108,7 @@ The demo review was only a set of outputs. `scripts/browser-check.mjs` now repea
 
 The full list is in the [architecture](ARCHITECTURE.md#residual-risks). In short:
 
-1. Baseline 0.5.0 passed GitHub Actions CI on `ubuntu-latest` (Node.js 22.12.0, 22, 24) on 2026-12-23. Version 0.6.0 was verified locally on macOS arm64 with Node.js 22.12.0, 22, 24 and headless Chromium 138 and WebKit 18.5 (`scripts/browser-check.mjs`). Firefox does not start on that Mac; it runs in the Linux workflow `browsers.yml`, and its result is not known yet. Windows, native Safari and assistive technology were not tested.
+1. Baseline 0.5.0 passed GitHub Actions CI on `ubuntu-latest` (Node.js 22.12.0, 22, 24) on 2026-12-23. Version 0.6.0 was verified locally on macOS arm64 with Node.js 22.12.0, 22, 24 and headless Chromium 138 and WebKit 18.5 (`scripts/browser-check.mjs`). Firefox does not start on that Mac; Chromium, Firefox 139 and WebKit passed on Linux in `browsers.yml`. Windows, native Safari and assistive technology were not tested.
 2. With random ids, more than 1,024 events and no index, later checks are `unknown`.
 3. An index that loses records makes their ids look new. Only the loss of the latest known event is noticed.
 4. The crash tests do not cover storage that loses confirmed data.

@@ -104,7 +104,9 @@ Run on 2026-12-23, macOS arm64, Playwright 1.53.0, axe-core 4.10.3-canary.344c65
 
 An announcement here means that text appeared in a live region that is in the page and not hidden. No screen reader was used. Axe marks some colors as "incomplete" when it cannot measure them; the output file lists them.
 
-Not tested: Firefox does not start on the macOS computer used here (`firefox-1487`, launch timeout). It runs in the Linux workflow, and its result is not known yet. The workflow itself has not run yet either. Native Safari, assistive technology (VoiceOver, NVDA, JAWS), a real phone, browser zoom and forced colors were not tested.
+Run on 2026-12-23, GitHub Actions, ubuntu-24.04, axe-core 4.10.3, run 51384813497: Chromium 138.0.7204.15, Firefox 139.0 and WebKit 18.5 each passed 39 of 39 checks, with 110 axe states and 0 violations. The first Linux run found a defect that only Firefox shows: the row of tabs was a Tab stop of its own, because it scrolls. The same check now also runs at 320 px.
+
+Not tested: Firefox on macOS and Windows. It does not start on the macOS computer used here (`firefox-1487`, launch timeout). Native Safari, assistive technology (VoiceOver, NVDA, JAWS), a real phone, browser zoom and forced colors were not tested.
 
 **Untested environments.** Baseline 0.5.0 passed GitHub Actions CI on `ubuntu-latest` on 2026-12-23 (`9efe062`). Version 0.6.0 was verified locally on macOS arm64. Windows was not tested. For browsers, see above.
 
