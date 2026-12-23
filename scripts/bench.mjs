@@ -9,7 +9,8 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {
-  comparePolicies, createSnapshot, encodeReport, encodedLength, inspect, inspectWindow, openFlow, resumeInspect,
+  comparePolicies, createMemoryAsyncIdentityIndex, createMemoryStore, createSnapshot, encodeReport, encodedLength,
+  inspect, inspectWindow, openFlow, resumeInspect,
 } from '../index.js'
 import {createFileStore} from '../file-store.js'
 import {runCli} from '../src/cli-core.js'
@@ -49,6 +50,89 @@ const time = run => {
   const started = process.hrtime.bigint()
   const value = run()
   return {value, ms: Math.round(Number(process.hrtime.bigint() - started) / 1e5) / 10}
+}
+
+const percentile = (sorted, p) => sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * p) - 1)]
+
+function mulberry32(seed) {
+  let state = seed >>> 0
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let t = Math.imul(state ^ (state >>> 15), 1 | state)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+// FL-13: batched async identity index over a simulated remote link with seeded latency distribution.
+async function asyncIndexRemote({seed = 13001, batches = 100, batchSize = 100, checkpointEvery = 16} = {}) {
+  const rand = mulberry32(seed)
+  const store = createMemoryStore()
+  const backing = createMemoryAsyncIdentityIndex()
+  let getManyCalls = 0
+  let commitCalls = 0
+  const rpcDelay = () => {
+    const r = rand()
+    // Base 2..6 ms plus 5 % tail spike of 10..16 ms so p50 and p95 separate cleanly.
+    const ms = r > 0.95 ? 10 + Math.floor(rand() * 7) : 2 + Math.floor(rand() * 5)
+    return new Promise(resolve => setTimeout(resolve, ms))
+  }
+  const remote = {
+    async getMany(stream, ids) {
+      getManyCalls++
+      await rpcDelay()
+      return backing.getMany(stream, ids)
+    },
+    async commit(stream, entries) {
+      commitCalls++
+      await rpcDelay()
+      return backing.commit(stream, entries)
+    },
+  }
+  const flow = await openFlow({policy, store, asyncIdentityIndex: remote, checkpointEvery, maxIdentityEntries: 0})
+  const latencies = []
+  let checks = 0
+  let unknown = 0
+  let peakHeap = 0
+  const started = process.hrtime.bigint()
+  let seq = 0
+  for (let b = 0; b < batches; b++) {
+    const list = []
+    for (let i = 0; i < batchSize; i++) {
+      // Non-monotonic random-like string IDs that defeat the max-id horizon without an index.
+      const tag = Math.floor(rand() * 0xffffff).toString(16).padStart(6, '0')
+      list.push({id: `r-${tag}-${seq}`, stream: 'bench', step: CYCLE[seq % 4], seq})
+      seq++
+    }
+    const t0 = process.hrtime.bigint()
+    const {report} = await flow.append(list)
+    const elapsed = Number(process.hrtime.bigint() - t0) / 1e6
+    latencies.push(elapsed)
+    checks += report.checks.length
+    for (const c of report.checks) if (c.status === 'unknown') unknown++
+    const heap = process.memoryUsage().heapUsed
+    if (heap > peakHeap) peakHeap = heap
+  }
+  const totalMs = Math.round(Number(process.hrtime.bigint() - started) / 1e6)
+  const sorted = [...latencies].sort((a, b) => a - b)
+  const round1 = n => Math.round(n * 10) / 10
+  return {
+    seed,
+    events: batches * batchSize,
+    batches,
+    batchSize,
+    getManyCalls,
+    commitCalls,
+    callsPerBatch: round1((getManyCalls + commitCalls) / batches),
+    checks,
+    unknown,
+    ms: totalMs,
+    p50Ms: round1(percentile(sorted, 0.5)),
+    p95Ms: round1(percentile(sorted, 0.95)),
+    maxMs: round1(sorted[sorted.length - 1]),
+    peakHeapMiB: round1(peakHeap / 1048576),
+    finalSnapshotBytes: encodedLength(flow.snapshot),
+  }
 }
 
 // FL-09: one stream through openFlow and the file store. Events are made per batch and dropped, so
@@ -102,6 +186,9 @@ async function durable(total, {batch = 1000, gapEvery = 11, crashEvery = 0, boun
 }
 
 const scenarios = {
+  'async-identity-index-remote'() {
+    return asyncIndexRemote()
+  },
   'durable-1m-events'() {
     return durable(1000000, {bounds: {maxRanges: 256}})
   },

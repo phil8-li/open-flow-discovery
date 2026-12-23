@@ -8,19 +8,18 @@ See [requirements](REQUIREMENTS.md) for acceptance details and tests.
 | FL-05, coverage intervals | merged, 0.4.0 |
 | FL-06, bounded output | merged, 0.4.0 |
 | FL-07, incremental replay | merged, 0.4.0 |
-| FL-08, replay identity and snapshot compaction | 0.5.0, pending review, branch `feat/fl-08-replay-identity-compaction` |
-| FL-09, durable recovery | 0.5.0, pending review, branch `feat/fl-09-12-durable-metrics-ui-versioning` |
-| FL-10, process diagnostics | same branch |
-| FL-11, replay demo | same branch |
-| FL-12, policy versions and browser entry | same branch |
+| FL-08, replay identity and snapshot compaction | merged, 0.5.0 |
+| FL-09, durable recovery | merged, 0.5.0 |
+| FL-10, process diagnostics | merged, 0.5.0 |
+| FL-11, replay demo | merged, 0.5.0; accessibility review fixes on `feat/fl-13-async-identity-index` |
+| FL-12, policy versions and browser entry | merged, 0.5.0 |
+| FL-13, asynchronous identity index | implemented, 0.6.0, branch `feat/fl-13-async-identity-index` |
 
 Keep milestones independently reviewable. A release requires a clean packed consumer, test matrix, upstream license review and human approval. A later milestone must not silently change the previous contract.
 
 ## Next unresolved ticket
 
-**FL-13 | Asynchronous identity index** (proposed, open). `identityIndex` is synchronous, so a host with a remote database must read the ids of a batch first. Proposal: `openFlow` accepts an adapter with `getMany` and `commit` that may return promises, reads the ids of a batch once, and writes after the journal.
-
-Acceptance test — Every crash test of FL-09 passes with an asynchronous index that can also fail before and after each write.
+None assigned. Open candidates for review are listed below.
 
 ## Open questions for review
 

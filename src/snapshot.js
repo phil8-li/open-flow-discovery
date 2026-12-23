@@ -347,3 +347,153 @@ function consult(index, state) {
   return index.complete || forgotten === null ||
     (indexed !== null && forgotten.events !== null && forgotten.throughSeq <= indexed.seq)
 }
+
+// Deterministic, deduplicated list of ids to fetch in one getMany call for an async-indexed batch:
+// all batch ids, the anchor `indexed.id` (if any), and any unindexed held events (when attaching
+// an index to a snapshot that already accepted events without one).
+export function collectQueryIds(snapshot, events) {
+  const ids = []
+  const seen = new Set()
+  const add = id => {
+    if (!seen.has(id)) {
+      seen.add(id)
+      ids.push(id)
+    }
+  }
+  for (const [, id] of events) add(id)
+  const {indexed, entries} = snapshot.identity
+  if (indexed !== null) add(indexed.id)
+  const from = indexed === null ? -1 : indexed.seq
+  if (snapshot.lastSeq !== null && snapshot.lastSeq > from) {
+    for (const [seq, id] of entries) if (seq > from) add(id)
+    for (const rule of snapshot.rules) {
+      if (rule.trigger !== null && rule.trigger.seq > from) add(rule.trigger.id)
+      if (rule.reset !== null && rule.reset.seq > from) add(rule.reset.id)
+      for (const req of rule.require) if (req !== null && req.seq > from) add(req.id)
+    }
+    if (snapshot.last !== null && snapshot.last.seq > from) add(snapshot.last.id)
+  }
+  return ids
+}
+
+// Pure evaluation for openFlow with asyncIdentityIndex (FL-13): consumes pre-fetched getMany
+// answers (or journaled answers on recovery), performs the exact same validation and forward scan,
+// and returns {report, snapshot, identity, toCommit} without performing any I/O.
+export function planAsyncBatch(snapshot, events, policy, options, asyncAnswers) {
+  return guard(() => {
+    const compiled = compilePolicy(policy, true)
+    const {ranges: declared, maxChecks} = parseOptions(options, RESUME_KEYS)
+    const bounds = parseBounds(options ?? {})
+    const digest = digestOf(compiled)
+    const state = loadSnapshot(snapshot, compiled, digest)
+    const {identity} = state
+    const {forgotten, indexed} = identity
+    const {complete, answers} = asyncAnswers
+
+    if (indexed !== null) {
+      const anchor = answers.get(indexed.id)
+      if (anchor === undefined || anchor === null || anchor.seq !== indexed.seq || anchor.step !== indexed.step)
+        fail('identity index')
+    }
+    const authoritative = complete === true || forgotten === null ||
+      (indexed !== null && forgotten.events !== null && forgotten.throughSeq <= indexed.seq)
+
+    const held = [...state.byId].map(([id, {seq, step}]) => ({id, step, seq})).sort((a, b) => a.seq - b.seq)
+    const unverifiedHeld = new Set()
+    if (forgotten !== null && indexed === null) {
+      for (const ref of state.latest.values()) if (!ref.verified) unverifiedHeld.add(ref.id)
+      if (state.last !== null && !provablyNew(forgotten, state.last.id)) unverifiedHeld.add(state.last.id)
+    }
+    // Check index answers against snapshot-held events in deterministic sequence order.
+    for (const event of held) {
+      const rec = answers.get(event.id)
+      if (rec === undefined || rec === null) continue
+      if (rec.seq !== event.seq || rec.step !== event.step) {
+        if (unverifiedHeld.has(event.id) && rec.seq < event.seq) continue
+        fail('conflicting replay')
+      }
+    }
+
+    const onRecord = new Set()
+    const lookup = id => {
+      const rec = answers.get(id)
+      if (rec !== undefined && rec !== null) {
+        onRecord.add(id)
+        return rec
+      }
+      return undefined
+    }
+    const trace = normalize(events, compiled.scope, held, lookup)
+
+    const {lastSeq} = state
+    if (lastSeq !== null)
+      for (const [start, end] of declared)
+        if (start <= lastSeq && !covers(state.ranges, start, Math.min(end, lastSeq)))
+          fail('stale range')
+    const ranges = union(state.ranges, declared)
+    const nextSeq = trace.length === 0 ? null : trace[trace.length - 1].seq
+    const maxRanges = bounds.maxRanges ?? state.maxRanges
+    const kept = compact(ranges, state.compacted, nextSeq, maxRanges)
+
+    const fresh = []
+    let unverified = 0
+    for (const event of trace) {
+      if (lastSeq !== null && event.seq <= lastSeq) {
+        if (state.byId.has(event.id)) continue
+        const expired = forgotten !== null && event.seq <= forgotten.throughSeq
+        if (expired && onRecord.has(event.id)) continue
+        fail(expired && !authoritative && !provablyNew(forgotten, event.id) ? 'expired event' : 'stale event')
+      }
+      if (contains(ranges, event.seq)) fail('event inside missing range')
+      const verified = authoritative || provablyNew(forgotten, event.id)
+      if (!verified) unverified++
+      fresh.push({...event, verified})
+    }
+
+    const checks = evaluate(compiled, state.latest, fresh, {window: true, ranges, maxChecks})
+    if (fresh.length) {
+      const {id, step, seq} = fresh[fresh.length - 1]
+      state.lastSeq = seq
+      state.last = {id, step, seq}
+    }
+    state.ranges = kept.ranges
+    state.compacted = kept.compacted
+    state.maxRanges = maxRanges
+
+    // Entries to commit after the journal append: every unindexed held event plus fresh events,
+    // excluding ids the index already holds (first record wins; exact matches need no rewrite).
+    const from = indexed === null ? -1 : indexed.seq
+    const candidates = [...held.filter(event => event.seq > from), ...fresh]
+    const toCommit = []
+    for (const {id, seq, step} of candidates) {
+      const rec = answers.get(id)
+      if (rec !== undefined && rec !== null) continue
+      toCommit.push({id, seq, step})
+    }
+    if (authoritative && state.last !== null) {
+      const rec = answers.get(state.last.id)
+      if (rec === undefined || rec === null || (rec.seq === state.last.seq && rec.step === state.last.step))
+        identity.indexed = state.last
+    }
+
+    identity.limit = bounds.maxIdentityEntries ?? identity.limit
+    const all = [...held, ...fresh]
+    const holds = new Set([...state.latest.values()].map(ref => ref.id))
+    if (state.last !== null) holds.add(state.last.id)
+    Object.assign(identity, retire(forgotten, all, identity.limit, id => holds.has(id)))
+    for (const {id} of identity.entries) holds.add(id)
+
+    return deepFreeze({
+      report: buildReport(compiled, state.latest, kept.ranges, checks, kept.compacted),
+      snapshot: dumpSnapshot(compiled, digest, state),
+      identity: {
+        source: 'index',
+        certain: identity.forgotten === null || authoritative,
+        unverified,
+        held: holds.size,
+        forgotten: identity.forgotten === null ? null : {...identity.forgotten},
+      },
+      toCommit,
+    })
+  })
+}

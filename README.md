@@ -18,7 +18,7 @@ node example.mjs
 npm pack
 ~~~
 
-Install the resulting tarball in a separate ESM project with npm install /absolute/path/to/open-flow-discovery-0.5.0.tgz. Import using the package name. No npm registry availability is implied. In the repository, `node scripts/consumer-check.mjs --tsc <path to tsc>` does this in a temporary project, then runs the example below, the CLI and a strict TypeScript check from there.
+Install the resulting tarball in a separate ESM project with npm install /absolute/path/to/open-flow-discovery-0.6.0.tgz. Import using the package name. No npm registry availability is implied. In the repository, `node scripts/consumer-check.mjs --tsc <path to tsc>` does this in a temporary project, then runs the example below, the CLI and a strict TypeScript check from there.
 
 ~~~js
 import {inspect, inspectWindow, createSnapshot, resumeInspect, encodeReport} from 'open-flow-discovery'
@@ -56,6 +56,7 @@ discover(events, options) compares a linear path. inspect(events, policy) sorts 
 | `createSnapshot(policy, {maxIdentityEntries, maxRanges})`, `resumeInspect(snapshot, events, policy, options)`, `policyDigest(policy)` | Versioned JSON snapshot (`snapshotVersion: 2`, reads 1) and a pure resume function. Concatenated checks equal the batch result. | FL-07 |
 | `resumeInspect(..., {identityIndex, maxIdentityEntries, maxRanges})` | A replayed id cannot resurrect an approval: it conflicts, or the check is `unknown` and says why. Old missing ranges are summarized with a stated loss of precision, so a snapshot stays bounded. | FL-08 |
 | `openFlow({store, policy})`, `createMemoryStore()` | Durable use: a journal and checkpoints in a store you provide. After a crash, state and reports equal an uninterrupted run. `open-flow-discovery/file-store` has a store for local files. | FL-09 |
+| `openFlow({store, policy, asyncIdentityIndex, indexTimeoutMs, signal})`, `createMemoryAsyncIdentityIndex()` | Batched asynchronous exact identity index (`getMany` once, journal, `commit`, checkpoint) with deterministic conflict checks, timeout/abort handling and CAS concurrency safety. | FL-13 |
 | `analyzeFlow(events, options)` | Repeated handoffs, skipped steps, rework, active and waiting time, with counts and witnesses. Says when timestamps cannot answer. | FL-10 |
 | `comparePolicies(events, before, after, options)`, `rollbackTo(policy, snapshots)` | What another version of the rules would have said about the same history, and the saved state to continue from after a return. | FL-12 |
 | `FlowError`, `LIMITS`, `SNAPSHOT_VERSION` | Errors with a fixed message and a stable `code`. Resource limits. | all |

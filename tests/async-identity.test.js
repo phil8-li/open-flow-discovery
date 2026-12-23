@@ -1,0 +1,838 @@
+// FL-13: optional asynchronous exact identity index for remote hosts in openFlow.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  FlowError,
+  createMemoryAsyncIdentityIndex,
+  createMemoryStore,
+  inspectWindow,
+  openFlow,
+} from '../index.js'
+import {crashStore} from './support/crash-store.js'
+import {batches, makeBatches, policy} from './support/durable-input.js'
+import {rng} from './support/random.js'
+
+const plain = value => JSON.parse(JSON.stringify(value))
+const checksOf = delivered => [...delivered.keys()].sort((a, b) => a - b).flatMap(n => delivered.get(n).checks)
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+const gate = {
+  scope: 'doc-1',
+  complete: true,
+  rules: [{id: 'publish-check', before: 'publish', require: ['review'], reset: 'edit'}],
+}
+const ev = (id, step, seq, stream = 'doc-1') => ({id, stream, step, seq})
+const story = [
+  ev(1, 'review', 1),
+  ev(2, 'review', 2),
+  ev(3, 'edit', 3),
+  ev(1, 'review', 4),
+  ev(4, 'publish', 5),
+]
+const everyCut = length => Array.from({length: 1 << (length - 1)}, (_, mask) =>
+  Array.from({length: length - 1}, (_, i) => i + 1).filter(i => mask & (1 << (i - 1))))
+
+// An async index that shares the same power-loss clock as crashStore, so crashes can hit before
+// or after any store write OR any index commit.
+function crashAsyncIndex(backing, clock, crashes, {complete, delayMs = 0, reverse = false} = {}) {
+  let dead = false
+  const adapter = {
+    async getMany(stream, ids) {
+      if (delayMs) await delay(delayMs)
+      if (dead) throw new Error('dead index process: secret-token')
+      const out = await backing.getMany(stream, ids)
+      return reverse ? [...out].reverse() : out
+    },
+    async commit(stream, entries) {
+      if (delayMs) await delay(delayMs)
+      if (dead) throw new Error('dead index process: secret-token')
+      const mode = crashes.get(clock.writes++)
+      if (mode === undefined) return backing.commit(stream, entries)
+      dead = true
+      if (mode === 'after') await backing.commit(stream, entries)
+      throw new Error(`index power loss ${mode}: secret-token`)
+    },
+  }
+  if (complete !== undefined) adapter.complete = complete
+  return adapter
+}
+
+async function driveAsync(input, open, {rewind = 0} = {}) {
+  const delivered = new Map()
+  let restarts = 0
+  let next = 0
+  const deliver = ({batch, report}) => {
+    if (delivered.has(batch)) assert.deepEqual(plain(report), delivered.get(batch), `batch ${batch} has one report`)
+    delivered.set(batch, plain(report))
+  }
+  for (;;) {
+    try {
+      const flow = await open()
+      if (flow.last) deliver(flow.last)
+      while (next < input.length) {
+        deliver(await flow.append(...input[next]))
+        next++
+      }
+      await flow.checkpoint()
+      return {delivered, snapshot: plain(flow.snapshot), restarts, batch: flow.batch, recovered: flow.recovered}
+    } catch (error) {
+      assert(error.code === 'ERR_STORAGE' || error.code === 'ERR_IDENTITY_INDEX', error.stack)
+      assert(!/secret/.test(error.stack), 'adapter error text must not leak')
+      restarts++
+      next = Math.max(0, next - rewind)
+    }
+  }
+}
+
+test('FL-13: option validation rejects giving both indexes, invalid adapters, timeouts and signals', async () => {
+  const store = {load() { throw new Error('touched') }, append() {}, checkpoint() {}}
+  const syncIndex = {get: () => undefined, set() {}}
+  const asyncIndex = createMemoryAsyncIdentityIndex()
+  const bad = [
+    {policy, store, identityIndex: syncIndex, asyncIdentityIndex: asyncIndex},
+    {policy, store, asyncIdentityIndex: null},
+    {policy, store, asyncIdentityIndex: 5},
+    {policy, store, asyncIdentityIndex: {}},
+    {policy, store, asyncIdentityIndex: {getMany: async () => []}},
+    {policy, store, asyncIdentityIndex: {commit: async () => {}}},
+    {policy, store, asyncIdentityIndex: {getMany: async () => [], commit: async () => {}, complete: 'yes'}},
+    {policy, store, asyncIdentityIndex: []},
+    {policy, store, asyncIdentityIndex: asyncIndex, indexTimeoutMs: 0},
+    {policy, store, asyncIdentityIndex: asyncIndex, indexTimeoutMs: -5},
+    {policy, store, asyncIdentityIndex: asyncIndex, indexTimeoutMs: 1.5},
+    {policy, store, asyncIdentityIndex: asyncIndex, indexTimeoutMs: '10'},
+    {policy, store, asyncIdentityIndex: asyncIndex, indexTimeoutMs: Number.POSITIVE_INFINITY},
+    {policy, store, asyncIdentityIndex: asyncIndex, signal: {}},
+    {policy, store, asyncIdentityIndex: asyncIndex, signal: null},
+  ]
+  for (const options of bad) await assert.rejects(openFlow(options), {code: 'ERR_INVALID_OPTIONS'})
+  // A throwing getter on asyncIdentityIndex becomes ERR_IDENTITY_INDEX without leaking text.
+  const hostile = Object.defineProperty({}, 'getMany', {get() { throw new Error('secret-db-dsn') }})
+  await assert.rejects(openFlow({policy, store, asyncIdentityIndex: hostile}), error =>
+    error instanceof FlowError && error.code === 'ERR_IDENTITY_INDEX' && !/secret/.test(String(error.stack)))
+  // Polluted Object.prototype cannot supply commit or complete.
+  Object.prototype.commit = async () => {}
+  Object.prototype.complete = true
+  try {
+    await assert.rejects(openFlow({policy, store, asyncIdentityIndex: {getMany: async () => []}}), {code: 'ERR_INVALID_OPTIONS'})
+  } finally {
+    delete Object.prototype.commit
+    delete Object.prototype.complete
+  }
+  // Invalid signal on append fails with ERR_INVALID_OPTIONS without touching index or store.
+  const flow = await openFlow({policy, store: createMemoryStore(), asyncIdentityIndex: asyncIndex})
+  await assert.rejects(flow.append([], {signal: {}}), {code: 'ERR_INVALID_OPTIONS'})
+})
+
+test('FL-13: strict order is getMany once -> decide -> journal -> commit -> checkpoint; recovery skips getMany', async () => {
+  const trace = []
+  const baseStore = createMemoryStore()
+  const baseIndex = createMemoryAsyncIdentityIndex()
+  const store = {
+    load: stream => { trace.push('load'); return baseStore.load(stream) },
+    append: (stream, record, ctx) => { trace.push(`journal:${ctx.batch}`); return baseStore.append(stream, record, ctx) },
+    checkpoint: (stream, text, ctx) => { trace.push(`checkpoint:${ctx.batch}`); return baseStore.checkpoint(stream, text, ctx) },
+  }
+  const asyncIdentityIndex = {
+    getMany: (stream, ids) => { trace.push(`getMany:${ids.length}`); return baseIndex.getMany(stream, ids) },
+    commit: (stream, entries) => { trace.push(`commit:${entries.length}`); return baseIndex.commit(stream, entries) },
+  }
+  const flow = await openFlow({policy: gate, store, asyncIdentityIndex, checkpointEvery: 2, maxIdentityEntries: 0})
+  await flow.append([ev(1, 'review', 1), ev(2, 'review', 2), ev(3, 'edit', 3)])
+  assert.deepEqual(trace, ['load', 'getMany:3', 'journal:1', 'commit:3'])
+
+  // A conflicting batch reads getMany once, decides conflict, and writes nothing.
+  trace.length = 0
+  await assert.rejects(flow.append([ev(1, 'review', 4), ev(4, 'publish', 5)]), {code: 'ERR_CONFLICTING_REPLAY'})
+  assert.deepEqual(trace, ['getMany:3']) // ids [1, 4, 3 (anchor)]
+
+  // Second valid batch triggers checkpoint AFTER commit.
+  trace.length = 0
+  await flow.append([ev(9, 'review', 4), ev(4, 'publish', 5)])
+  assert.deepEqual(trace, ['getMany:3', 'journal:2', 'commit:2', 'checkpoint:2'])
+
+  // Third batch stays in journal; reopening replays journal into commit idempotently without getMany.
+  trace.length = 0
+  await flow.append([ev(10, 'edit', 6)])
+  assert.deepEqual(trace, ['getMany:2', 'journal:3', 'commit:1'])
+
+  trace.length = 0
+  const reopened = await openFlow({policy: gate, store, asyncIdentityIndex, checkpointEvery: 2, maxIdentityEntries: 0})
+  assert.deepEqual(trace, ['load', 'commit:1'])
+  assert.equal(reopened.recovered.replayed, 1)
+  assert.equal(reopened.batch, 3)
+  assert.deepEqual(plain(reopened.snapshot), plain(flow.snapshot))
+})
+
+test('FL-13: getMany missing, extra, duplicated or malformed answers fail with ERR_IDENTITY_INDEX and record nothing', async () => {
+  const baseStore = createMemoryStore()
+  const baseIndex = createMemoryAsyncIdentityIndex()
+  const flow0 = await openFlow({policy: gate, store: baseStore, asyncIdentityIndex: baseIndex, maxIdentityEntries: 0})
+  await flow0.append([ev(1, 'review', 1), ev(2, 'review', 2), ev(3, 'edit', 3)])
+
+  const makeFlow = getMany => openFlow({
+    policy: gate,
+    store: baseStore,
+    asyncIdentityIndex: {
+      getMany,
+      commit: (s, entries) => baseIndex.commit(s, entries),
+    },
+    maxIdentityEntries: 0,
+  })
+  // Note: query ids for batch [ev(10, 'review', 4), ev(11, 'publish', 5)] are [10, 11, 3 (anchor)].
+  const batch = [ev(10, 'review', 4), ev(11, 'publish', 5)]
+  const good = [
+    {id: 10, record: null},
+    {id: 11, record: null},
+    {id: 3, record: {seq: 3, step: 'edit'}},
+  ]
+  const sparse = [...good]
+  delete sparse[1]
+  const badReplies = [
+    null,
+    undefined,
+    'not-an-array',
+    {},
+    new Map([[10, null], [11, null], [3, {seq: 3, step: 'edit'}]]),
+    good.slice(0, 2), // missing answer
+    [...good, {id: 99, record: null}], // extra answer
+    [good[0], good[0], good[1], good[2]], // duplicated answer
+    [{id: '10', record: null}, good[1], good[2]], // type mismatch: string '10' != number 10
+    [{id: 10}, good[1], good[2]], // missing record key
+    [{id: 10, record: undefined}, good[1], good[2]], // undefined instead of null
+    [{id: 10, record: null, extra: 1}, good[1], good[2]], // extra key on item
+    [{id: 10, record: {seq: -1, step: 'review'}}, good[1], good[2]], // negative seq
+    [{id: 10, record: {seq: 1, step: ''}}, good[1], good[2]], // blank step
+    [{id: 10, record: {seq: 1, step: 'review', extra: 1}}, good[1], good[2]], // extra key on record
+    [good[0], good[1], {id: 3, record: null}], // lost anchor
+    [good[0], good[1], {id: 3, record: {seq: 3, step: 'review'}}], // wrong anchor step
+    sparse, // sparse array
+  ]
+  const beforeDisk = await baseStore.load('doc-1')
+  for (const reply of badReplies) {
+    const flow = await makeFlow(async () => reply)
+    await assert.rejects(flow.append(batch), {code: 'ERR_IDENTITY_INDEX'})
+    assert.equal(flow.batch, 1)
+    assert.deepEqual(await baseStore.load('doc-1'), beforeDisk, 'nothing recorded on malformed reply')
+  }
+  // Polluted Array.prototype cannot fill holes in sparse getMany replies.
+  Array.prototype[1] = good[1]
+  try {
+    const flow = await makeFlow(async () => sparse)
+    await assert.rejects(flow.append(batch), {code: 'ERR_IDENTITY_INDEX'})
+  } finally {
+    delete Array.prototype[1]
+  }
+  // Reordered valid replies succeed deterministically.
+  const reversed = await makeFlow(async () => [...good].reverse())
+  const res = await reversed.append(batch)
+  assert.equal(res.batch, 2)
+  assert.equal(res.report.checks[0].status, 'observed')
+})
+
+test('FL-13: conflicting index answers against batch or snapshot are deterministic in any getMany order', async () => {
+  const baseStore = createMemoryStore()
+  const baseIndex = createMemoryAsyncIdentityIndex()
+  const flow = await openFlow({policy: gate, store: baseStore, asyncIdentityIndex: baseIndex, maxIdentityEntries: 10})
+  await flow.append([ev(1, 'review', 1), ev(2, 'edit', 2)])
+
+  // Batch conflicts with index record (id 10 already known at seq 0) in every answer permutation.
+  const perms = [
+    [{id: 10, record: {seq: 0, step: 'review'}}, {id: 11, record: null}, {id: 2, record: {seq: 2, step: 'edit'}}],
+    [{id: 2, record: {seq: 2, step: 'edit'}}, {id: 11, record: null}, {id: 10, record: {seq: 0, step: 'review'}}],
+    [{id: 11, record: null}, {id: 10, record: {seq: 0, step: 'review'}}, {id: 2, record: {seq: 2, step: 'edit'}}],
+  ]
+  for (const answers of perms) {
+    const f = await openFlow({
+      policy: gate,
+      store: baseStore,
+      asyncIdentityIndex: {getMany: async () => answers, commit: async () => {}},
+      maxIdentityEntries: 10,
+    })
+    await assert.rejects(f.append([ev(10, 'review', 3), ev(11, 'publish', 4)]), {code: 'ERR_CONFLICTING_REPLAY'})
+    assert.equal(f.batch, 1)
+  }
+
+  // Index answer conflicts with snapshot-held event (id 1 is held at seq 1 review, index claims seq 99 edit).
+  const snapPerms = [
+    [{id: 1, record: {seq: 99, step: 'edit'}}, {id: 2, record: {seq: 2, step: 'edit'}}],
+    [{id: 2, record: {seq: 2, step: 'edit'}}, {id: 1, record: {seq: 99, step: 'edit'}}],
+  ]
+  for (const answers of snapPerms) {
+    const f = await openFlow({
+      policy: gate,
+      store: baseStore,
+      asyncIdentityIndex: {getMany: async () => answers, commit: async () => {}},
+      maxIdentityEntries: 10,
+    })
+    await assert.rejects(f.append([ev(1, 'review', 1)]), {code: 'ERR_CONFLICTING_REPLAY'})
+    assert.equal(f.batch, 1)
+  }
+})
+
+test('FL-13: review,review,edit,review,publish (ids 1,2,3,1,4) never restores review at any split, slow index, or after crash', async () => {
+  // Explicitly verify split after edit (cut [3]) AND every other split (16 cuts total).
+  for (const cuts of everyCut(story.length)) {
+    const bounds = [0, ...cuts, story.length]
+    const chunks = []
+    for (let i = 0; i + 1 < bounds.length; i++) chunks.push(story.slice(bounds[i], bounds[i + 1]))
+
+    // 1. Without index (maxIdentityEntries: 0): duplicate never produces 'observed'.
+    const noIdxStore = createMemoryStore()
+    const noIdxFlow = await openFlow({policy: gate, store: noIdxStore, maxIdentityEntries: 0})
+    let noIdxErr = null
+    const noIdxChecks = []
+    for (const chunk of chunks) {
+      try {
+        noIdxChecks.push(...(await noIdxFlow.append(chunk)).report.checks)
+      } catch (e) {
+        noIdxErr = e
+        break
+      }
+    }
+    if (noIdxErr) assert.equal(noIdxErr.code, 'ERR_CONFLICTING_REPLAY')
+    assert(noIdxChecks.every(c => c.status !== 'observed'), `no index cuts ${cuts}`)
+
+    // 2. With sync identityIndex: always ERR_CONFLICTING_REPLAY.
+    const syncRecords = new Map()
+    const syncIdx = {get: (_, id) => syncRecords.get(id), set: (_, id, rec) => { syncRecords.set(id, rec) }}
+    const syncFlow = await openFlow({policy: gate, store: createMemoryStore(), identityIndex: syncIdx, maxIdentityEntries: 0})
+    let syncErr = null
+    for (const chunk of chunks) {
+      try {
+        await syncFlow.append(chunk)
+      } catch (e) {
+        syncErr = e
+        break
+      }
+    }
+    assert.equal(syncErr?.code, 'ERR_CONFLICTING_REPLAY', `sync index cuts ${cuts}`)
+
+    // 3. With asyncIdentityIndex (fast and slow): always ERR_CONFLICTING_REPLAY, never observed.
+    for (const delayMs of [0, 2]) {
+      const store = createMemoryStore()
+      const base = createMemoryAsyncIdentityIndex()
+      const slow = {
+        async getMany(s, ids) { if (delayMs) await delay(delayMs); return (await base.getMany(s, ids)).reverse() },
+        async commit(s, entries) { if (delayMs) await delay(delayMs); return base.commit(s, entries) },
+      }
+      const flow = await openFlow({policy: gate, store, asyncIdentityIndex: slow, maxIdentityEntries: 0})
+      let asyncErr = null
+      const asyncChecks = []
+      for (const chunk of chunks) {
+        try {
+          asyncChecks.push(...(await flow.append(chunk)).report.checks)
+        } catch (e) {
+          asyncErr = e
+          break
+        }
+      }
+      assert.equal(asyncErr?.code, 'ERR_CONFLICTING_REPLAY', `async index delay=${delayMs} cuts ${cuts}`)
+      assert(asyncChecks.every(c => c.status !== 'observed'))
+    }
+  }
+
+  // 4. Split right after edit ([1,2,3] then [1,4]), crashing before/after journal and before/after index commit!
+  for (const [at, mode] of [[0, 'before'], [0, 'after'], [1, 'before'], [1, 'after']]) {
+    const disk = new Map()
+    const backing = createMemoryAsyncIdentityIndex()
+    const clock = {writes: 0}
+    const crashes = new Map([[at, mode]])
+    const open = () => openFlow({
+      policy: gate,
+      store: crashStore(disk, clock, crashes),
+      asyncIdentityIndex: crashAsyncIndex(backing, clock, crashes),
+      maxIdentityEntries: 0,
+    })
+    let flow = await open()
+    try {
+      await flow.append(story.slice(0, 3))
+    } catch (e) {
+      assert(e.code === 'ERR_STORAGE' || e.code === 'ERR_IDENTITY_INDEX')
+      flow = await open()
+      await flow.append(story.slice(0, 3))
+    }
+    await assert.rejects(flow.append(story.slice(3)), {code: 'ERR_CONFLICTING_REPLAY'}, `crash ${at} ${mode}`)
+  }
+})
+
+test('FL-13: batch parity at every split of small streams with gaps, random ids and conflicts', async () => {
+  const random = rng(1313)
+  const smallPolicy = {
+    scope: 'p',
+    complete: true,
+    rules: [{id: 'r', before: 'publish', require: ['review'], reset: 'edit'}],
+  }
+  const steps = ['review', 'edit', 'publish', 'note']
+  for (let round = 0; round < 30; round++) {
+    const len = 5
+    const ids = Array.from({length: len}, (_, i) => `k-${Math.floor(random() * 1000)}-${i}`)
+    const events = []
+    const missing = []
+    let seq = 0
+    for (let i = 0; i < len; i++) {
+      if (random() < 0.25) { missing.push([seq, seq]); seq++ }
+      const id = i > 0 && random() < 0.2 ? events[Math.floor(random() * i)].id : ids[i]
+      events.push({id, stream: 'p', step: steps[Math.floor(random() * steps.length)], seq})
+      seq++
+    }
+    let batchReport = null
+    let batchError = null
+    try {
+      batchReport = plain(inspectWindow(events, smallPolicy, {missing}))
+    } catch (e) {
+      batchError = e.code
+    }
+    for (const cuts of everyCut(events.length)) {
+      const bounds = [0, ...cuts, events.length]
+      const store = createMemoryStore()
+      const index = createMemoryAsyncIdentityIndex()
+      const flow = await openFlow({policy: smallPolicy, store, asyncIdentityIndex: index, maxIdentityEntries: 0, checkpointEvery: 2})
+      const checks = []
+      let lastReport = null
+      let err = null
+      for (let i = 0; i + 1 < bounds.length; i++) {
+        const chunk = events.slice(bounds[i], bounds[i + 1])
+        const from = i === 0 ? -1 : events[bounds[i] - 1].seq
+        const to = chunk[chunk.length - 1].seq
+        const chunkMissing = missing.filter(([s]) => s > from && s < to)
+        try {
+          const res = await flow.append(chunk, {missing: chunkMissing})
+          checks.push(...plain(res.report.checks))
+          lastReport = plain(res.report)
+        } catch (e) {
+          err = e.code
+          break
+        }
+      }
+      if (batchError) {
+        assert.equal(err, batchError, `round ${round} cuts ${cuts}`)
+      } else {
+        assert.equal(err, null, `round ${round} cuts ${cuts}`)
+        assert.deepEqual(checks, batchReport.checks, `round ${round} cuts ${cuts}`)
+        assert.deepEqual(lastReport.untriggered, batchReport.untriggered, `round ${round} cuts ${cuts}`)
+        assert.deepEqual(lastReport.undetermined, batchReport.undetermined, `round ${round} cuts ${cuts}`)
+        assert.deepEqual(lastReport.coverage, batchReport.coverage, `round ${round} cuts ${cuts}`)
+      }
+    }
+  }
+})
+
+test('FL-13: full FL-09 crash matrix with asyncIdentityIndex (every single crash and every pair, store + index writes)', async () => {
+  const input = makeBatches(5, 12, {id: seq => `id-${(seq * 7919) % 1009}`})
+  const make = crashes => {
+    const disk = new Map()
+    const backing = createMemoryAsyncIdentityIndex()
+    const clock = {writes: 0}
+    return {
+      disk,
+      backing,
+      clock,
+      open: () => openFlow({
+        policy,
+        store: crashStore(disk, clock, crashes),
+        asyncIdentityIndex: crashAsyncIndex(backing, clock, crashes),
+        checkpointEvery: 3,
+        maxIdentityEntries: 0,
+        maxRanges: 2,
+      }),
+    }
+  }
+  const quiet = make(new Map())
+  const truth = await driveAsync(input, quiet.open)
+  const writes = quiet.clock.writes
+  // 12 journal writes + 12 index commits + 4 checkpoints = 28 writes!
+  assert.equal(writes, 28, '12 journal records, 12 index commits, 4 checkpoints')
+  const events = input.flatMap(([list]) => list)
+  const missing = input.flatMap(([, options]) => options?.missing ?? [])
+  assert.deepEqual(checksOf(truth.delivered), plain(inspectWindow(events, policy, {missing}).checks))
+
+  // Identify checkpoint write indices (every 7th write: j, c, j, c, j, c, cp -> 6, 13, 20, 27).
+  const modesOf = w => (w % 7 === 6 ? ['before', 'after', 'between'] : ['before', 'after'])
+
+  // Every single crash and every pair of crashes across store AND index writes!
+  const plans = []
+  for (let a = 0; a < writes; a++) {
+    for (const first of modesOf(a)) {
+      plans.push([[a, first]])
+      for (let b = a + 1; b < writes; b++) {
+        for (const second of modesOf(b)) plans.push([[a, first], [b, second]])
+      }
+    }
+  }
+  let restarts = 0
+  for (const plan of plans) {
+    const world = make(new Map(plan))
+    const run = await driveAsync(input, world.open)
+    const label = JSON.stringify(plan)
+    assert.deepEqual([...run.delivered].sort((a, b) => a[0] - b[0]), [...truth.delivered], label)
+    assert.deepEqual(run.snapshot, truth.snapshot, label)
+    assert(run.restarts >= 1, label)
+    restarts += run.restarts
+  }
+  assert(plans.length > 1500 && restarts > 2500, `${plans.length} plans, ${restarts} restarts`)
+
+  // Replayed approval after recovery is still rejected at every single crash point.
+  for (let at = 0; at < writes; at++) {
+    for (const mode of modesOf(at)) {
+      const world = make(new Map([[at, mode]]))
+      const run = await driveAsync(input, world.open)
+      assert.deepEqual(checksOf(run.delivered), checksOf(truth.delivered), `single ${at} ${mode}`)
+      assert.deepEqual(run.snapshot, truth.snapshot, `single ${at} ${mode}`)
+      const flow = await world.open()
+      await assert.rejects(flow.append([{...events[0], seq: 10000}]), {code: 'ERR_CONFLICTING_REPLAY'})
+    }
+  }
+})
+
+test('FL-13: crash loop and redelivery of older batches with asyncIdentityIndex', async () => {
+  const input = makeBatches(5, 12, {id: seq => `id-${(seq * 7919) % 1009}`})
+  const make = crashes => {
+    const disk = new Map()
+    const backing = createMemoryAsyncIdentityIndex()
+    const clock = {writes: 0}
+    return {
+      clock,
+      open: () => openFlow({
+        policy,
+        store: crashStore(disk, clock, crashes),
+        asyncIdentityIndex: crashAsyncIndex(backing, clock, crashes),
+        checkpointEvery: 3,
+        maxIdentityEntries: 0,
+      }),
+    }
+  }
+  const quiet = make(new Map())
+  const truth = await driveAsync(input, quiet.open)
+  // Ten crashes in a row across store + index writes, then recovery.
+  for (const mode of ['before', 'after']) {
+    const crashes = new Map(Array.from({length: 10}, (_, i) => [i, mode]))
+    const run = await driveAsync(input, make(crashes).open)
+    assert.deepEqual(run.snapshot, truth.snapshot)
+    assert.deepEqual(checksOf(run.delivered), checksOf(truth.delivered))
+  }
+  // Redelivery of older batches (rewind 3) after any crash changes no check and no state.
+  for (let at = 0; at < quiet.clock.writes; at++) {
+    const modes = at % 7 === 6 ? ['before', 'after', 'between'] : ['before', 'after']
+    for (const mode of modes) {
+      const run = await driveAsync(input, make(new Map([[at, mode]])).open, {rewind: 3})
+      assert.deepEqual(checksOf(run.delivered), checksOf(truth.delivered), `rewind ${at} ${mode}`)
+      assert.deepEqual(run.snapshot, truth.snapshot, `rewind ${at} ${mode}`)
+    }
+  }
+})
+
+test('FL-13: timeout after successful commit, rejected promises, never-settling promises and AbortSignal', async () => {
+  // 1. Timeout AFTER a successful commit: flow stops, checkpoint does not advance, reopen is exact, retry is idempotent.
+  const store = createMemoryStore()
+  const backing = createMemoryAsyncIdentityIndex()
+  let hangAfterCommit = false
+  let checkpoints = 0
+  const watchedStore = {
+    load: s => store.load(s),
+    append: (s, r, ctx) => store.append(s, r, ctx),
+    checkpoint: (s, t, ctx) => { checkpoints++; return store.checkpoint(s, t, ctx) },
+  }
+  const flakyIndex = {
+    getMany: (s, ids) => backing.getMany(s, ids),
+    async commit(s, entries) {
+      await backing.commit(s, entries)
+      if (hangAfterCommit) return new Promise(() => {}) // never settles AFTER commit succeeded!
+    },
+  }
+  const flow = await openFlow({
+    policy: gate,
+    store: watchedStore,
+    asyncIdentityIndex: flakyIndex,
+    checkpointEvery: 2,
+    indexTimeoutMs: 25,
+    maxIdentityEntries: 0,
+  })
+  await flow.append([ev(1, 'review', 1), ev(2, 'review', 2), ev(3, 'edit', 3)])
+  assert.equal(checkpoints, 0)
+
+  hangAfterCommit = true
+  // Batch 2 would trigger checkpoint (checkpointEvery: 2), but commit times out after writing!
+  const batch2 = [ev(9, 'review', 4), ev(4, 'publish', 5)]
+  await assert.rejects(flow.append(batch2), {code: 'ERR_IDENTITY_INDEX'})
+  assert.equal(flow.batch, 1, 'flow state did not advance on uncertain commit')
+  assert.equal(checkpoints, 0, 'checkpoint MUST NOT advance after commit failure')
+  // Stopped flow rejects further calls until reopened.
+  hangAfterCommit = false
+  await assert.rejects(flow.append(batch2), {code: 'ERR_IDENTITY_INDEX'})
+  await assert.rejects(flow.checkpoint(), {code: 'ERR_IDENTITY_INDEX'})
+
+  // Reopen: recovery replays batch 2 into index idempotently (no error even though already written!).
+  const reopened = await openFlow({
+    policy: gate,
+    store: watchedStore,
+    asyncIdentityIndex: flakyIndex,
+    checkpointEvery: 2,
+    indexTimeoutMs: 25,
+    maxIdentityEntries: 0,
+  })
+  assert.equal(reopened.batch, 2)
+  assert.equal(reopened.recovered.replayed, 2)
+  assert.equal(reopened.last.report.checks[0].status, 'observed')
+  // Retry of batch 2 is idempotent and does not write a 3rd journal record.
+  const retry = await reopened.append(batch2)
+  assert.deepEqual([retry.batch, retry.replayed], [2, true])
+  assert.equal((await store.load('doc-1')).journal.length, 2)
+  // Duplicate of id 1 is still caught!
+  await assert.rejects(reopened.append([ev(1, 'review', 6)]), {code: 'ERR_CONFLICTING_REPLAY'})
+
+  // 2. Rejected promise on getMany leaves flow healthy and records nothing.
+  let rejectGet = true
+  const flow2 = await openFlow({
+    policy: gate,
+    store: createMemoryStore(),
+    asyncIdentityIndex: {
+      async getMany(s, ids) {
+        if (rejectGet) throw new Error('secret-network-reset')
+        return createMemoryAsyncIdentityIndex().getMany(s, ids)
+      },
+      async commit() {},
+    },
+  })
+  await assert.rejects(flow2.append([ev(1, 'review', 1)]), error =>
+    error.code === 'ERR_IDENTITY_INDEX' && !/secret/.test(String(error.stack)))
+  assert.equal(flow2.batch, 0)
+  rejectGet = false
+  const ok = await flow2.append([ev(1, 'review', 1)])
+  assert.equal(ok.batch, 1)
+
+  // 3. Never-settling getMany cancelled by host AbortSignal, forwarding abort to adapter.
+  let adapterAborted = false
+  const controller = new AbortController()
+  const flow3 = await openFlow({
+    policy: gate,
+    store: createMemoryStore(),
+    asyncIdentityIndex: {
+      getMany(s, ids, opts) {
+        return new Promise(() => {
+          opts?.signal?.addEventListener('abort', () => { adapterAborted = true })
+        })
+      },
+      async commit() {},
+    },
+  })
+  setTimeout(() => controller.abort(), 15)
+  await assert.rejects(flow3.append([ev(1, 'review', 1)], {signal: controller.signal}), {code: 'ERR_IDENTITY_INDEX'})
+  assert.equal(adapterAborted, true)
+  assert.equal(flow3.batch, 0)
+
+  // 4. Already-aborted signal on openFlow recovery stops without calling commit.
+  let commitCalled = false
+  const store4 = createMemoryStore()
+  const init4 = await openFlow({policy: gate, store: store4, asyncIdentityIndex: createMemoryAsyncIdentityIndex()})
+  await init4.append([ev(1, 'review', 1)])
+  const alreadyAborted = new AbortController()
+  alreadyAborted.abort()
+  await assert.rejects(openFlow({
+    policy: gate,
+    store: store4,
+    asyncIdentityIndex: {
+      getMany: async () => [],
+      commit: async () => { commitCalled = true },
+    },
+    signal: alreadyAborted.signal,
+  }), {code: 'ERR_IDENTITY_INDEX'})
+  assert.equal(commitCalled, false)
+})
+
+test('FL-13: delayed and out-of-order resolving replies keep deterministic order', async () => {
+  const store = createMemoryStore()
+  const backing = createMemoryAsyncIdentityIndex()
+  // Queue two appends without awaiting; make the first batch's getMany slower than the second.
+  let call = 0
+  const delayed = {
+    async getMany(s, ids) {
+      call++
+      await delay(call === 1 ? 25 : 2)
+      return (await backing.getMany(s, ids)).reverse()
+    },
+    async commit(s, entries) {
+      await delay(5)
+      return backing.commit(s, entries)
+    },
+  }
+  const flow = await openFlow({policy: gate, store, asyncIdentityIndex: delayed, maxIdentityEntries: 0})
+  const [r1, r2, r3] = await Promise.all([
+    flow.append([ev(1, 'review', 1)]),
+    flow.append([ev(2, 'edit', 2)]),
+    flow.append([ev(3, 'review', 3), ev(4, 'publish', 4)]),
+  ])
+  assert.deepEqual([r1.batch, r2.batch, r3.batch], [1, 2, 3])
+  assert.equal(r3.report.checks[0].status, 'observed')
+  // Conflicting replay queued right behind still fails deterministically.
+  await assert.rejects(flow.append([ev(1, 'review', 5)]), {code: 'ERR_CONFLICTING_REPLAY'})
+})
+
+test('FL-13: two writers at one sequence — CAS store + conditional-put index accept at most one history; loser gets ERR_CONCURRENT_WRITE and can reopen', async () => {
+  // Barrier ensures BOTH writers finish getMany before EITHER hits store.append!
+  const makeBarrier = () => {
+    let arrived = 0
+    let release
+    const ready = new Promise(r => { release = r })
+    return async () => {
+      arrived++
+      if (arrived === 2) release()
+      await ready
+    }
+  }
+
+  for (const [label, batchA, batchB] of [
+    ['different ids at same seq', [ev('a1', 'review', 1)], [ev('b1', 'edit', 1)]],
+    ['same id with different step at same seq', [ev('same', 'review', 1)], [ev('same', 'edit', 1)]],
+  ]) {
+    const store = createMemoryStore()
+    const baseIndex = createMemoryAsyncIdentityIndex()
+    const barrier = makeBarrier()
+    let commits = 0
+    const racingIndex = {
+      async getMany(s, ids) {
+        const res = await baseIndex.getMany(s, ids)
+        await barrier()
+        return res
+      },
+      async commit(s, entries) {
+        commits++
+        return baseIndex.commit(s, entries)
+      },
+    }
+    const writerA = await openFlow({policy: gate, store, asyncIdentityIndex: racingIndex, maxIdentityEntries: 0})
+    const writerB = await openFlow({policy: gate, store, asyncIdentityIndex: racingIndex, maxIdentityEntries: 0})
+
+    const settled = await Promise.allSettled([writerA.append(batchA), writerB.append(batchB)])
+    const winners = settled.filter(r => r.status === 'fulfilled')
+    const losers = settled.filter(r => r.status === 'rejected')
+    assert.equal(winners.length, 1, `${label}: exactly one writer wins`)
+    assert.equal(losers.length, 1, `${label}: exactly one writer loses`)
+    assert.equal(losers[0].reason.code, 'ERR_CONCURRENT_WRITE', `${label}: loser gets stable code`)
+    assert.equal(commits, 1, `${label}: loser never commits to index`)
+
+    // Loser's flow instance is stopped until reopened.
+    const loserFlow = settled[0].status === 'rejected' ? writerA : writerB
+    await assert.rejects(loserFlow.append([ev('c1', 'publish', 2)]), {code: 'ERR_CONCURRENT_WRITE'})
+
+    // Reopening sees ONLY the winner's history in store and index!
+    const reopened = await openFlow({policy: gate, store, asyncIdentityIndex: baseIndex, maxIdentityEntries: 0})
+    assert.equal(reopened.batch, 1)
+    const winnerBatch = settled[0].status === 'fulfilled' ? batchA : batchB
+    const loserBatch = settled[0].status === 'fulfilled' ? batchB : batchA
+    assert.equal(reopened.snapshot.last.id, winnerBatch[0].id)
+    assert.equal(reopened.snapshot.last.step, winnerBatch[0].step)
+    // Loser's conflicting event at seq 1 is rejected after reopen.
+    await assert.rejects(reopened.append(loserBatch), error =>
+      error.code === 'ERR_AMBIGUOUS_SEQUENCE' || error.code === 'ERR_CONFLICTING_REPLAY')
+    // Continuing from the winner's state works cleanly.
+    const next = await reopened.append([ev('next', 'publish', 2)])
+    assert.equal(next.batch, 2)
+  }
+
+  // Defense in depth: conditional put on index alone rejects conflicting write atomically with ERR_CONCURRENT_WRITE.
+  const index = createMemoryAsyncIdentityIndex()
+  await index.commit('doc-1', [{id: 'a1', seq: 1, step: 'review'}])
+  // Exact replay is idempotent.
+  await index.commit('doc-1', [{id: 'a1', seq: 1, step: 'review'}])
+  // Conflicting id or conflicting seq rejects the WHOLE batch atomically (even the non-conflicting first entry).
+  await assert.rejects(
+    index.commit('doc-1', [{id: 'clean', seq: 2, step: 'edit'}, {id: 'b1', seq: 1, step: 'edit'}]),
+    {code: 'ERR_CONCURRENT_WRITE'},
+  )
+  const check = await index.getMany('doc-1', ['clean', 'a1', 'b1'])
+  assert.deepEqual(check, [
+    {id: 'clean', record: null},
+    {id: 'a1', record: {seq: 1, step: 'review'}},
+    {id: 'b1', record: null},
+  ])
+
+  // If a non-CAS store let a stale writer slip past append, conditional-put index still rejects it and stops the flow.
+  const dumbStore = (() => {
+    const journal = []
+    return {
+      load: async () => ({checkpoint: null, journal: [...journal]}),
+      append: async (_, record) => { journal.push(record) },
+      checkpoint: async () => {},
+    }
+  })()
+  const prefilled = createMemoryAsyncIdentityIndex()
+  await prefilled.commit('doc-1', [{id: 'other', seq: 1, step: 'edit'}])
+  const staleFlow = await openFlow({
+    policy: gate,
+    store: dumbStore,
+    asyncIdentityIndex: {
+      // Simulate a stale read that missed 'other' before racing on commit.
+      getMany: async (_, ids) => ids.map(id => ({id, record: null})),
+      commit: (s, entries) => prefilled.commit(s, entries),
+    },
+  })
+  await assert.rejects(staleFlow.append([ev('mine', 'review', 1)]), {code: 'ERR_CONCURRENT_WRITE'})
+  assert.equal(staleFlow.batch, 0)
+  await assert.rejects(staleFlow.checkpoint(), {code: 'ERR_CONCURRENT_WRITE'})
+})
+
+test('FL-13: store checkpoint CAS never drops newer journal records or regresses checkpoint', async () => {
+  const store = createMemoryStore()
+  const idx = createMemoryAsyncIdentityIndex()
+  const flow = await openFlow({policy: gate, store, asyncIdentityIndex: idx, checkpointEvery: 10})
+  await flow.append([ev(1, 'review', 1)])
+  await flow.append([ev(2, 'edit', 2)])
+  const loaded1 = await store.load('doc-1')
+  assert.equal(loaded1.journal.length, 2)
+
+  // Stale writer attempts to checkpoint at batch 1 while batch 2 is already in journal: batch 2 survives!
+  const staleFlow = await openFlow({
+    policy: gate,
+    store: {
+      load: async () => ({checkpoint: null, journal: [loaded1.journal[0]]}),
+      append: (s, r, ctx) => store.append(s, r, ctx),
+      checkpoint: (s, t, ctx) => store.checkpoint(s, t, ctx),
+    },
+    asyncIdentityIndex: idx,
+    checkpointEvery: 10,
+  })
+  await staleFlow.checkpoint()
+  const after = await openFlow({policy: gate, store, asyncIdentityIndex: idx})
+  assert.equal(after.batch, 2)
+  assert.equal(after.snapshot.last.id, 2)
+
+  // Checkpoint batch 2, then stale writer cannot regress checkpoint back to batch 1.
+  await after.checkpoint()
+  await assert.rejects(
+    store.checkpoint('doc-1', 'stale', {batch: 1, expectedBatch: 0}),
+    {code: 'ERR_CONCURRENT_WRITE'},
+  )
+})
+
+test('FL-13: attaching or detaching asyncIdentityIndex between runs preserves recorded reports', async () => {
+  const store = createMemoryStore()
+  const flow1 = await openFlow({policy: gate, store, maxIdentityEntries: 0})
+  const r1 = await flow1.append([ev(1, 'review', 1), ev(2, 'review', 2), ev(3, 'edit', 3)])
+  const r2 = await flow1.append([ev(1, 'review', 4), ev(4, 'publish', 5)]) // accepted with doubt (no index)
+  assert.equal(r2.report.checks[0].status, 'unknown')
+
+  // Reopen with a complete async index: recorded report r2 does NOT flip to observed!
+  const completeIdx = createMemoryAsyncIdentityIndex()
+  await completeIdx.commit('doc-1', [
+    {id: 1, seq: 1, step: 'review'},
+    {id: 2, seq: 2, step: 'review'},
+    {id: 3, seq: 3, step: 'edit'},
+  ])
+  const completeAdapter = {
+    complete: true,
+    getMany: (s, ids) => completeIdx.getMany(s, ids),
+    commit: (s, entries) => completeIdx.commit(s, entries),
+  }
+  const flow2 = await openFlow({policy: gate, store, asyncIdentityIndex: completeAdapter, maxIdentityEntries: 0})
+  assert.deepEqual(plain(flow2.last), {...plain(r2), replayed: true})
+  assert.deepEqual(plain(flow2.snapshot), plain(flow1.snapshot))
+  // New batch with id 1 is now caught as conflict by the attached index!
+  await assert.rejects(flow2.append([ev(1, 'review', 6)]), {code: 'ERR_CONFLICTING_REPLAY'})
+  // Existing doubt on record stays unknown until replaced by fresh events.
+  const r3 = await flow2.append([ev(5, 'publish', 6)])
+  assert.equal(r3.report.checks[0].status, 'unknown')
+  const r4 = await flow2.append([ev(6, 'review', 7), ev(7, 'publish', 8)])
+  assert.equal(r4.report.checks[0].status, 'observed')
+  assert.equal(r1.batch, 1)
+})

@@ -199,11 +199,32 @@ Colors, type and spacing come from open-design-system (MIT), copied unchanged in
 - **Refuse.** A snapshot, a journal and a checkpoint belong to one policy digest. Another policy, version or stream is refused with a named error. There is no conversion: a snapshot does not hold the events that another rule would need.
 - **Roll back.** `rollbackTo(policy, snapshots)` picks the snapshot of that policy with the highest `lastSeq`, returns the first sequence number to replay (null when the state is at the highest possible one), and lists the refused ones with their codes. Keep the snapshots of the old version until the new one is accepted, or replay the stream from the start. With `openFlow`, use one store per policy version, for example one directory each.
 
+## FL-13 asynchronous identity index
+
+`openFlow` accepts an optional `asyncIdentityIndex` (`{getMany(stream, ids, options?), commit(stream, entries, options?), complete?}`) for remote hosts, while keeping synchronous `identityIndex` and all synchronous APIs byte-identical. Giving both `identityIndex` and `asyncIdentityIndex` fails with `invalid options`.
+
+**Order per batch:**
+
+1. Read the distinct ids of the batch (plus the anchor `snapshot.identity.indexed.id` and any unindexed held events) in **one** `getMany(stream, ids, options)` call. `getMany` must return an array of `{id, record: {seq, step} | null}` covering every requested id exactly once, in any order. Missing, extra, duplicated, sparse, or malformed answers fail with `identity index` (`ERR_IDENTITY_INDEX`) and record nothing.
+2. Decide purely in memory (`planAsyncBatch`): verify the anchor, check every non-null index answer against both the snapshot and the batch in deterministic sequence order (`conflicting replay` regardless of `getMany` return order), evaluate checks, and compute the minimal `toCommit` entries.
+3. Append one sealed journal record containing the batch content, limits, and the canonical sorted `getMany` answers (`index.mode: "async"`), passing `{batch, expectedBatch}` to `store.append`.
+4. Commit `toCommit` to the index in **one** `commit(stream, entries, options)` call. If `commit` rejects, times out, or conflicts, the flow stops immediately without advancing in-memory state or calling `store.checkpoint`.
+5. Adopt the new snapshot and report; write a checkpoint only after `commit` succeeds.
+
+**Recovery.** `openFlow` replays journaled batches using their recorded `getMany` answers (zero `getMany` calls during recovery) and calls `commit` idempotently for each replayed async batch before returning. A timeout after a successful `commit` stops the flow; reopening recovers exact state and an idempotent retry of the same batch returns `replayed: true`.
+
+**Concurrency (two writers at one sequence).** To accept at most one history when two writers race at the same batch/sequence:
+- The store must enforce compare-and-set on `context.expectedBatch` in `append` (rejecting stale writers with `ERR_CONCURRENT_WRITE` or `{conflict: true}` before they reach `commit`), and never regress checkpoints or drop newer journal records in `checkpoint`. `createMemoryStore()` implements this contract.
+- The index must enforce atomic conditional put per `(stream, id)` and `(stream, seq)` in `commit`: exact matches are idempotent no-ops; any mismatch rejects the whole batch atomically with `ERR_CONCURRENT_WRITE` (or `{conflict: true}`) without mutating. `createMemoryAsyncIdentityIndex()` implements this contract.
+- The losing writer receives `ERR_CONCURRENT_WRITE`, its flow stops, and reopening via `openFlow` observes the winner's durable state.
+
+**Timeouts and cancellation.** Optional `indexTimeoutMs` (positive safe integer on `openFlow`) and `signal` (minimal `AbortSignal` shape on `openFlow` and `flow.append`) bound never-settling promises, forward an abort signal to the adapter when `AbortController` is available, clean up timers and listeners, and absorb late rejections.
+
 ## Residual risks
 
 Known limits, each tested or measured where noted. Only risk 2 changes a report for valid input, and only to `unknown` with a reason. Lost index records and false attestations (risk 2) and lost storage (risk 6) are the ways to a wrong result.
 
-1. **Untested environments.** Verified on Linux x64 with Node.js 22.12.0, 22.23.2 and 24.23.0, and in Chromium. Windows and macOS were not run for 0.5.0, Firefox and Safari not at all. The [CI workflow](https://github.com/phil8-li/open-flow-discovery/blob/main/.github/workflows/ci.yml) covers Ubuntu.
+1. **Untested environments.** Baseline 0.5.0 passed GitHub Actions CI on `ubuntu-latest` (Node.js 22.12.0, 22, 24) on 2026-12-23. Version 0.6.0 was verified locally on macOS arm64 with Node.js 22.12.0, 22, 24, and in headless Chromium and WebKit. Windows, headless Firefox (blocked by macOS sandbox launch failure in the local browser rig), native Safari, and real assistive technology (VoiceOver, NVDA, JAWS) were not run for 0.6.0. The [CI workflow](https://github.com/phil8-li/open-flow-discovery/blob/main/.github/workflows/ci.yml) covers Ubuntu.
 2. **The identity horizon.** With random ids, more than `maxIdentityEntries` events and no index, later checks are `unknown`. This is safe and not useful: use an index or increasing ids. A `complete: true` attestation, like a snapshot itself, is trusted; a host that attests an incomplete index, or loses records of an index, can hide a conflict.
 3. **Errors for events a snapshot no longer holds.** Conflicts with held events fail with the batch message and precedence. An event at or below `lastSeq` that is not held fails with `stale event` or `expired event`, where the batch could report another error or accept a new event in a gap. Every such call still fails.
 4. **Unstable getters in `encodeReport`.** A getter or Proxy that returns a larger value on the second read is caught by the length check after `JSON.stringify` (`invalid report`), so no text over the budget is returned. `JSON.stringify` has then built that text once; its size is proportional to what the getter itself returns (at most six bytes per UTF-16 code unit, for `\u00XX` escapes). Pass plain data (for example the frozen reports of this package, or `JSON.parse` output) when the source is not trusted.
@@ -233,6 +254,7 @@ Every failure is a `FlowError` (`instanceof Error`) with a fixed `message` and a
 | expired event | ERR_EXPIRED_EVENT | storage failure | ERR_STORAGE |
 | corrupt storage | ERR_CORRUPT_STORAGE | invalid timing | ERR_INVALID_TIMING |
 | policy scope mismatch | ERR_POLICY_SCOPE | no compatible snapshot | ERR_NO_COMPATIBLE_SNAPSHOT |
+| concurrent write | ERR_CONCURRENT_WRITE | | |
 
 ## Reuse assessment
 

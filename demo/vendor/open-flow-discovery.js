@@ -34,6 +34,7 @@ const CODES = new Map([
   ['invalid timing', 'ERR_INVALID_TIMING'],
   ['policy scope mismatch', 'ERR_POLICY_SCOPE'],
   ['no compatible snapshot', 'ERR_NO_COMPATIBLE_SNAPSHOT'],
+  ['concurrent write', 'ERR_CONCURRENT_WRITE'],
 ])
 class FlowError extends Error {
   constructor(message) {
@@ -590,13 +591,18 @@ return {compact, readCompacted}
 })()
 // src/identity.js
 const m9 = (() => {
-const {fail} = m0
+const {fail, FlowError} = m0
 const {exactKeys, isCode, isKey, isObject, isRecord, isSeq, own} = m2
 const {LIMITS} = m1
 const IDENTITY_KEYS = new Set(['limit', 'entries', 'forgotten', 'indexed'])
 const FORGOTTEN_KEYS = new Set(['events', 'throughSeq', 'maxNumber', 'maxString'])
 const EVENT_KEYS = new Set(['id', 'step', 'seq'])
+const ANSWER_KEYS = new Set(['id', 'record'])
+const RECORD_KEYS = new Set(['seq', 'step'])
 const validLimit = x => isSeq(x) && x <= LIMITS.maxIdentityEntries
+const validTimeout = x => Number.isSafeInteger(x) && x >= 1
+const isSignal = x => isObject(x) && typeof x.aborted === 'boolean' &&
+  typeof x.addEventListener === 'function' && typeof x.removeEventListener === 'function'
 const emptyIdentity = limit => ({limit, entries: [], forgotten: null, indexed: null})
 const unknownHistory = (limit, lastSeq) =>
   ({limit, entries: [], forgotten: {events: null, throughSeq: lastSeq, maxNumber: null, maxString: null}, indexed: null})
@@ -714,7 +720,151 @@ function openIndex(adapter, stream) {
     },
   }
 }
-return {validLimit, emptyIdentity, unknownHistory, provablyNew, retire, dumpIdentity, readIdentity, openIndex}
+function parseAnswers(raw, ids) {
+  if (!Array.isArray(raw)) fail('identity index')
+  const requested = new Set(ids)
+  const answers = new Map()
+  for (let i = 0; i < raw.length; i++) {
+    const item = own(raw, i)
+    if (!isRecord(item) || !exactKeys(item, ANSWER_KEYS)) fail('identity index')
+    const id = own(item, 'id')
+    if (!isKey(id) || !requested.has(id) || answers.has(id)) fail('identity index')
+    const record = own(item, 'record')
+    if (record === null) {
+      answers.set(id, null)
+      continue
+    }
+    if (!isRecord(record) || !exactKeys(record, RECORD_KEYS)) fail('identity index')
+    const seq = own(record, 'seq')
+    const step = own(record, 'step')
+    if (!isSeq(seq) || !isCode(step)) fail('identity index')
+    answers.set(id, {seq: seq + 0, step})
+  }
+  if (answers.size !== requested.size) fail('identity index')
+  return answers
+}
+function mapAsyncError(error) {
+  if (isObject(error) && own(error, 'code') === 'ERR_CONCURRENT_WRITE') return new FlowError('concurrent write')
+  return new FlowError('identity index')
+}
+async function invokeAsync(run, timeoutMs, signal) {
+  if (signal?.aborted) fail('identity index')
+  if (timeoutMs !== undefined && typeof setTimeout !== 'function') fail('invalid options')
+  const useController = (timeoutMs !== undefined || signal !== undefined) && typeof AbortController === 'function'
+  const controller = useController ? new AbortController() : null
+  const callOptions = controller ? Object.freeze({signal: controller.signal}) : undefined
+  const work = Promise.resolve().then(() => run(callOptions))
+  if (timeoutMs === undefined && signal === undefined) {
+    try {
+      return await work
+    } catch (error) {
+      throw mapAsyncError(error)
+    }
+  }
+  let timer
+  let onAbort
+  let settled = false
+  const raced = new Promise((resolve, reject) => {
+    const abort = () => {
+      if (settled) return
+      settled = true
+      controller?.abort()
+      reject(new FlowError('identity index'))
+    }
+    if (signal !== undefined) {
+      onAbort = abort
+      signal.addEventListener('abort', onAbort, {once: true})
+      if (signal.aborted) {
+        abort()
+        return
+      }
+    }
+    if (timeoutMs !== undefined) timer = setTimeout(abort, timeoutMs)
+    work.then(
+      value => {
+        if (settled) return
+        settled = true
+        resolve(value)
+      },
+      error => {
+        if (settled) return
+        settled = true
+        reject(mapAsyncError(error))
+      },
+    )
+  })
+  work.catch(() => {})
+  try {
+    return await raced
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+    if (signal !== undefined && onAbort !== undefined) signal.removeEventListener('abort', onAbort)
+  }
+}
+function openAsyncIndex(adapter, stream, timeoutMs) {
+  if (!isObject(adapter) && typeof adapter !== 'function') fail('invalid options')
+  const method = name => (adapter[name] === Object.prototype[name] ? undefined : adapter[name])
+  const {getMany, commit, complete} = call(() =>
+    ({getMany: method('getMany'), commit: method('commit'), complete: own(adapter, 'complete')}))
+  if (typeof getMany !== 'function' || typeof commit !== 'function' ||
+      (complete !== undefined && typeof complete !== 'boolean'))
+    fail('invalid options')
+  return {
+    complete: complete === true,
+    async getMany(ids, signal) {
+      if (ids.length === 0) return new Map()
+      const copy = Object.freeze([...ids])
+      const raw = await invokeAsync(
+        opts => (opts ? getMany.call(adapter, stream, copy, opts) : getMany.call(adapter, stream, copy)),
+        timeoutMs, signal)
+      return call(() => parseAnswers(raw, copy))
+    },
+    async commit(entries, signal) {
+      if (entries.length === 0) return
+      const payload = Object.freeze(entries.map(({id, seq, step}) => Object.freeze({id, seq, step})))
+      const result = await invokeAsync(
+        opts => (opts ? commit.call(adapter, stream, payload, opts) : commit.call(adapter, stream, payload)),
+        timeoutMs, signal)
+      if (isRecord(result) && own(result, 'conflict') === true) fail('concurrent write')
+    },
+  }
+}
+function createMemoryAsyncIdentityIndex() {
+  const streams = new Map()
+  const of = stream => {
+    let state = streams.get(stream)
+    if (state === undefined) {
+      state = {byId: new Map(), bySeq: new Map()}
+      streams.set(stream, state)
+    }
+    return state
+  }
+  return Object.freeze({
+    async getMany(stream, ids) {
+      const {byId} = of(stream)
+      return ids.map(id => {
+        const record = byId.get(id)
+        return {id, record: record === undefined ? null : {seq: record.seq, step: record.step}}
+      })
+    },
+    async commit(stream, entries) {
+      const {byId, bySeq} = of(stream)
+      const pendingById = new Map()
+      const pendingBySeq = new Map()
+      for (const {id, seq, step} of entries) {
+        const prevId = pendingById.get(id) ?? byId.get(id)
+        if (prevId !== undefined && (prevId.seq !== seq || prevId.step !== step)) fail('concurrent write')
+        const prevSeq = pendingBySeq.get(seq) ?? bySeq.get(seq)
+        if (prevSeq !== undefined && (prevSeq.id !== id || prevSeq.step !== step)) fail('concurrent write')
+        pendingById.set(id, {seq, step})
+        pendingBySeq.set(seq, {id, step})
+      }
+      for (const [id, record] of pendingById) byId.set(id, record)
+      for (const [seq, record] of pendingBySeq) bySeq.set(seq, record)
+    },
+  })
+}
+return {validLimit, validTimeout, isSignal, emptyIdentity, unknownHistory, provablyNew, retire, dumpIdentity, readIdentity, openIndex, openAsyncIndex, createMemoryAsyncIdentityIndex}
 })()
 // src/sha256.js
 const m10 = (() => {
@@ -1055,19 +1205,158 @@ function consult(index, state) {
   return index.complete || forgotten === null ||
     (indexed !== null && forgotten.events !== null && forgotten.throughSeq <= indexed.seq)
 }
-return {canonicalPolicy, digestOf, policyDigest, parseBounds, createSnapshot, resumeInspect}
+function collectQueryIds(snapshot, events) {
+  const ids = []
+  const seen = new Set()
+  const add = id => {
+    if (!seen.has(id)) {
+      seen.add(id)
+      ids.push(id)
+    }
+  }
+  for (const [, id] of events) add(id)
+  const {indexed, entries} = snapshot.identity
+  if (indexed !== null) add(indexed.id)
+  const from = indexed === null ? -1 : indexed.seq
+  if (snapshot.lastSeq !== null && snapshot.lastSeq > from) {
+    for (const [seq, id] of entries) if (seq > from) add(id)
+    for (const rule of snapshot.rules) {
+      if (rule.trigger !== null && rule.trigger.seq > from) add(rule.trigger.id)
+      if (rule.reset !== null && rule.reset.seq > from) add(rule.reset.id)
+      for (const req of rule.require) if (req !== null && req.seq > from) add(req.id)
+    }
+    if (snapshot.last !== null && snapshot.last.seq > from) add(snapshot.last.id)
+  }
+  return ids
+}
+function planAsyncBatch(snapshot, events, policy, options, asyncAnswers) {
+  return guard(() => {
+    const compiled = compilePolicy(policy, true)
+    const {ranges: declared, maxChecks} = parseOptions(options, RESUME_KEYS)
+    const bounds = parseBounds(options ?? {})
+    const digest = digestOf(compiled)
+    const state = loadSnapshot(snapshot, compiled, digest)
+    const {identity} = state
+    const {forgotten, indexed} = identity
+    const {complete, answers} = asyncAnswers
+    if (indexed !== null) {
+      const anchor = answers.get(indexed.id)
+      if (anchor === undefined || anchor === null || anchor.seq !== indexed.seq || anchor.step !== indexed.step)
+        fail('identity index')
+    }
+    const authoritative = complete === true || forgotten === null ||
+      (indexed !== null && forgotten.events !== null && forgotten.throughSeq <= indexed.seq)
+    const held = [...state.byId].map(([id, {seq, step}]) => ({id, step, seq})).sort((a, b) => a.seq - b.seq)
+    const unverifiedHeld = new Set()
+    if (forgotten !== null && indexed === null) {
+      for (const ref of state.latest.values()) if (!ref.verified) unverifiedHeld.add(ref.id)
+      if (state.last !== null && !provablyNew(forgotten, state.last.id)) unverifiedHeld.add(state.last.id)
+    }
+    for (const event of held) {
+      const rec = answers.get(event.id)
+      if (rec === undefined || rec === null) continue
+      if (rec.seq !== event.seq || rec.step !== event.step) {
+        if (unverifiedHeld.has(event.id) && rec.seq < event.seq) continue
+        fail('conflicting replay')
+      }
+    }
+    const onRecord = new Set()
+    const lookup = id => {
+      const rec = answers.get(id)
+      if (rec !== undefined && rec !== null) {
+        onRecord.add(id)
+        return rec
+      }
+      return undefined
+    }
+    const trace = normalize(events, compiled.scope, held, lookup)
+    const {lastSeq} = state
+    if (lastSeq !== null)
+      for (const [start, end] of declared)
+        if (start <= lastSeq && !covers(state.ranges, start, Math.min(end, lastSeq)))
+          fail('stale range')
+    const ranges = union(state.ranges, declared)
+    const nextSeq = trace.length === 0 ? null : trace[trace.length - 1].seq
+    const maxRanges = bounds.maxRanges ?? state.maxRanges
+    const kept = compact(ranges, state.compacted, nextSeq, maxRanges)
+    const fresh = []
+    let unverified = 0
+    for (const event of trace) {
+      if (lastSeq !== null && event.seq <= lastSeq) {
+        if (state.byId.has(event.id)) continue
+        const expired = forgotten !== null && event.seq <= forgotten.throughSeq
+        if (expired && onRecord.has(event.id)) continue
+        fail(expired && !authoritative && !provablyNew(forgotten, event.id) ? 'expired event' : 'stale event')
+      }
+      if (contains(ranges, event.seq)) fail('event inside missing range')
+      const verified = authoritative || provablyNew(forgotten, event.id)
+      if (!verified) unverified++
+      fresh.push({...event, verified})
+    }
+    const checks = evaluate(compiled, state.latest, fresh, {window: true, ranges, maxChecks})
+    if (fresh.length) {
+      const {id, step, seq} = fresh[fresh.length - 1]
+      state.lastSeq = seq
+      state.last = {id, step, seq}
+    }
+    state.ranges = kept.ranges
+    state.compacted = kept.compacted
+    state.maxRanges = maxRanges
+    const from = indexed === null ? -1 : indexed.seq
+    const candidates = [...held.filter(event => event.seq > from), ...fresh]
+    const toCommit = []
+    for (const {id, seq, step} of candidates) {
+      const rec = answers.get(id)
+      if (rec !== undefined && rec !== null) continue
+      toCommit.push({id, seq, step})
+    }
+    if (authoritative && state.last !== null) {
+      const rec = answers.get(state.last.id)
+      if (rec === undefined || rec === null || (rec.seq === state.last.seq && rec.step === state.last.step))
+        identity.indexed = state.last
+    }
+    identity.limit = bounds.maxIdentityEntries ?? identity.limit
+    const all = [...held, ...fresh]
+    const holds = new Set([...state.latest.values()].map(ref => ref.id))
+    if (state.last !== null) holds.add(state.last.id)
+    Object.assign(identity, retire(forgotten, all, identity.limit, id => holds.has(id)))
+    for (const {id} of identity.entries) holds.add(id)
+    return deepFreeze({
+      report: buildReport(compiled, state.latest, kept.ranges, checks, kept.compacted),
+      snapshot: dumpSnapshot(compiled, digest, state),
+      identity: {
+        source: 'index',
+        certain: identity.forgotten === null || authoritative,
+        unverified,
+        held: holds.size,
+        forgotten: identity.forgotten === null ? null : {...identity.forgotten},
+      },
+      toCommit,
+    })
+  })
+}
+return {canonicalPolicy, digestOf, policyDigest, parseBounds, createSnapshot, resumeInspect, collectQueryIds, planAsyncBatch}
 })()
 // src/durable.js
 const m12 = (() => {
 const {fail, FlowError, guardAsync} = m0
-const {compilePolicy, deepFreeze, isObject, isRecord, isSeq, onlyKeys, own} = m2
-const {createSnapshot, digestOf, parseBounds, resumeInspect} = m11
+const {compilePolicy, deepFreeze, isCode, isKey, isObject, isRecord, isSeq, onlyKeys, own} = m2
+const {collectQueryIds, createSnapshot, digestOf, parseBounds, planAsyncBatch, resumeInspect} = m11
 const {parseOptions} = m6
-const {openIndex} = m9
+const {isSignal, openAsyncIndex, openIndex, validTimeout} = m9
 const {sha256} = m10
-const OPEN_KEYS = new Set(['store', 'policy', 'checkpointEvery', 'maxIdentityEntries', 'maxRanges', 'identityIndex'])
+const OPEN_KEYS = new Set([
+  'store', 'policy', 'checkpointEvery', 'maxIdentityEntries', 'maxRanges',
+  'identityIndex', 'asyncIdentityIndex', 'indexTimeoutMs', 'signal',
+])
+const APPEND_KEYS = new Set(['missing', 'maxChecks', 'signal'])
 const JOURNAL = 'ofd-journal-1'
 const CHECKPOINT = 'ofd-checkpoint-1'
+const RECORD_BATCH = /^ofd-(?:journal|checkpoint)-1 ([1-9][0-9]{0,15}) /
+const batchOf = record => {
+  const match = typeof record === 'string' ? RECORD_BATCH.exec(record) : null
+  return match === null ? null : Number(match[1])
+}
 function seal(tag, batch, policy, body) {
   return `${tag} ${batch} ${policy} ${sha256(`${tag} ${batch} ${policy} ${body}`)} ${body}`
 }
@@ -1084,12 +1373,16 @@ function unseal(tag, text) {
   }
 }
 async function stored(run) {
+  let result
   try {
-    return await run()
+    result = await run()
   } catch (error) {
     if (error instanceof FlowError && error.code === 'ERR_CORRUPT_STORAGE') throw error
+    if (isObject(error) && own(error, 'code') === 'ERR_CONCURRENT_WRITE') fail('concurrent write')
     return fail('storage failure')
   }
+  if (isRecord(result) && own(result, 'conflict') === true) fail('concurrent write')
+  return result
 }
 function listen(index) {
   if (!isObject(index) && typeof index !== 'function') return {adapter: index, notes: () => null}
@@ -1113,6 +1406,25 @@ function recall(notes) {
   const found = new Map(notes.found.map(([id, seq, step]) => [id, {seq, step}]))
   return {complete: notes.complete, get: (_, id) => found.get(id), set() {}}
 }
+function recallAsync(notes) {
+  if (!isRecord(notes) || typeof own(notes, 'complete') !== 'boolean' || !Array.isArray(own(notes, 'found')))
+    fail('corrupt storage')
+  const answers = new Map()
+  for (const item of notes.found) {
+    if (!Array.isArray(item) || item.length !== 3) fail('corrupt storage')
+    const [id, seq, step] = item
+    if (!isKey(id) || !isSeq(seq) || !isCode(step)) fail('corrupt storage')
+    answers.set(id, {seq: seq + 0, step})
+  }
+  return {complete: notes.complete, answers}
+}
+function serializeAsyncNotes(complete, answers) {
+  const found = []
+  for (const [id, rec] of answers) if (rec !== null) found.push([id, rec.seq, rec.step])
+  found.sort((a, b) => a[1] - b[1] ||
+    (typeof a[0] === typeof b[0] ? (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0) : typeof a[0] === 'number' ? -1 : 1))
+  return {mode: 'async', complete, found}
+}
 function copyEvents(events) {
   if (!Array.isArray(events)) fail('invalid stream')
   return Array.from({length: events.length}, (_, i) => {
@@ -1128,13 +1440,20 @@ function openFlow(options) {
     const store = own(options, 'store')
     const checkpointEvery = own(options, 'checkpointEvery') ?? 64
     const identityIndex = own(options, 'identityIndex')
+    const asyncIdentityIndex = own(options, 'asyncIdentityIndex')
+    const indexTimeoutMs = own(options, 'indexTimeoutMs')
+    const openSignal = own(options, 'signal')
     if (!isSeq(checkpointEvery) || checkpointEvery < 1) fail('invalid options')
+    if (identityIndex !== undefined && asyncIdentityIndex !== undefined) fail('invalid options')
+    if (indexTimeoutMs !== undefined && (!validTimeout(indexTimeoutMs) || typeof setTimeout !== 'function')) fail('invalid options')
+    if (openSignal !== undefined && !isSignal(openSignal)) fail('invalid options')
     if (!isObject(store) || ['load', 'append', 'checkpoint'].some(name => typeof store[name] !== 'function')) fail('invalid options')
     const compiled = compilePolicy(policy, true)
     const bounds = parseBounds(options)
     const digest = digestOf(compiled)
     const stream = compiled.scope
     if (identityIndex !== undefined) openIndex(identityIndex, stream) // fails here, not at the first batch
+    const asyncIndex = asyncIdentityIndex === undefined ? null : openAsyncIndex(asyncIdentityIndex, stream, indexTimeoutMs)
     let snapshot = createSnapshot(policy, bounds)
     let last = null // {batch, digest, result: {report, identity}}
     let batch = 0
@@ -1143,6 +1462,11 @@ function openFlow(options) {
       const events = content.events.map(([seq, id, step]) => ({id, stream, step, seq}))
       const {missing, maxChecks} = content
       return resumeInspect(snapshot, events, policy, {missing, maxChecks, ...limits, identityIndex: index})
+    }
+    const evaluateAsync = (content, limits, answers) => {
+      const events = content.events.map(([seq, id, step]) => ({id, stream, step, seq}))
+      const {missing, maxChecks} = content
+      return planAsyncBatch(snapshot, events, policy, {missing, maxChecks, ...limits}, answers)
     }
     const adopt = (number, contentDigest, {report, identity, snapshot: next}) => {
       snapshot = next
@@ -1161,7 +1485,7 @@ function openFlow(options) {
       batch = number
       last = deepFreeze(body.last)
     }
-    const checkpointed = batch
+    let checkpointed = batch
     let skipped = 0
     for (let i = 0; i < journal.length; i++) {
       const record = unseal(JOURNAL, own(journal, i))
@@ -1173,15 +1497,24 @@ function openFlow(options) {
       }
       if (record.batch !== batch + 1) fail('corrupt storage') // a hole, or two writers
       const {content, limits, index} = record.body
-      adopt(record.batch, sha256(JSON.stringify(content)), evaluate(content, limits, recall(index)))
+      const contentDigest = sha256(JSON.stringify(content))
+      if (isRecord(index) && own(index, 'mode') === 'async') {
+        const planned = evaluateAsync(content, limits, recallAsync(index))
+        if (asyncIndex !== null && planned.toCommit.length > 0)
+          await asyncIndex.commit(planned.toCommit, openSignal)
+        adopt(record.batch, contentDigest, planned)
+      } else {
+        adopt(record.batch, contentDigest, evaluate(content, limits, recall(index)))
+      }
       pending++
     }
     const recovered = deepFreeze({checkpoint: checkpointed, replayed: pending, skipped})
     let broken = false
+    let brokenReason = 'storage failure'
     let queue = Promise.resolve()
     const exclusive = run => {
       const result = queue.then(() => guardAsync(async () => {
-        if (broken) fail('storage failure')
+        if (broken) fail(brokenReason)
         return run()
       }))
       queue = result.catch(() => {})
@@ -1192,12 +1525,18 @@ function openFlow(options) {
         await stored(run)
       } catch (error) {
         broken = true
+        brokenReason = error instanceof FlowError && error.code === 'ERR_CONCURRENT_WRITE' ? 'concurrent write' : 'storage failure'
         throw error
       }
     }
     const saveCheckpoint = async () => {
       if (batch === 0 || pending === 0) return
-      await write(() => store.checkpoint(stream, seal(CHECKPOINT, batch, digest, JSON.stringify({snapshot, last}))))
+      await write(() => store.checkpoint(
+        stream,
+        seal(CHECKPOINT, batch, digest, JSON.stringify({snapshot, last})),
+        {batch, expectedBatch: checkpointed},
+      ))
+      checkpointed = batch
       pending = 0
     }
     const answer = replayed => deepFreeze({batch: last.batch, replayed, ...last.result})
@@ -1209,9 +1548,12 @@ function openFlow(options) {
       get last() { return last === null ? null : answer(true) },
       append(events, appendOptions) {
         const prepared = guardAsync(async () => {
-          const {ranges, maxChecks} = parseOptions(appendOptions)
+          const {ranges, maxChecks} = parseOptions(appendOptions, APPEND_KEYS)
+          const signal = isRecord(appendOptions) ? own(appendOptions, 'signal') : undefined
+          if (signal !== undefined && !isSignal(signal)) fail('invalid options')
           const copy = copyEvents(events)
-          if (copy.some(event => event.stream !== stream || !isSeq(event.seq))) fail('invalid stream')
+          if (copy.some(event => event.stream !== stream || !isKey(event.id) || !isCode(event.step) || !isSeq(event.seq)))
+            fail('invalid stream')
           copy.sort((a, b) => a.seq - b.seq)
           const seen = new Map()
           const distinct = copy.filter(({id, seq, step}) => {
@@ -1219,19 +1561,42 @@ function openFlow(options) {
             if (first === undefined) seen.set(id, {seq, step})
             return first === undefined || first.seq !== seq || first.step !== step
           })
-          return {events: distinct.map(({seq, id, step}) => [seq, id, step]), missing: ranges, maxChecks}
+          return {content: {events: distinct.map(({seq, id, step}) => [seq, id, step]), missing: ranges, maxChecks}, signal}
         })
         prepared.catch(() => {})
         return exclusive(async () => {
-          const content = await prepared
+          const {content, signal} = await prepared
           const contentText = JSON.stringify(content)
           const contentDigest = sha256(contentText)
           if (last !== null && last.digest === contentDigest) return answer(true)
+          if (asyncIndex !== null) {
+            const queryIds = collectQueryIds(snapshot, content.events)
+            const answers = await asyncIndex.getMany(queryIds, signal)
+            const planned = evaluateAsync(content, bounds, {complete: asyncIndex.complete, answers})
+            const limits = {maxIdentityEntries: planned.snapshot.identity.limit, maxRanges: planned.snapshot.coverage.limit}
+            const notes = serializeAsyncNotes(asyncIndex.complete, answers)
+            const body = `{"content":${contentText},"limits":${JSON.stringify(limits)},"index":${JSON.stringify(notes)}}`
+            await write(() => store.append(stream, seal(JOURNAL, batch + 1, digest, body), {batch: batch + 1, expectedBatch: batch}))
+            if (planned.toCommit.length > 0) {
+              try {
+                await asyncIndex.commit(planned.toCommit, signal)
+              } catch (error) {
+                broken = true
+                brokenReason = error instanceof FlowError && error.code === 'ERR_CONCURRENT_WRITE' ? 'concurrent write' : 'identity index'
+                throw error
+              }
+            }
+            adopt(batch + 1, contentDigest, planned)
+            pending++
+            const reply = answer(false)
+            if (pending >= checkpointEvery) await saveCheckpoint()
+            return reply
+          }
           const {adapter, notes} = listen(identityIndex)
           const result = evaluate(content, bounds, adapter)
           const limits = {maxIdentityEntries: result.snapshot.identity.limit, maxRanges: result.snapshot.coverage.limit}
           const body = `{"content":${contentText},"limits":${JSON.stringify(limits)},"index":${JSON.stringify(notes())}}`
-          await write(() => store.append(stream, seal(JOURNAL, batch + 1, digest, body)))
+          await write(() => store.append(stream, seal(JOURNAL, batch + 1, digest, body), {batch: batch + 1, expectedBatch: batch}))
           adopt(batch + 1, contentDigest, result)
           pending++
           const reply = answer(false)
@@ -1246,16 +1611,42 @@ function openFlow(options) {
 function createMemoryStore() {
   const streams = new Map()
   const of = stream => {
-    if (!streams.has(stream)) streams.set(stream, {checkpoint: null, journal: []})
-    return streams.get(stream)
+    let state = streams.get(stream)
+    if (state === undefined) {
+      state = {checkpoint: null, checkpointBatch: 0, lastBatch: 0, journal: []}
+      streams.set(stream, state)
+    }
+    return state
   }
   return Object.freeze({
     async load(stream) {
       const {checkpoint, journal} = of(stream)
       return {checkpoint, journal: [...journal]}
     },
-    async append(stream, record) { of(stream).journal.push(record) },
-    async checkpoint(stream, text) { streams.set(stream, {checkpoint: text, journal: []}) },
+    async append(stream, record, context) {
+      const state = of(stream)
+      const expected = isRecord(context) ? own(context, 'expectedBatch') : undefined
+      const number = isRecord(context) ? own(context, 'batch') : batchOf(record)
+      if (expected !== undefined && state.lastBatch !== expected) fail('concurrent write')
+      state.journal.push(record)
+      if (typeof number === 'number' && number > state.lastBatch) state.lastBatch = number
+    },
+    async checkpoint(stream, text, context) {
+      const state = of(stream)
+      const number = isRecord(context) ? own(context, 'batch') : batchOf(text)
+      if (typeof number === 'number') {
+        if (number < state.checkpointBatch) fail('concurrent write')
+        state.checkpoint = text
+        state.checkpointBatch = number
+        if (number > state.lastBatch) state.lastBatch = number
+        state.journal = state.journal.filter(line => {
+          const n = batchOf(line)
+          return n !== null && n > number
+        })
+      } else {
+        streams.set(stream, {checkpoint: text, checkpointBatch: 0, lastBatch: 0, journal: []})
+      }
+    },
   })
 }
 return {openFlow, createMemoryStore}
@@ -1614,7 +2005,7 @@ return {comparePolicies, rollbackTo}
 // index.js
 const m15 = (() => {
 
-return {FlowError: m0.FlowError, LIMITS: m1.LIMITS, SNAPSHOT_VERSION: m1.SNAPSHOT_VERSION, discover: m5.discover, inspect: m5.inspect, inspectWindow: m6.inspectWindow, normalizeRanges: m6.normalizeRanges, encodeReport: m7.encodeReport, encodedLength: m7.encodedLength, createSnapshot: m11.createSnapshot, policyDigest: m11.policyDigest, resumeInspect: m11.resumeInspect, createMemoryStore: m12.createMemoryStore, openFlow: m12.openFlow, analyzeFlow: m13.analyzeFlow, comparePolicies: m14.comparePolicies, rollbackTo: m14.rollbackTo}
+return {FlowError: m0.FlowError, LIMITS: m1.LIMITS, SNAPSHOT_VERSION: m1.SNAPSHOT_VERSION, discover: m5.discover, inspect: m5.inspect, inspectWindow: m6.inspectWindow, normalizeRanges: m6.normalizeRanges, encodeReport: m7.encodeReport, encodedLength: m7.encodedLength, createSnapshot: m11.createSnapshot, policyDigest: m11.policyDigest, resumeInspect: m11.resumeInspect, createMemoryAsyncIdentityIndex: m9.createMemoryAsyncIdentityIndex, createMemoryStore: m12.createMemoryStore, openFlow: m12.openFlow, analyzeFlow: m13.analyzeFlow, comparePolicies: m14.comparePolicies, rollbackTo: m14.rollbackTo}
 })()
 // browser.js
 const m16 = (() => {

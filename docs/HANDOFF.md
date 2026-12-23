@@ -1,6 +1,6 @@
 # Open Flow Discovery — engineering handoff
 
-**State:** version 0.5.0 on two stacked review branches. FL-08 is on `feat/fl-08-replay-identity-compaction`; FL-09 to FL-12 are on `feat/fl-09-12-durable-metrics-ui-versioning`, which contains the first. Nothing is merged, tagged or released. Human review is required. No production readiness claim. Read [requirements](REQUIREMENTS.md), [architecture](ARCHITECTURE.md), [testing](TESTING.md) and [roadmap](ROADMAP.md).
+**State:** version 0.6.0 on review branch `feat/fl-13-async-identity-index` (branched from `main` at `9efe062`, where 0.5.0 passed GitHub Actions CI on `ubuntu-latest` on 2026-12-23). FL-13 and the FL-11 demo accessibility fixes are not merged, tagged or released. Human review is required. No production readiness claim. Read [requirements](REQUIREMENTS.md), [architecture](ARCHITECTURE.md), [testing](TESTING.md) and [roadmap](ROADMAP.md).
 
 **Reproduce first:** clone the [repository](https://github.com/phil8-li/open-flow-discovery), run `npm test` and `node example.mjs`, then open `demo/index.html` and choose "Simulate an edit". Inspect [index.js](../index.js), [the types](../index.d.ts), [the core scan](../src/engine.js) and the [tests](https://github.com/phil8-li/open-flow-discovery/blob/main/tests). Compare with this scenario:
 
@@ -13,8 +13,9 @@ An edit follows a successful deployment. No later deployment occurs. Keep the ol
 | FL-08 | A resume forgot replaced events. An approval replayed after an edit was `observed`, where the batch rejects the stream. Snapshots failed after 10,000 gaps. | It is a conflict, or `unknown` with the witness named. An optional host index makes identity exact. 100,000 gaps fit in 5 KB with 64 exact ranges and 165 KB with 10,000, plus about 25 KB for the default window of ids. No check changes. |
 | FL-09 | The host had to store snapshots and handle crashes. | `openFlow` with a journal and checkpoints. Every crash point and every pair of them equals the uninterrupted run. |
 | FL-10 | No process view. | `analyzeFlow`. It abstains when timestamps cannot separate waiting from work. |
-| FL-11 | No demo. | `demo/index.html`, from disk or with `node demo/serve.mjs`. |
+| FL-11 | No demo. | `demo/index.html`, from disk or with `node demo/serve.mjs` (a11y reviewed and fixed in 0.6.0). |
 | FL-12 | A changed policy only failed with a digest mismatch. Browsers were unsupported. | `comparePolicies`, `rollbackTo`, `open-flow-discovery/browser`. |
+| FL-13 | `identityIndex` was synchronous only; remote hosts had to prefetch outside `openFlow`. | `asyncIdentityIndex` (`getMany` once, decide, journal, `commit`, checkpoint), `indexTimeoutMs`, `signal`, `createMemoryAsyncIdentityIndex`, CAS batch context and `ERR_CONCURRENT_WRITE`. |
 
 ## Decisions written down before coding
 
@@ -61,7 +62,7 @@ A black-box audit of the packed 0.5.0 tarball found no false `observed` check. I
 
 The full list is in the [architecture](ARCHITECTURE.md#residual-risks). In short:
 
-1. Verified on Linux x64 with Node.js 22.12.0, 22.23.2 and 24.23.0 and in Chromium. CI has not run for these branches.
+1. Baseline 0.5.0 passed GitHub Actions CI on `ubuntu-latest` (Node.js 22.12.0, 22, 24) on 2026-12-23. Version 0.6.0 was verified locally on macOS arm64 with Node.js 22.12.0, 22, 24 and headless Chromium and WebKit. Windows, headless Firefox (blocked by macOS sandbox launch failure in the local browser rig), native Safari, and real assistive technology were not tested.
 2. With random ids, more than 1,024 events and no index, later checks are `unknown`.
 3. An index that loses records makes their ids look new. Only the loss of the latest known event is noticed.
 4. The crash tests do not cover storage that loses confirmed data.
@@ -73,6 +74,6 @@ Every failure is a `FlowError` with a fixed message and a stable code; the table
 
 ## Next ticket
 
-FL-13, an asynchronous identity index ([roadmap](ROADMAP.md#next-unresolved-ticket)).
+None assigned ([roadmap](ROADMAP.md#next-unresolved-ticket)).
 
 Before coding, write down one ambiguous case and the expected behavior. Add a failing regression, implement the smallest compatible interface and test from a real packed consumer. Deliver a branch with the original and updated results, documented API, failure modes, [migration notes](MIGRATION.md) and the next unresolved ticket. Do not require any outside context or claim that planned work is implemented.

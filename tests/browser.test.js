@@ -73,6 +73,12 @@ test('the demo bundle is current and gives the same results as the package witho
   const store = packed.createMemoryStore()
   await (await packed.openFlow({policy, store})).append(events)
   assert.equal((await packed.openFlow({policy, store})).recovered.replayed, 1)
+  const asyncStore = packed.createMemoryStore()
+  const asyncIndex = packed.createMemoryAsyncIdentityIndex()
+  const asyncFlow = await packed.openFlow({policy, store: asyncStore, asyncIdentityIndex: asyncIndex, maxIdentityEntries: 0})
+  const asyncRes = await asyncFlow.append(events)
+  assert.deepEqual(plain(asyncRes.report.checks), plain(core.inspectWindow(events, policy).checks))
+  assert.equal((await packed.openFlow({policy, store: asyncStore, asyncIdentityIndex: asyncIndex, maxIdentityEntries: 0})).recovered.replayed, 1)
 })
 
 test('the demo refers only to its own files and to symbols that exist', () => {

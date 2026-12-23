@@ -16,7 +16,7 @@ Install the tarball in an empty ESM project. Copy the package-name import exampl
 
 ## Test inventory
 
-`npm test` runs `node --test index.test.js "tests/*.test.js"`: 125 tests.
+`npm test` runs `node --test index.test.js "tests/*.test.js"`: 138 tests.
 
 | File | Tests | Scope |
 | --- | --- | --- |
@@ -26,9 +26,10 @@ Install the tarball in an empty ESM project. Copy the package-name import exampl
 | `tests/identity.test.js` | 21 | FL-08 replay identity, host index, v1 migration, range compaction, corrupted v2 snapshots. |
 | `tests/snapshot.test.js` | 16 | FL-07 snapshots and resume, snapshot validation order, error precedence against the batch. |
 | `tests/durable.test.js` | 14 | FL-09 crash points, delivery retries, damaged storage, the file store with real process kills, long runs. |
+| `tests/async-identity.test.js` | 13 | FL-13 batched `getMany`/`commit`, ordering, strict answer validation, deterministic conflicts, full FL-09 crash matrix across store and index writes, timeouts/signals, two-writer CAS + conditional put, batch parity, replay story. |
 | `tests/process.test.js` | 11 | FL-10 hand-computed example, abstention, uncertainty, hypotheses. |
 | `tests/policies.test.js` | 4 | FL-12 comparison and rollback. |
-| `tests/browser.test.js` | 5 | FL-11 and FL-12: module graph, SHA-256, demo bundle, demo files, demo server. |
+| `tests/browser.test.js` | 5 | FL-11 and FL-12/13: module graph, SHA-256, demo bundle (including async identity index), demo files, demo server. |
 | `tests/hardening.test.js` | 9 | Compatibility with 0.3.0, immutability, prototype safety (fields and array holes), `-0`, error trust boundary. |
 
 Fixtures: 16 positive cases with hand-computed reports and exit codes (`fixtures/positive/`), 14 negative cases with their error message (`fixtures/negative/`), and 2 golden snapshots in versions 1 and 2, whose digests were computed independently with `shasum -a 256` (`fixtures/snapshots/`). All are synthetic. Fixtures and tests are not packed.
@@ -70,9 +71,21 @@ Fixtures `positive/03` (the story), `positive/04` (late review) and `positive/07
 - Reject wrong snapshot versions, wrong policy versions and digests, cross-stream snapshots, stale events and ranges, and malformed snapshots. An exact replay of a retained event is a no-op.
 - No error message, stack or serialized error contains caller identifiers or source text.
 
+## Results for 0.6.0
+
+Run on 2026-12-23, macOS arm64, on clean-clone gates for Node.js 22.12.0, 22 and 24 (`npm ci`, `npm test`, `node example.mjs`, `node scripts/build-demo.mjs --check`, `npm pack`, `node scripts/consumer-check.mjs --typescript 5.8.3`, clean tree):
+
+- `npm test`: 138 tests, 138 pass.
+- `node example.mjs`: runs.
+- `node scripts/build-demo.mjs --check`: demo bundle current.
+- `node scripts/consumer-check.mjs --typescript 5.8.3`: passed (40 packed files, relative links, README smoke, CLI, schemas, browser & file-store entries, strict NodeNext typecheck with `exactOptionalPropertyTypes`).
+- `node --expose-gc scripts/bench.mjs async-identity-index-remote`: 3 trials, 2 calls per batch, 0 `unknown` checks, p50 10.2–10.9 ms, p95 18.6–22.1 ms, peak heap 12.1–12.3 MiB, peak RSS 61–62 MiB, snapshot 763 bytes.
+
+**Untested environments.** Baseline 0.5.0 passed GitHub Actions CI on `ubuntu-latest` on 2026-12-23 (`9efe062`). Version 0.6.0 was verified locally on macOS arm64; Windows, GitHub Actions CI on `feat/fl-13-async-identity-index`, headless Firefox (blocked by macOS sandbox launch failure in the local Playwright browser rig), native Safari, and real assistive technology (VoiceOver, NVDA, JAWS) were not tested.
+
 ## Results for 0.5.0
 
-Run on 2026-12-23, Linux x64, npm 10.9.8 and 11:
+Run on 2026-12-23, Linux x64, npm 10.9.8 and 11 (GitHub Actions push workflow passed on `ubuntu-latest` at `9efe062` on 2026-12-23):
 
 - `npm test`: 125 tests, 125 pass, on Node.js 22.12.0, 22.23.2 and 24.23.0, in 10 to 16 s.
 - `node example.mjs`: runs, with the FL-08 lines at the end.
@@ -81,18 +94,16 @@ Run on 2026-12-23, Linux x64, npm 10.9.8 and 11:
 - Mutation check: 33 hand-made changes to the logic of FL-08, FL-09, FL-10 and FL-12, one at a time. Six survived at first and led to new tests; now all are caught.
 - Three rounds of independent review with separate oracles: see the [handoff](HANDOFF.md#review-findings-for-fl-08).
 
-**Untested environments.** CI has not run for these branches. Windows and macOS were not run for 0.5.0. Firefox and Safari were not run.
-
 ### Demo
 
-Driven with Playwright in headless Chromium 1255, outside the repository, from disk and through `demo/serve.mjs`:
+Driven with Playwright 1.53.0 and axe-core in headless Chromium 138.0.7204.15 and headless WebKit 18.5 on 2026-12-23 (through `demo/serve.mjs`):
 
-- Every sample, tab and state (empty, loading, failure, partial, success, recovery) in light and dark at 1280 px and in light at 390 px. axe-core with the WCAG 2.2 AA and best-practice rules found no violation. No horizontal overflow, no console error, no network request.
-- Simulate an edit, repair, undo. Arrow keys, Home and End on the timeline and the tabs. Focus moves to the selected event.
-- A rule put in use and rolled back. A crash before and after a save, then recovery to the same result.
-- Files: the repository example, invalid JSON, wrong shape, invalid rules, invalid ranges, markup as step names (shown as text), 12,000 events (the first 200 are drawn).
+- Every sample (`approved`, `edited`, `lost`, `replayed`, `empty`), tab (`timeline`, `rules`, `time`, `recovery`) and theme (light and dark) at 1280 px: 0 axe-core violations (WCAG 2.0/2.1/2.2 A/AA + best-practice), 0 console errors, 0 page errors.
+- Keyboard navigation and focus restoration verified after Simulate edit (`#simulate`), Repair (`#repair` -> new timeline event), Undo (`#undo` -> `#undo` then `#simulate`), Record as new event (selected timeline event), Show a sample (`#simulate`), Crash (`#restart`), Restart (`#save`), and Tab to `#open-file` with visible 2 px focus ring in Chromium.
+- Accessible names verified: 0 decorative icons missing `aria-hidden="true"`, `#summary` named `"Result summary"`, all tabs carry `type="button"`, reset events linked via `aria-describedby` to `"Starts over"`, raw `<pre>` and rule comparison table wrapper carry region roles and labels.
+- 390 px reflow across `approved`, `lost` and `replayed` in all 4 tabs: 0 px horizontal overflow in both Chromium and WebKit.
 
-Not checked: a screen reader, a real phone, zoom above 100 %.
+Not tested: headless Firefox (`firefox-1487` timed out on launch under the macOS sandbox: `sandbox_extension_issue_file_to_process failed` / `RenderCompositorSWGL`), native macOS Safari, real assistive technology (VoiceOver, NVDA, JAWS), a real phone, zoom above 100 %.
 
 ## Results for 0.4.0
 

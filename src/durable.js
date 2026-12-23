@@ -16,15 +16,25 @@
 // holds what the evaluation took from outside: the bounds in force, and what the identity index
 // answered. The index itself is not consulted for the past; the host may attach, fill or detach it.
 import {fail, FlowError, guardAsync} from './errors.js'
-import {compilePolicy, deepFreeze, isObject, isRecord, isSeq, onlyKeys, own} from './input.js'
-import {createSnapshot, digestOf, parseBounds, resumeInspect} from './snapshot.js'
+import {compilePolicy, deepFreeze, isCode, isKey, isObject, isRecord, isSeq, onlyKeys, own} from './input.js'
+import {collectQueryIds, createSnapshot, digestOf, parseBounds, planAsyncBatch, resumeInspect} from './snapshot.js'
 import {parseOptions} from './window.js'
-import {openIndex} from './identity.js'
+import {isSignal, openAsyncIndex, openIndex, validTimeout} from './identity.js'
 import {sha256} from './sha256.js'
 
-const OPEN_KEYS = new Set(['store', 'policy', 'checkpointEvery', 'maxIdentityEntries', 'maxRanges', 'identityIndex'])
+const OPEN_KEYS = new Set([
+  'store', 'policy', 'checkpointEvery', 'maxIdentityEntries', 'maxRanges',
+  'identityIndex', 'asyncIdentityIndex', 'indexTimeoutMs', 'signal',
+])
+const APPEND_KEYS = new Set(['missing', 'maxChecks', 'signal'])
 const JOURNAL = 'ofd-journal-1'
 const CHECKPOINT = 'ofd-checkpoint-1'
+const RECORD_BATCH = /^ofd-(?:journal|checkpoint)-1 ([1-9][0-9]{0,15}) /
+
+const batchOf = record => {
+  const match = typeof record === 'string' ? RECORD_BATCH.exec(record) : null
+  return match === null ? null : Number(match[1])
+}
 
 // One line: tag, batch number, policy digest, checksum of all the rest, JSON body.
 function seal(tag, batch, policy, body) {
@@ -47,12 +57,16 @@ function unseal(tag, text) {
 }
 
 async function stored(run) {
+  let result
   try {
-    return await run()
+    result = await run()
   } catch (error) {
     if (error instanceof FlowError && error.code === 'ERR_CORRUPT_STORAGE') throw error
+    if (isObject(error) && own(error, 'code') === 'ERR_CONCURRENT_WRITE') fail('concurrent write')
     return fail('storage failure')
   }
+  if (isRecord(result) && own(result, 'conflict') === true) fail('concurrent write')
+  return result
 }
 
 // Pass an identity index through and note the records it returned.
@@ -81,6 +95,27 @@ function recall(notes) {
   return {complete: notes.complete, get: (_, id) => found.get(id), set() {}}
 }
 
+function recallAsync(notes) {
+  if (!isRecord(notes) || typeof own(notes, 'complete') !== 'boolean' || !Array.isArray(own(notes, 'found')))
+    fail('corrupt storage')
+  const answers = new Map()
+  for (const item of notes.found) {
+    if (!Array.isArray(item) || item.length !== 3) fail('corrupt storage')
+    const [id, seq, step] = item
+    if (!isKey(id) || !isSeq(seq) || !isCode(step)) fail('corrupt storage')
+    answers.set(id, {seq: seq + 0, step})
+  }
+  return {complete: notes.complete, answers}
+}
+
+function serializeAsyncNotes(complete, answers) {
+  const found = []
+  for (const [id, rec] of answers) if (rec !== null) found.push([id, rec.seq, rec.step])
+  found.sort((a, b) => a[1] - b[1] ||
+    (typeof a[0] === typeof b[0] ? (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0) : typeof a[0] === 'number' ? -1 : 1))
+  return {mode: 'async', complete, found}
+}
+
 // Only the fields that matter, read once, so that what is evaluated is what is recorded.
 function copyEvents(events) {
   if (!Array.isArray(events)) fail('invalid stream')
@@ -98,13 +133,20 @@ export function openFlow(options) {
     const store = own(options, 'store')
     const checkpointEvery = own(options, 'checkpointEvery') ?? 64
     const identityIndex = own(options, 'identityIndex')
+    const asyncIdentityIndex = own(options, 'asyncIdentityIndex')
+    const indexTimeoutMs = own(options, 'indexTimeoutMs')
+    const openSignal = own(options, 'signal')
     if (!isSeq(checkpointEvery) || checkpointEvery < 1) fail('invalid options')
+    if (identityIndex !== undefined && asyncIdentityIndex !== undefined) fail('invalid options')
+    if (indexTimeoutMs !== undefined && (!validTimeout(indexTimeoutMs) || typeof setTimeout !== 'function')) fail('invalid options')
+    if (openSignal !== undefined && !isSignal(openSignal)) fail('invalid options')
     if (!isObject(store) || ['load', 'append', 'checkpoint'].some(name => typeof store[name] !== 'function')) fail('invalid options')
     const compiled = compilePolicy(policy, true)
     const bounds = parseBounds(options)
     const digest = digestOf(compiled)
     const stream = compiled.scope
     if (identityIndex !== undefined) openIndex(identityIndex, stream) // fails here, not at the first batch
+    const asyncIndex = asyncIdentityIndex === undefined ? null : openAsyncIndex(asyncIdentityIndex, stream, indexTimeoutMs)
 
     let snapshot = createSnapshot(policy, bounds)
     let last = null // {batch, digest, result: {report, identity}}
@@ -117,6 +159,11 @@ export function openFlow(options) {
       const events = content.events.map(([seq, id, step]) => ({id, stream, step, seq}))
       const {missing, maxChecks} = content
       return resumeInspect(snapshot, events, policy, {missing, maxChecks, ...limits, identityIndex: index})
+    }
+    const evaluateAsync = (content, limits, answers) => {
+      const events = content.events.map(([seq, id, step]) => ({id, stream, step, seq}))
+      const {missing, maxChecks} = content
+      return planAsyncBatch(snapshot, events, policy, {missing, maxChecks, ...limits}, answers)
     }
     const adopt = (number, contentDigest, {report, identity, snapshot: next}) => {
       snapshot = next
@@ -137,7 +184,7 @@ export function openFlow(options) {
       batch = number
       last = deepFreeze(body.last)
     }
-    const checkpointed = batch
+    let checkpointed = batch
     let skipped = 0
     for (let i = 0; i < journal.length; i++) {
       const record = unseal(JOURNAL, own(journal, i))
@@ -150,17 +197,27 @@ export function openFlow(options) {
       }
       if (record.batch !== batch + 1) fail('corrupt storage') // a hole, or two writers
       const {content, limits, index} = record.body
-      adopt(record.batch, sha256(JSON.stringify(content)), evaluate(content, limits, recall(index)))
+      const contentDigest = sha256(JSON.stringify(content))
+      if (isRecord(index) && own(index, 'mode') === 'async') {
+        const planned = evaluateAsync(content, limits, recallAsync(index))
+        // Replay the journaled batch into the async index idempotently before adopting it.
+        if (asyncIndex !== null && planned.toCommit.length > 0)
+          await asyncIndex.commit(planned.toCommit, openSignal)
+        adopt(record.batch, contentDigest, planned)
+      } else {
+        adopt(record.batch, contentDigest, evaluate(content, limits, recall(index)))
+      }
       pending++
     }
     const recovered = deepFreeze({checkpoint: checkpointed, replayed: pending, skipped})
 
-    // After a failed write the store may or may not have the record. Only a new openFlow can tell.
+    // After a failed write the store or index may or may not have the record. Only a new openFlow can tell.
     let broken = false
+    let brokenReason = 'storage failure'
     let queue = Promise.resolve()
     const exclusive = run => {
       const result = queue.then(() => guardAsync(async () => {
-        if (broken) fail('storage failure')
+        if (broken) fail(brokenReason)
         return run()
       }))
       queue = result.catch(() => {})
@@ -171,12 +228,18 @@ export function openFlow(options) {
         await stored(run)
       } catch (error) {
         broken = true
+        brokenReason = error instanceof FlowError && error.code === 'ERR_CONCURRENT_WRITE' ? 'concurrent write' : 'storage failure'
         throw error
       }
     }
     const saveCheckpoint = async () => {
       if (batch === 0 || pending === 0) return
-      await write(() => store.checkpoint(stream, seal(CHECKPOINT, batch, digest, JSON.stringify({snapshot, last}))))
+      await write(() => store.checkpoint(
+        stream,
+        seal(CHECKPOINT, batch, digest, JSON.stringify({snapshot, last})),
+        {batch, expectedBatch: checkpointed},
+      ))
+      checkpointed = batch
       pending = 0
     }
     const answer = replayed => deepFreeze({batch: last.batch, replayed, ...last.result})
@@ -191,9 +254,12 @@ export function openFlow(options) {
         // Read the caller's arrays now, not when the queue gets here. The order of events within a
         // batch and exact duplicates have no meaning, so a retry that differs in them is the same batch.
         const prepared = guardAsync(async () => {
-          const {ranges, maxChecks} = parseOptions(appendOptions)
+          const {ranges, maxChecks} = parseOptions(appendOptions, APPEND_KEYS)
+          const signal = isRecord(appendOptions) ? own(appendOptions, 'signal') : undefined
+          if (signal !== undefined && !isSignal(signal)) fail('invalid options')
           const copy = copyEvents(events)
-          if (copy.some(event => event.stream !== stream || !isSeq(event.seq))) fail('invalid stream')
+          if (copy.some(event => event.stream !== stream || !isKey(event.id) || !isCode(event.step) || !isSeq(event.seq)))
+            fail('invalid stream')
           copy.sort((a, b) => a.seq - b.seq)
           const seen = new Map()
           const distinct = copy.filter(({id, seq, step}) => {
@@ -201,19 +267,43 @@ export function openFlow(options) {
             if (first === undefined) seen.set(id, {seq, step})
             return first === undefined || first.seq !== seq || first.step !== step
           })
-          return {events: distinct.map(({seq, id, step}) => [seq, id, step]), missing: ranges, maxChecks}
+          return {content: {events: distinct.map(({seq, id, step}) => [seq, id, step]), missing: ranges, maxChecks}, signal}
         })
         prepared.catch(() => {})
         return exclusive(async () => {
-          const content = await prepared
+          const {content, signal} = await prepared
           const contentText = JSON.stringify(content)
           const contentDigest = sha256(contentText)
           if (last !== null && last.digest === contentDigest) return answer(true)
+          if (asyncIndex !== null) {
+            // Order: getMany once -> decide -> append journal -> commit index -> checkpoint.
+            const queryIds = collectQueryIds(snapshot, content.events)
+            const answers = await asyncIndex.getMany(queryIds, signal)
+            const planned = evaluateAsync(content, bounds, {complete: asyncIndex.complete, answers})
+            const limits = {maxIdentityEntries: planned.snapshot.identity.limit, maxRanges: planned.snapshot.coverage.limit}
+            const notes = serializeAsyncNotes(asyncIndex.complete, answers)
+            const body = `{"content":${contentText},"limits":${JSON.stringify(limits)},"index":${JSON.stringify(notes)}}`
+            await write(() => store.append(stream, seal(JOURNAL, batch + 1, digest, body), {batch: batch + 1, expectedBatch: batch}))
+            if (planned.toCommit.length > 0) {
+              try {
+                await asyncIndex.commit(planned.toCommit, signal)
+              } catch (error) {
+                broken = true
+                brokenReason = error instanceof FlowError && error.code === 'ERR_CONCURRENT_WRITE' ? 'concurrent write' : 'identity index'
+                throw error
+              }
+            }
+            adopt(batch + 1, contentDigest, planned)
+            pending++
+            const reply = answer(false)
+            if (pending >= checkpointEvery) await saveCheckpoint()
+            return reply
+          }
           const {adapter, notes} = listen(identityIndex)
           const result = evaluate(content, bounds, adapter)
           const limits = {maxIdentityEntries: result.snapshot.identity.limit, maxRanges: result.snapshot.coverage.limit}
           const body = `{"content":${contentText},"limits":${JSON.stringify(limits)},"index":${JSON.stringify(notes())}}`
-          await write(() => store.append(stream, seal(JOURNAL, batch + 1, digest, body)))
+          await write(() => store.append(stream, seal(JOURNAL, batch + 1, digest, body), {batch: batch + 1, expectedBatch: batch}))
           adopt(batch + 1, contentDigest, result)
           pending++
           const reply = answer(false)
@@ -226,19 +316,46 @@ export function openFlow(options) {
   })
 }
 
-// A store in memory: for tests, demos and as a reference for the contract.
+// A store in memory: for tests, demos and as a reference for the contract. Enforces batch
+// compare-and-set when expectedBatch is supplied so at most one writer can advance a stream.
 export function createMemoryStore() {
   const streams = new Map()
   const of = stream => {
-    if (!streams.has(stream)) streams.set(stream, {checkpoint: null, journal: []})
-    return streams.get(stream)
+    let state = streams.get(stream)
+    if (state === undefined) {
+      state = {checkpoint: null, checkpointBatch: 0, lastBatch: 0, journal: []}
+      streams.set(stream, state)
+    }
+    return state
   }
   return Object.freeze({
     async load(stream) {
       const {checkpoint, journal} = of(stream)
       return {checkpoint, journal: [...journal]}
     },
-    async append(stream, record) { of(stream).journal.push(record) },
-    async checkpoint(stream, text) { streams.set(stream, {checkpoint: text, journal: []}) },
+    async append(stream, record, context) {
+      const state = of(stream)
+      const expected = isRecord(context) ? own(context, 'expectedBatch') : undefined
+      const number = isRecord(context) ? own(context, 'batch') : batchOf(record)
+      if (expected !== undefined && state.lastBatch !== expected) fail('concurrent write')
+      state.journal.push(record)
+      if (typeof number === 'number' && number > state.lastBatch) state.lastBatch = number
+    },
+    async checkpoint(stream, text, context) {
+      const state = of(stream)
+      const number = isRecord(context) ? own(context, 'batch') : batchOf(text)
+      if (typeof number === 'number') {
+        if (number < state.checkpointBatch) fail('concurrent write')
+        state.checkpoint = text
+        state.checkpointBatch = number
+        if (number > state.lastBatch) state.lastBatch = number
+        state.journal = state.journal.filter(line => {
+          const n = batchOf(line)
+          return n !== null && n > number
+        })
+      } else {
+        streams.set(stream, {checkpoint: text, checkpointBatch: 0, lastBatch: 0, journal: []})
+      }
+    },
   })
 }

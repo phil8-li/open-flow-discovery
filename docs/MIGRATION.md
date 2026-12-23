@@ -1,5 +1,14 @@
 # Migration
 
+## From 0.5 to 0.6
+
+All synchronous APIs (`discover`, `inspect`, `inspectWindow`, `normalizeRanges`, `encodeReport`, `encodedLength`, `createSnapshot`, `resumeInspect`, `policyDigest`, `analyzeFlow`, `comparePolicies`, `rollbackTo`), synchronous `identityIndex`, snapshot version 2, `createFileStore` and the CLI are byte-identical to 0.5.0.
+
+- **New option on `openFlow`**: `asyncIdentityIndex` (`{getMany(stream, ids, options?), commit(stream, entries, options?), complete?}`), plus optional `indexTimeoutMs` and `signal` (on `openFlow` and `flow.append`), and reference adapter `createMemoryAsyncIdentityIndex()`. Passing both `identityIndex` and `asyncIdentityIndex` fails with `invalid options` (`ERR_INVALID_OPTIONS`).
+- **Store compare-and-set context**: `openFlow` now passes an optional third argument `{batch, expectedBatch}` to `store.append` and `store.checkpoint`. Existing two-argument stores ignore it without change. `createMemoryStore()` now enforces batch monotonicity and rejects stale concurrent writers with `concurrent write` (`ERR_CONCURRENT_WRITE`).
+- **New error code**: `ERR_CONCURRENT_WRITE` (`concurrent write`) when a store CAS or conditional-put index rejects a losing concurrent writer. The losing `DurableFlow` instance stops and must be reopened with `openFlow`.
+- **Journal compatibility**: existing 0.5 journal and checkpoint records replay unchanged. Batches written with `asyncIdentityIndex` record `index.mode: "async"` so recovery replays journaled batches into the index idempotently without re-querying `getMany`.
+
 ## From 0.4 to 0.5
 
 `discover`, `inspect`, `inspectWindow`, `normalizeRanges`, `encodeReport`, `encodedLength`, `policyDigest` and the CLI are unchanged. Snapshots change:

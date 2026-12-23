@@ -2,6 +2,22 @@
 
 All inputs are synthetic. Times are single runs without warm-up, on a machine that also ran other work, so read them as orders of magnitude. Bytes and counts are deterministic.
 
+## FL-13 asynchronous remote identity index
+
+`node --expose-gc scripts/bench.mjs async-identity-index-remote`: 10,000 events with random non-monotonic string IDs across 100 batches of 100 events, `maxIdentityEntries: 0`, `checkpointEvery: 16`, simulated remote delay seeded with Mulberry32 (`seed: 13001`, 2–6 ms base latency + 5 % tail spike of 10–16 ms per RPC). Three trials on macOS arm64, Node.js 26.8.2, 2026-12-23 (bare Node baseline: 46 MiB peak RSS).
+
+| Metric | Trial 1 | Trial 2 | Trial 3 |
+| --- | --- | --- | --- |
+| Events / batches (batch size) | 10,000 / 100 (100) | 10,000 / 100 (100) | 10,000 / 100 (100) |
+| `getMany` / `commit` calls (calls per batch) | 100 / 100 (2) | 100 / 100 (2) | 100 / 100 (2) |
+| Checks (unknown) | 2,500 (0) | 2,500 (0) | 2,500 (0) |
+| Total wall time | 1,279 ms | 1,232 ms | 1,198 ms |
+| Batch latency p50 / p95 / max | 10.2 / 19.4 / 203.9 ms | 10.9 / 22.1 / 108.3 ms | 10.5 / 18.6 / 105.1 ms |
+| Peak heap / peak RSS | 12.3 / 62 MiB | 12.3 / 62 MiB | 12.1 / 61 MiB |
+| Final snapshot | 763 bytes | 763 bytes | 763 bytes |
+
+Batched RPCs hold steady at exactly 2 calls per batch (one `getMany` and one `commit`), keeping local overhead under 1 ms per 100-event batch while verifying every random ID with zero `unknown` checks and a 763-byte snapshot.
+
 ## FL-08 design experiment
 
 Two designs bound a snapshot. Both are prototyped in [experiments/fl-08-prototypes.mjs](https://github.com/phil8-li/open-flow-discovery/blob/main/experiments/fl-08-prototypes.mjs) (repository only, not packed). Run it with `node experiments/fl-08-prototypes.mjs`. Linux x64, Node.js 22.23.2, 2026-12-23.

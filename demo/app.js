@@ -22,10 +22,10 @@
     node.append(...children.flat().filter(child => child !== null && child !== undefined && child !== false))
     return node
   }
-  const icon = (name, extra = '') => h('svg', {class: `icon ${extra}`, 'aria-hidden': 'true'}, h('use', {href: `#icon-${name}`}))
-  const button = (label, name, onclick, {quiet = false, disabled = false, id} = {}) =>
+  const icon = (name, extra = '') => h('svg', {class: `icon ${extra}`, 'aria-hidden': 'true', focusable: 'false'}, h('use', {href: `#icon-${name}`}))
+  const button = (label, name, onclick, {quiet = false, disabled = false, id, describedBy} = {}) =>
     h('button', {type: 'button', id, class: `button${quiet ? ' quiet' : ''}`, 'aria-disabled': disabled ? 'true' : null,
-      onclick: disabled ? null : onclick}, name ? icon(name) : null, label)
+      'aria-describedby': describedBy ?? null, onclick: disabled ? null : onclick}, name ? icon(name) : null, label)
   const plural = (n, one, many = `${one}s`) => `${n.toLocaleString('en')} ${n === 1 ? one : many}`
   const capital = text => text.charAt(0).toUpperCase() + text.slice(1)
   const withArticle = word => `${/^[aeiou]/i.test(word) ? 'an' : 'a'} ${word}`
@@ -62,7 +62,7 @@
     selected: null, pointsOnly: false, proposal: 0, undo: [], recovery: null,
   }
 
-  function choose(sample) {
+  function choose(sample, {focus = false} = {}) {
     const {events, missing = [], policy = POLICY} = SAMPLES[sample]
     Object.assign(state, {sample, phase: 'ready', failure: '', events: events.map(e => ({...e})), missing, policy, retired: null,
       rollback: null, inserted: new Set(), selected: null, undo: [], proposal: 0, recovery: null})
@@ -70,6 +70,10 @@
     const last = [...state.events].reverse().find(e => isTrigger(e.step))
     state.selected = last ? keyOf(last) : state.events.length ? keyOf(state.events[state.events.length - 1]) : null
     render()
+    if (focus) {
+      const target = document.querySelector(`#view-${state.view} [aria-pressed="true"], #view-${state.view} button, #view-${state.view} select`) ?? $('sample')
+      target?.focus()
+    }
   }
 
   const keyOf = e => `${e.seq}`
@@ -170,7 +174,8 @@
     state.recovery = null
     evaluate()
     render()
-    say(`Added: ${nameOf(added)}. ${$('summary').textContent}`)
+    $('simulate')?.focus()
+    say(`Added: ${nameOf(added)}.`)
   }
 
   function repeatSteps(trigger) {
@@ -199,20 +204,26 @@
     state.recovery = null
     evaluate()
     render()
-    say($('summary').textContent)
+    document.querySelector('#view-timeline [aria-pressed="true"]')?.focus()
+    say(`Added ${plural(steps.length, 'step')}.`)
   }
 
   function undo() {
     Object.assign(state, state.undo.pop(), {recovery: null})
     evaluate()
     render()
+    const next = $('undo') ?? $('simulate')
+    next?.focus()
     say('Change undone.')
   }
 
   // A polite message for screen readers, apart from the visible summary.
   const live = h('p', {class: 'visually-hidden', role: 'status'})
   document.body.append(live)
-  const say = text => { live.textContent = text }
+  const say = text => {
+    live.textContent = ''
+    setTimeout(() => { live.textContent = text }, 16)
+  }
 
   // ---- Summary --------------------------------------------------------------------------------
 
@@ -293,10 +304,10 @@
     if (state.phase === 'loading') return view.replaceChildren(h('div', {class: 'panel', 'aria-busy': 'true'}, h('div', {class: 'skeleton'}, h('i'), h('i'), h('i'), h('i'), h('i'))))
     if (state.phase === 'failed') return view.replaceChildren(h('div', {class: 'panel state'}, icon('triangle-alert', 'large bad'), h('h2', {}, 'Open another file'),
       h('p', {}, 'The file needs one JSON object with “events” and “policy”, and “missing” if events were lost. example.json in the repository has this form.'),
-      h('div', {class: 'actions'}, button('Open a file', 'folder-open', () => $('file').click()), button('Back to the sample', 'arrow-right', () => choose('approved'), {quiet: true}))))
+      h('div', {class: 'actions'}, button('Open a file', 'folder-open', () => $('file').click()), button('Back to the sample', 'arrow-right', () => choose('approved', {focus: true}), {quiet: true}))))
     if (!state.events.length) return view.replaceChildren(h('div', {class: 'panel state'}, icon('file-text', 'large'), h('h2', {}, 'No events yet'),
       h('p', {}, 'When something is edited, reviewed or published, it appears here in order.'),
-      h('div', {class: 'actions'}, button('Show a sample', 'play', () => choose('approved')), button('Open a file', 'folder-open', () => $('file').click(), {quiet: true}))))
+      h('div', {class: 'actions'}, button('Show a sample', 'play', () => choose('approved', {focus: true})), button('Open a file', 'folder-open', () => $('file').click(), {quiet: true}))))
 
     const all = items()
     if (!all.some(item => item.key === state.selected)) state.selected = all[all.length - 1].key
@@ -329,10 +340,11 @@
       const e = item.event
       const status = worst(checksOf(e))
       const reset = isReset(e.step)
+      const resetId = reset ? `reset-${item.key}` : null
       const role = conflict.has(item.key) ? 'Same event ID twice' : witnesses.has(e.id) ? 'Counts for the selected event'
         : ended.some(x => x.event === e) ? 'Stopped counting' : null
-      return h('li', {class: `${reset ? 'reset' : ''} ${state.inserted.has(e.id) ? 'inserted' : ''}`}, reset ? h('span', {class: 'reset-label'}, 'Starts over') : null,
-        h('button', {...common(item), class: `event ${isTrigger(e.step) ? 'trigger' : ''} ${role ? 'witness' : ''} ${conflict.has(item.key) ? 'conflict' : ''}`},
+      return h('li', {class: `${reset ? 'reset' : ''} ${state.inserted.has(e.id) ? 'inserted' : ''}`}, reset ? h('span', {id: resetId, class: 'reset-label'}, 'Starts over') : null,
+        h('button', {...common(item), 'aria-describedby': resetId, class: `event ${isTrigger(e.step) ? 'trigger' : ''} ${role ? 'witness' : ''} ${conflict.has(item.key) ? 'conflict' : ''}`},
           h('span', {class: 'dot'}, icon(stepIcon(e.step))), h('strong', {}, capital(e.step)),
           h('small', {}, [e.actor, timeOf(e)].filter(Boolean).join(', ')),
           state.inserted.has(e.id) ? h('small', {class: 'new'}, 'Just added') : null,
@@ -346,7 +358,9 @@
         h('div', {class: 'panel-head'},
           h('div', {}, h('h2', {}, 'What happened'), h('p', {}, state.events.length > MAX_SHOWN ? `The first ${MAX_SHOWN} of ${plural(state.events.length, 'event')}.` : ruleText(state.policy))),
           h('div', {class: 'actions'},
-            button(`Simulate ${withArticle(state.policy.rules.find(r => r.reset)?.reset ?? 'edit')}`, 'pencil', simulateEdit, {id: 'simulate', disabled: !target}),
+            button(`Simulate ${withArticle(state.policy.rules.find(r => r.reset)?.reset ?? 'edit')}`, 'pencil', simulateEdit,
+              {id: 'simulate', disabled: !target, describedBy: !target ? 'simulate-reason' : null}),
+            !target ? h('span', {id: 'simulate-reason', class: 'visually-hidden'}, 'No covered checkpoint with a reset rule is available to edit.') : null,
             state.undo.length ? button('Undo', 'rotate-ccw', undo, {quiet: true, id: 'undo'}) : null)),
         wrap,
         h('p', {class: 'hint'}, 'Select an event to see why it counts. Arrow keys move along the timeline.')),
@@ -413,7 +427,8 @@
             state.selected = keyOf([...state.events].reverse().find(x => isTrigger(x.step)) ?? second)
             evaluate()
             render()
-            say($('summary').textContent)
+            document.querySelector('#view-timeline [aria-pressed="true"]')?.focus()
+            say('Recorded as a new event.')
           }))))
     }
     if (checks.length) {
@@ -469,7 +484,7 @@
 
   function raw(chosen, checks) {
     const data = result.error ? {error: result.error.code} : chosen.event ? {event: chosen.event, checks} : {missing: chosen.range}
-    return h('details', {}, h('summary', {}, 'Show the data'), h('pre', {tabindex: '0'}, flow.encodeReport(data, {space: 2, maxOutputBytes: 65536})))
+    return h('details', {}, h('summary', {}, 'Show the data'), h('pre', {tabindex: '0', role: 'region', 'aria-label': 'Raw event data'}, flow.encodeReport(data, {space: 2, maxOutputBytes: 65536})))
   }
 
   // ---- Rule change ----------------------------------------------------------------------------
@@ -524,7 +539,7 @@
           $('back')?.focus()
         }, {quiet: true, id: 'use'}),
         state.retired ? button(`Return to version ${state.retired.version}`, 'history', goBack, {id: 'back'}) : null)),
-        rows.length ? h('div', {class: 'table-wrap'}, h('table', {'aria-labelledby': 'diff-title'}, h('thead', {}, h('tr', {}, ['Event', 'Now', 'Proposed', 'Difference'].map(t => h('th', {scope: 'col'}, t)))), h('tbody', {}, rows))) : null,
+        rows.length ? h('div', {class: 'table-wrap', tabindex: '0', role: 'region', 'aria-labelledby': 'diff-title'}, h('table', {'aria-labelledby': 'diff-title'}, h('thead', {}, h('tr', {}, ['Event', 'Now', 'Proposed', 'Difference'].map(t => h('th', {scope: 'col'}, t)))), h('tbody', {}, rows))) : null,
         state.rollback ? h('ul', {class: 'findings'}, state.rollback.map(text => h('li', {}, icon('history'), h('span', {}, text)))) : null))
   }
 
@@ -553,7 +568,7 @@
   }
 
   const unavailable = text => h('div', {class: 'panel state'}, icon('minus', 'large'), h('p', {}, text),
-    h('div', {class: 'actions'}, button('Show the sample', 'play', () => choose('approved'), {quiet: true})))
+    h('div', {class: 'actions'}, button('Show the sample', 'play', () => choose('approved', {focus: true}), {quiet: true})))
 
   // ---- Waiting and rework ---------------------------------------------------------------------
 
@@ -769,6 +784,7 @@
       render()
     }
   }
+  $('open-file').addEventListener('click', () => $('file').click())
   $('file').addEventListener('change', changeEvent => {
     const [file] = changeEvent.target.files
     changeEvent.target.value = ''
@@ -785,7 +801,16 @@
   let resized
   addEventListener('resize', () => {
     clearTimeout(resized)
-    resized = setTimeout(() => { if (state.view === 'timeline') drawTimeline() }, 120)
+    resized = setTimeout(() => {
+      if (state.view !== 'timeline') return
+      const active = document.activeElement
+      const view = $('view-timeline')
+      const keepId = active && view.contains(active) ? active.id : null
+      const keepKey = active && view.contains(active) ? active.dataset?.key : null
+      drawTimeline()
+      if (keepId) $(keepId)?.focus()
+      else if (keepKey) view.querySelector(`[data-key="${CSS.escape(keepKey)}"]`)?.focus()
+    }, 120)
   })
 
   const asked = location.hash.slice(1).split('/') // for example #lost/time

@@ -21,7 +21,7 @@ button, select, input { font: inherit; color: inherit; }
 .sprite { position: absolute; }
 .muted { color: var(--muted-foreground); }
 .visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-:focus-visible, .visually-hidden:focus-visible + .button, label:has(+ .visually-hidden:focus-visible) {
+:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
