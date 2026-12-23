@@ -2,7 +2,7 @@
 
 ## Contract
 
-[Declarations](../index.d.ts) describe input and output fields. The pure entry point is [index.js](../index.js). Start with [the runnable consumer](../example.mjs).
+[Declarations](../index.d.ts) describe input and output fields. The entry point is [index.js](../index.js); everything it reaches is plain JavaScript without a Node.js module. Start with [the runnable consumer](../example.mjs).
 
 discover(events, options) compares a linear path. inspect(events, policy) sorts one stream, deduplicates exact replays, and indexes rules by trigger. A forward scan tracks the most recent prerequisite and reset. Checks describe history. untriggered lists each rule with no checkpoint since its own latest reset. Unknown coverage cannot yield a passing CLI status.
 
@@ -22,6 +22,12 @@ Expected O(n log n + rules + evaluated requirements + r log r) time for n events
 | `src/snapshot.js` | Snapshot format, validation, `createSnapshot`, `resumeInspect`, `policyDigest`. |
 | `src/identity.js` | The bounded memory of accepted ids in a snapshot, and the host identity index. |
 | `src/compact.js` | The bounded summary of old missing ranges in a snapshot. |
+| `src/durable.js` | `openFlow`: journal, checkpoint and recovery over a host store; `createMemoryStore`. |
+| `src/process.js` | `analyzeFlow`: handoffs, skipped steps, rework, active and waiting time. |
+| `src/policies.js` | `comparePolicies`, `rollbackTo`. |
+| `src/sha256.js` | SHA-256 in plain JavaScript, for policy digests and storage checksums. |
+| `browser.js` | The same exports as `index.js`, under a name that promises a browser-safe module graph. |
+| `file-store.js`, `src/file-store.js` | The file store for `openFlow`. Node.js only, never imported by the core. |
 | `src/cli-core.js` | The CLI as a pure function: flags and input bytes in, exit code and output text out. |
 | `src/errors.js`, `src/limits.js` | `FlowError` with fixed messages, and the resource limits. |
 | `cli.js` | Reads stdin up to the ceiling, calls `runCli`, writes once. |
@@ -139,15 +145,72 @@ An envelope says that inside `[start, end]`, `sequences` sequence numbers in `ra
 
 **Rejected design.** A Bloom filter of accepted ids with old ranges rounded out to fixed buckets. Measured in [benchmarks](BENCHMARKS.md#fl-08-design-experiment).
 
+## FL-09 durable recovery
+
+`openFlow({store, policy})` keeps the snapshot of one stream and makes each batch durable before it returns the report.
+
+1. `append` evaluates the batch with `resumeInspect`. An invalid batch fails here and leaves no trace.
+2. The batch goes to the journal as one record: number, policy digest, SHA-256 checksum, and as JSON the events, the missing ranges, the limits in force and what the identity index answered. Event fields other than id, step and seq are not stored.
+3. Only then does the new state count, and the report is returned.
+4. After `checkpointEvery` records (default 64) the snapshot and the last report are written as a checkpoint, and the journal is dropped.
+
+**Recovery.** `openFlow` loads the checkpoint, checks its checksum and policy, and evaluates the journal records after it again. The evaluation is deterministic, and everything it took from outside is part of the record, so the state and the reports are the ones of the run that crashed. The host may attach, fill or detach an identity index in between: it counts from the next batch on. An index that replaces a filled one must hold its events: without the last indexed event every `append` fails with `identity index`, until the index is filled or detached.
+
+| Crash | On disk | After recovery |
+| --- | --- | --- |
+| before the journal write | nothing of the batch | the host repeats the batch, it is evaluated |
+| after the journal write, before the report arrived | the record | `last` holds the report; the same batch again returns it with `replayed: true` |
+| after the checkpoint, before the journal was dropped | both | old records are recognized by their number and skipped |
+
+**Delivery.** A host that reads `last` after opening, awaits each `append`, repeats a batch until it returns, and keeps reports by `batch` number, gets every report exactly once. A batch is the same batch when its events (in any order, exact duplicates ignored), missing ranges and check limit are the same. Two things lose a report that was not delivered: cutting the retry differently, because its known events are exact retries that give no checks, and starting a second `append` before the first has returned, because then two batches can be in doubt and `last` holds one. Older batches may be repeated: they give no new checks, as long as their events are in the identity window or an index and their missing ranges are not compacted. Otherwise the call fails with `expired event` or `stale range` and changes nothing.
+
+**After a failed write** nobody can tell whether the record is on disk. The flow refuses further calls with `storage failure`; open it again and repeat the batch.
+
+**Damage is not repaired.** A record that does not match its checksum, a hole in the numbers, or two writers fail with `corrupt storage`. A store must hand over only whole records. The file store writes the length of each record before it: a last line that is too short was never confirmed and is removed; any other mismatch is refused. A store that loses the checkpoint together with an empty journal looks like a new stream, and nothing can tell the difference.
+
+**Bounds.** Memory holds the snapshot and the last report. The disk holds them and the journal: at most `checkpointEvery` batches, or up to twice as many for a while when a crash left old records behind a checkpoint. [Benchmarks](BENCHMARKS.md#one-million-events) has the measurement for 1,000,000 events.
+
+**The file store** writes one line per record and calls `fdatasync` before `append` resolves. A checkpoint is written to a temporary file, synced and renamed, and the directory is synced. File names are SHA-256 of the stream name. There is no lock: one process per stream. Two writers damage the journal, and the stream can then not be opened.
+
+## FL-10 process diagnostics
+
+`analyzeFlow` describes one stream. Every figure comes with the number of cases it was looked for in (`of`), and with witnesses.
+
+- **Activity.** One event, or a start and an end event with the same step and `work`.
+- **Handoff.** Two consecutive activities by different actors. Repeated: the same pair more than once. `uncertain` counts those with missing events in between, where a third person may have been. One piece of work has one actor.
+- **Skipped step.** The flow moves forward over a step of `expected`. `doneEarlier` tells "not repeated after going back" from "never done".
+- **Rework.** A step is done again after another step. A step that starts again while an earlier piece of it is open is parallel work. When an earlier piece has no end, or the two are next to each other across a gap, it is `possible`.
+- **Active time.** The union of all work intervals. Overlaps are counted once and reported as `overlap`.
+- **Waiting.** Idle time between intervals, but only when all work is in view: the window is complete, no sequence number is missing, and every activity has a start and an end. Otherwise `waiting` is null, `waitingReason` says why, and all idle time is `unattributed`. It is all or nothing on purpose: work can start long before it is recorded, so a single lost or open piece could fill any idle period, wherever it is in the sequence.
+
+**Abstention.** A single timestamp per event says when something was recorded, not when work began. Then `time.status` is `abstained`, all durations are null, and `reason` says what to record. The same holds for handoffs without actors and skipped steps without an expected path. A null is not a zero.
+
+**Hypotheses.** Rework after handoffs, and waiting at handoffs, are compared with the transitions that are not handoffs. Transitions across missing events are left out. Both sides need three cases. A finding carries both numbers, the label `hypothesis` and the sentence that it is not a cause. Causal claims need a comparison this package cannot make.
+
+## FL-11 demo
+
+The demo in the repository (`demo/index.html`) shows one history: the timeline with missing ranges and resets, the evidence behind each result, a simulated edit, a rule comparison, waiting and rework, and a crash. It uses the public API only. Opened from disk, a page cannot load modules, so `scripts/build-demo.mjs` writes the browser entry as one classic script; a test fails when that file is stale. It has no network access: the server sends a content policy that forbids it, and the script contains none. Text from a loaded file is only ever set as text.
+
+Colors, type and spacing come from open-design-system (MIT), copied unchanged into `demo/vendor`. The symbols are from open-icon-library, only drawings marked as authored there (MIT). The licenses are next to the files. Nothing of the demo is packed.
+
+## FL-12 policy versions
+
+- **Compare.** `comparePolicies` evaluates two policies of the same scope on the same events and ranges. It lists every check that differs, matched by rule and trigger, and the checks and rules that exist on one side only. Every check of both sides appears exactly once. A change of `complete` or of the order of rules is named too.
+- **Refuse.** A snapshot, a journal and a checkpoint belong to one policy digest. Another policy, version or stream is refused with a named error. There is no conversion: a snapshot does not hold the events that another rule would need.
+- **Roll back.** `rollbackTo(policy, snapshots)` picks the snapshot of that policy with the highest `lastSeq`, returns the first sequence number to replay (null when the state is at the highest possible one), and lists the refused ones with their codes. Keep the snapshots of the old version until the new one is accepted, or replay the stream from the start. With `openFlow`, use one store per policy version, for example one directory each.
+
 ## Residual risks
 
-Known limits, each tested or measured where noted. Only risk 2 changes a report for valid input, and only to `unknown` with a reason. It also lets a resume accept input that the batch rejects, with the same doubt stated.
+Known limits, each tested or measured where noted. Only risk 2 changes a report for valid input, and only to `unknown` with a reason. Lost index records and false attestations (risk 2) and lost storage (risk 6) are the ways to a wrong result.
 
-1. **Untested environments.** Verified on macOS arm64 with Node.js 26.8.2 only. Node.js 22 and 24 and Ubuntu run only in CI ([.github/workflows/ci.yml](../.github/workflows/ci.yml)), which has not run for this branch yet. Windows is not run. Browsers are unsupported (`node:crypto`).
+1. **Untested environments.** Verified on Linux x64 with Node.js 22.12.0, 22.23.2 and 24.23.0, and in Chromium. Windows and macOS were not run for 0.5.0, Firefox and Safari not at all. The [CI workflow](https://github.com/phil8-li/open-flow-discovery/blob/main/.github/workflows/ci.yml) covers Ubuntu.
 2. **The identity horizon.** With random ids, more than `maxIdentityEntries` events and no index, later checks are `unknown`. This is safe and not useful: use an index or increasing ids. A `complete: true` attestation, like a snapshot itself, is trusted; a host that attests an incomplete index, or loses records of an index, can hide a conflict.
 3. **Errors for events a snapshot no longer holds.** Conflicts with held events fail with the batch message and precedence. An event at or below `lastSeq` that is not held fails with `stale event` or `expired event`, where the batch could report another error or accept a new event in a gap. Every such call still fails.
 4. **Unstable getters in `encodeReport`.** A getter or Proxy that returns a larger value on the second read is caught by the length check after `JSON.stringify` (`invalid report`), so no text over the budget is returned. `JSON.stringify` has then built that text once; its size is proportional to what the getter itself returns (at most six bytes per UTF-16 code unit, for `\u00XX` escapes). Pass plain data (for example the frozen reports of this package, or `JSON.parse` output) when the source is not trusted.
 5. **The range limit counts declared ranges.** More than 10,000 declared ranges fail with `range limit` even when they would merge to fewer, so a merge never sorts an unbounded list. `normalizeRanges` has the same limit; a host with more raw ranges must merge them first (for example with `drange`, see the reuse assessment).
+
+6. **The storage contract is the host's.** `openFlow` trusts that a resolved `append` survives a crash. The crash tests cover the package's order of writes and real process kills, not a disk or file system that loses confirmed data. Checksums detect damage; they are not signatures.
+7. **Timing is taken as given.** `analyzeFlow` checks intervals for consistency, not for truth. Work that nobody recorded is invisible in a window declared complete.
 
 ## Errors
 
@@ -167,16 +230,18 @@ Every failure is a `FlowError` (`instanceof Error`) with a fixed `message` and a
 | check limit | ERR_CHECK_LIMIT | policy version mismatch | ERR_POLICY_VERSION |
 | stale event | ERR_STALE_EVENT | policy digest mismatch | ERR_POLICY_DIGEST |
 | stale range | ERR_STALE_RANGE | identity index | ERR_IDENTITY_INDEX |
-| expired event | ERR_EXPIRED_EVENT | | |
+| expired event | ERR_EXPIRED_EVENT | storage failure | ERR_STORAGE |
+| corrupt storage | ERR_CORRUPT_STORAGE | invalid timing | ERR_INVALID_TIMING |
+| policy scope mismatch | ERR_POLICY_SCOPE | no compatible snapshot | ERR_NO_COMPATIBLE_SNAPSHOT |
 
 ## Reuse assessment
 
-Checked on 2026-12-22 with `npm view <package> version license homepage time.modified --json` against the public npm registry. "Published" is the publish time of the listed version. Out-of-tree experiments ran in a temporary project outside this repository; nothing from them ships.
+Checked on 2026-12-22 with `npm view <package> version license homepage time.modified --json` against the public npm registry; pm4js, xstate and ajv again on 2026-12-23 for FL-08 to FL-12. "Published" is the publish time of the listed version. Out-of-tree experiments ran in a temporary project outside this repository; nothing from them ships.
 
 | Project | Version, license | Published, runtime deps | Fit with the acceptance case | Decision |
 | --- | --- | --- | --- | --- |
-| [pm4js](https://github.com/pm4js/pm4js-core#readme) | 0.0.38, BSD-3-Clause | 2023-10-20, 4 (retus, xmldom, xmlserializer, sql.js); 15.5 MB unpacked | Discovers process models and checks conformance (token replay, alignments) across logs. It would need a hand-built model per rule and returns fitness, not "deployment 6 lacks a fresh review", and it has no lost-range or resume notion. Not run. | Not adopted. Prefer it to learn models across logs. This tool evaluates explicit rules in one window and supplies event witnesses. It does not learn policy. |
-| [xstate](https://github.com/statelyai/xstate/tree/main/packages/core#readme) | 5.33.5, MIT | 2026-12-06, 0; 2.3 MB | Actor state machines with persisted snapshots. One machine per rule could track a cycle, but snapshots are not bound to a policy digest, and lost ranges, idempotent replay and per-occurrence witnesses would be ours anyway. Not run. | Not adopted. Same idea of a versioned, validated restore point. |
+| [pm4js](https://github.com/pm4js/pm4js-core#readme) | 0.0.38, BSD-3-Clause | 2023-10-20, 4 (retus, xmldom, xmlserializer, sql.js); 15.5 MB unpacked | Discovers process models and checks conformance (token replay, alignments) across logs. It would need a hand-built model per rule and returns fitness, not "deployment 6 lacks a fresh review", and it has no lost-range or resume notion. For FL-10 we need one stream, a witness for every figure and an explicit abstention when intervals are missing; that would be our code on top of 15.5 MB. Not run. | Not adopted. Prefer it to learn models across logs. This tool evaluates explicit rules in one window and supplies event witnesses. It does not learn policy. |
+| [xstate](https://github.com/statelyai/xstate/tree/main/packages/core#readme) | 5.33.5, MIT | 2026-12-06, 0; 2.3 MB | Actor state machines with persisted snapshots. One machine per rule could track a cycle, but snapshots are not bound to a policy digest, and lost ranges, idempotent replay, ids across restarts and per-occurrence witnesses would be ours anyway. For FL-09 and FL-12 it persists a snapshot on request; the journal, delivery retries and the binding to a rule version would be ours. Not run. | Not adopted. Same idea of a versioned, validated restore point. |
 | [json-rules-engine](https://github.com/cachecontrol/json-rules-engine) | 7.3.1, ISC | 2025-02-20, 4 | Evaluates conditions on facts per call, asynchronously. No sequence, reset or coverage semantics. | Not adopted. |
 | [drange](https://github.com/fent/node-drange#readme) | 2.1.2, MIT | 2026-12-18, 0; 26 KB | Discontinuous integer ranges; merges adjacent integers. Out of tree it produced the same canonical list as `normalizeRanges` on 20,000 random range lists. It lacks the clipped "latest range in an interval" query, which is a 10-line binary search here. | Not adopted, to keep zero runtime dependencies. A host may use it to build `missing`. |
 | [@flatten-js/interval-tree](https://github.com/alexbol99/flatten-interval-tree#readme) | 2.1.1, MIT | 2026-12-21, 0; 222 KB | Interval tree for overlap queries. Does not merge adjacent integer ranges; canonical sorted ranges need only binary search. | Not adopted. |
@@ -188,11 +253,11 @@ Checked on 2026-12-22 with `npm view <package> version license homepage time.mod
 | [canonicalize](https://github.com/erdtman/canonicalize#readme) | 5.1.0, Apache-2.0 | 2026-09-18, 0 | RFC 8785 (JCS). Out of tree it reproduced `policyDigest` for all 16 fixture policies, so other implementations can verify digests. | Not a dependency: the canonical form uses sorted keys, strings and integers only, which `JSON.stringify` already serializes per JCS. |
 | [fast-json-stable-stringify](https://github.com/epoberezkin/fast-json-stable-stringify) | 2.1.0, MIT | 2019-12-14, 0 | Sorted-key stringify without a written canonical spec; no release since 2019. | Not adopted. |
 | [ajv](https://ajv.js.org) | 8.20.0, MIT | 2026-04-24, 4 | Full JSON Schema validator. Out of tree, `ajv/dist/2020` in strict mode compiled the published snapshot schema, accepted all 16 snapshots produced from the fixtures and rejected an extra key. | Optional for hosts that validate stored snapshots. Not needed by the core: resumeInspect checks invariants a schema cannot express. |
-| [@noble/hashes](https://paulmillr.com/noble/) | 2.5.1, MIT | 2026-12-18, 0 | Portable pure-JS SHA-256. | Not adopted; the core uses `node:crypto`. The choice for a future browser build. |
+| [@noble/hashes](https://paulmillr.com/noble/) | 2.5.1, MIT | 2026-12-18, 0 | Portable pure-JS SHA-256. | Not adopted. The core needs one hash of short texts; 70 lines cover it in Node.js and the browser and are tested against `node:crypto` on every block boundary and 2,000 random strings. Web Crypto is asynchronous and missing on pages opened from disk. |
 | [commander](https://github.com/tj/commander.js#readme) | 15.1.0, MIT | 2026-11-07, 0 | CLI parsing. | Not adopted; `node:util` `parseArgs` covers two flags. |
 | [deep-freeze-strict](https://github.com/jsdf/deep-freeze) | 1.1.1, public domain | 2015-02-23, 0 | Recursive freeze. | Not adopted; a 10-line iterative, cycle-safe version is used. |
 
-Reused proven components are Node.js built-ins: `node:crypto` (SHA-256), `node:util` `parseArgs`, `node:test` and `node:assert`. The package has no runtime or development dependencies and bundles no third-party code, so no third-party license notice is required. CI installs TypeScript 5.8.3 (Apache-2.0) in a temporary consumer project only, and uses the GitHub actions `actions/checkout` v7.0.1 and `actions/setup-node` v7.2.0 (MIT); none of them ship.
+Reused proven components are Node.js built-ins: `node:fs` (file store), `node:util` `parseArgs` (CLI), `node:test`, `node:assert` and `node:crypto` (tests). The package has no runtime or development dependencies and packs no third-party code, so no third-party license notice is required. The demo, which is not packed, contains files of two MIT projects of the same author, with their licenses. CI installs TypeScript 5.8.3 (Apache-2.0) in a temporary consumer project only, and uses the GitHub actions `actions/checkout` v7.0.1 and `actions/setup-node` v7.2.0 (MIT); none of them ship.
 
 ## Trust boundary
 

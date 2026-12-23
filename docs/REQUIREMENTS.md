@@ -59,7 +59,7 @@ Delivered behavior:
 
 ## Milestone 08
 
-Status: implemented and tested on a review branch.
+Status: implemented and tested on a review branch (version 0.5.0).
 
 ### FL-08 | Replay cannot resurrect an approval, and snapshots stay bounded
 
@@ -74,6 +74,42 @@ Delivered behavior:
 - `identityIndex` makes identity exact without a bound.
 - `maxRanges` bounds the exact missing ranges in a snapshot. Older ones become envelopes with exact counts and `precisionLoss: true`. No check or pending rule changes.
 - Snapshot v1 is read, with an unknown id history. Corrupted snapshots and policy mismatches are rejected as before.
+
+## Milestones 09 to 12
+
+Status: implemented and tested on a review branch (version 0.5.0).
+
+### FL-09 | Durable recovery
+
+A process that stops at any moment must continue as if it had not stopped.
+
+Acceptance test — Inject a crash before, after and inside every write, and every pair of such crashes. With batches delivered again, state and reports equal the uninterrupted run. 1,000,000 events run in bounded memory, disk and snapshot size.
+
+Delivered behavior: `openFlow` with a host store (`load`, `append`, `checkpoint`), a memory store and a file store. One report per batch number, also after a crash. Damaged, foreign or incomplete storage is refused.
+
+### FL-10 | Process diagnostics
+
+Show repeated handoffs, skipped steps, rework, and waiting against active time, without guessing.
+
+Acceptance test — Hand-computed example. A history with single timestamps gives no durations and says why. Idle time is never called waiting while a lost or unfinished event could explain it. Correlations are labeled as hypotheses.
+
+Delivered behavior: `analyzeFlow` with denominators, witnesses, uncertainty counts and explicit abstention.
+
+### FL-11 | Replay demo
+
+A person without knowledge of the API must see why an earlier review stopped counting.
+
+Acceptance test — "Simulate an edit" changes the result live, names the review and the edit, and offers the next action. Empty, loading, failure, partial, success and recovery states exist. Usable with a keyboard and on a 390 px screen, no meaning by color alone, works from disk without a network.
+
+Delivered behavior: `demo/index.html` in the repository, also through `node demo/serve.mjs`.
+
+### FL-12 | Versions of rules and state
+
+Compare two versions of a policy on the same history, return to an earlier one, and refuse state that belongs to another.
+
+Acceptance test — Every check of both versions appears exactly once in a comparison. A rollback with replay equals a run that never changed the policy. The API runs in a browser without Node.js modules.
+
+Delivered behavior: `comparePolicies`, `rollbackTo`, and the browser entry. The Node.js API and the CLI are unchanged.
 
 ## Non-functional requirements
 
@@ -97,4 +133,8 @@ Test names are exact. `index.test.js` holds the original 0.3 tests, unchanged. `
 | FL-06 | Regression pass | tests/output.test.js: FL-06 acceptance: a 1 MiB input repeating a long identifier fails with exit 2 and no stdout; CLI: --max-checks fails before any report is built; CLI: the output budget is exact and counts the final newline; CLI: flags are validated and never echoed; CLI: the input ceiling stays 1 MiB; oracle: utf8Length equals Buffer.byteLength on random strings with surrogates; oracle: encodedLength equals the UTF-8 size of JSON.stringify for random JSON values; encodeReport returns JSON.stringify exactly within budget and fails one byte below; encodeReport stops measuring early: a huge report is never serialized; encodeReport and encodedLength reject values JSON cannot represent exactly; encode options are validated; encodeReport rejects a string that cannot fit without scanning it; property: encodeReport fits at exactly its encoded size and fails one byte below |
 | FL-07 | Regression pass | tests/snapshot.test.js: FL-07 acceptance: every fixture split at every boundary equals the batch report; streaming one event at a time through a stored text snapshot equals the batch report; property: random histories with replays and gaps equal the batch at every split; golden v2 snapshots stay byte-stable, and an empty resume changes nothing; policyDigest is the SHA-256 of the RFC 8785 canonical policy and ignores key order; rejects a wrong snapshot version; rejects a wrong policy version and a changed policy digest; rejects cross-stream snapshots and cross-stream events; rejects regressive sequence numbers; an exact replay is idempotent; stale ranges are rejected; re-declared carried ranges and future ranges are accepted; malformed snapshots are rejected; the schema catches the structural cases; negative fixtures fail the same way through one resume; snapshot APIs: outputs are deeply frozen, frozen inputs work, maxChecks applies per call; snapshot checks run in order: format, version, then the exact key set; a resume reports conflicts with retained events with the batch message and precedence; property: a resume fails as the batch does, unless it must report a stale event |
 | FL-08 | Implemented, pending review | tests/identity.test.js: FL-08 Gate 1: a review replayed after an edit is never observed, at every split and window; outside the horizon a check is unknown and names the unverified witness and its role; an exact delivery retry is idempotent; the same id elsewhere conflicts; order and expiry are explicit; property: no window, chunking or id scheme turns a reused id into an observed check; property: with a host index, every chunking equals the batch, errors included; increasing ids stay exact without a window or an index; the window is bounded, and changing its size never restores certainty; identity index: only events of a stored snapshot are written, once, and never on failure; identity index: attached late it cannot prove an id new, unless the host attests it is complete; identity index: a backfill that kept the last event of each id cannot confirm a replay; identity index: a record that disagrees is a conflict, even for a provably new id; an unverified reset does not make a pending rule certain when an earlier trigger could be lost; identity index: events accepted while it was detached leave a hole that it cannot vouch for; an event the snapshot never accepted is out of order, even when the index has a record of it; identity index: a failing or malformed adapter gives a fixed error without its text; v1 snapshots resume with an unknown id history: nothing is observed until ids are verified; FL-08: 100,000 single-sequence gaps resume within fixed bytes, and every check stays exact; property: compaction never changes a check, and envelopes match a brute-force count at any split; ranges that still matter are never compacted, and a compacted range cannot be declared again; corrupted v2 snapshots are rejected; the schema catches the structural cases; property: a snapshot with one changed or dropped value never crashes the resume or leaks text |
+| FL-09 | Implemented, pending review | tests/durable.test.js: FL-09: a crash before, after or inside any write, and any two crashes, equal the uninterrupted run; a crash loop makes no wrong progress: ten crashes in a row, then recovery; redelivery of older batches after a crash changes no check and no state; with random ids, a small window and a host index, recovery is exact and still rejects a replayed approval; an index that is attached, filled or detached later does not change a recorded report; append reads the events at once; a retry in another order or with duplicates is the same batch; the same batch again returns its report; a rejected batch is not recorded; calls are serialized; damaged or foreign storage is refused, never repaired by guessing; a failed write stops the flow until it is opened again; a write that fails on a living store does not lead to a second record for the same batch; openFlow validates its options before it touches the store; the memory store and the file store give the same flow; no stream name reaches the file system; file store: a process killed with SIGKILL around any write recovers to the uninterrupted result; long run: 100,000 events keep the journal and the checkpoint within a fixed size. scripts/bench.mjs: durable-1m-events, durable-1m-events-restart-every-7-batches |
+| FL-10 | Implemented, pending review | tests/process.test.js: FL-10: handoffs, skipped steps, rework, active and waiting time with denominators and witnesses; FL-10 abstains when timestamps cannot tell waiting from active work; one piece of unseen work anywhere leaves all idle time unattributed; start and end events of one piece of work are one activity; parallel work is not counted twice; a skipped step says whether it was done earlier and whether missing events could contain it; parallel work on one step is not rework; work that never ended leaves it open; handoffs across missing events are counted as uncertain and never support a hypothesis; property: skipped steps match a direct count, and long paths stay fast; correlations are labeled hypotheses, carry both groups, and need three cases on each side; property: active, waiting and unattributed time match a millisecond-by-millisecond count; invalid timing, actors and options fail with fixed messages; output is frozen and input untouched |
+| FL-11 | Implemented, pending review | tests/browser.test.js: the demo bundle is current and gives the same results as the package without any Node.js global; the demo refers only to its own files and to symbols that exist; the demo server serves its folder on this computer only, with a strict content policy. Driven in Chromium, see [testing](TESTING.md#demo) |
+| FL-12 | Implemented, pending review | tests/policies.test.js: FL-12: two versions on one history list every changed outcome, by rule and trigger; policies of different scopes are not comparable, and invalid input fails as inspectWindow does; property: a comparison accounts for every check of both sides exactly once; rollback continues from the latest state of that policy and refuses every other state. tests/browser.test.js: the browser entry has the whole API and reaches no Node.js module or global; sha256 equals node:crypto for every block boundary, Unicode and lone surrogates |
 | Cross-cutting | Pass | tests/hardening.test.js: no API writes to deep-frozen inputs; a polluted Object.prototype cannot supply fields; errors never contain caller identifiers or source text; unexpected exceptions from hostile objects become a fixed message; sparse arrays are rejected instead of leaking undefined steps; every failure is a FlowError with a stable code; messages cannot be forged; a polluted prototype cannot fill holes in caller arrays; negative zero is normalized to 0 in every output. Installed consumer: scripts/consumer-check.mjs |

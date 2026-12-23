@@ -4,11 +4,16 @@
 //   node scripts/bench.mjs            run all scenarios
 //   node scripts/bench.mjs <name>     run one scenario in this process
 import {spawnSync} from 'node:child_process'
+import {mkdtempSync, readdirSync, rmSync, statSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {
-  inspect, inspectWindow, createSnapshot, resumeInspect, encodeReport, encodedLength,
+  comparePolicies, createSnapshot, encodeReport, encodedLength, inspect, inspectWindow, openFlow, resumeInspect,
 } from '../index.js'
+import {createFileStore} from '../file-store.js'
 import {runCli} from '../src/cli-core.js'
+import {sha256} from '../src/sha256.js'
 
 const policy = {scope: 'bench', complete: true,
   rules: [{id: 'release', before: 'deploy', require: ['test', 'review'], reset: 'change'}]}
@@ -46,7 +51,69 @@ const time = run => {
   return {value, ms: Math.round(Number(process.hrtime.bigint() - started) / 1e5) / 10}
 }
 
+// FL-09: one stream through openFlow and the file store. Events are made per batch and dropped, so
+// the process holds only what the package keeps. Every record is synced to disk.
+async function durable(total, {batch = 1000, gapEvery = 11, crashEvery = 0, bounds}) {
+  const directory = mkdtempSync(join(tmpdir(), 'ofd-bench-'))
+  const samples = []
+  let [checks, unknown, largestSnapshot, largestDisk, restarts, seq, events] = [0, 0, 0, 0, 0, 0, 0]
+  let files = createFileStore(directory)
+  try {
+    const started = process.hrtime.bigint()
+    const open = () => openFlow({policy, store: files, checkpointEvery: 16, ...bounds})
+    let flow = await open()
+    for (let n = 1; events < total; n++) {
+      const list = []
+      const missing = []
+      while (list.length < batch) {
+        if (seq % gapEvery === gapEvery - 1) missing.push([seq, seq])
+        else list.push({id: seq + 1, stream: 'bench', step: CYCLE[seq % 4], seq})
+        seq++
+      }
+      const {report} = await flow.append(list, {missing})
+      events += list.length
+      checks += report.checks.length
+      for (const check of report.checks) if (check.status === 'unknown') unknown++
+      if (crashEvery && n % crashEvery === 0) { // drop everything in memory and recover from the files
+        await files.close()
+        files = createFileStore(directory)
+        flow = await open()
+        restarts++
+      }
+      if (n % Math.ceil(total / batch / 20) === 0) {
+        globalThis.gc?.()
+        largestSnapshot = Math.max(largestSnapshot, encodedLength(flow.snapshot))
+        largestDisk = Math.max(largestDisk, readdirSync(directory).reduce((sum, name) => sum + statSync(join(directory, name)).size, 0))
+        samples.push({rss: process.memoryUsage().rss, heap: process.memoryUsage().heapUsed})
+      }
+    }
+    const ms = Math.round(Number(process.hrtime.bigint() - started) / 1e6)
+    const mib = bytes => Math.round(bytes / 1048576 * 10) / 10
+    const second = samples.slice(samples.length / 2)
+    return {events, batches: flow.batch, restarts, checks, unknown, ms, eventsPerSecond: Math.round(events / ms * 1000),
+      lostSequences: flow.snapshot.coverage.missing.length + (flow.snapshot.coverage.compacted?.envelopes.reduce((sum, e) => sum + e.sequences, 0) ?? 0),
+      largestSnapshotBytes: largestSnapshot, largestDiskBytes: largestDisk, finalState: sha256(JSON.stringify(flow.snapshot)).slice(0, 16),
+      heapAfterGcMiB: samples.map(s => mib(s.heap)).filter((_, i) => i % 4 === 3), rssMiB: samples.map(s => Math.round(s.rss / 1048576)).filter((_, i) => i % 4 === 3),
+      heapGrowthSecondHalfMiB: mib(second[second.length - 1].heap - second[0].heap)}
+  } finally {
+    await files.close()
+    rmSync(directory, {recursive: true, force: true})
+  }
+}
+
 const scenarios = {
+  'durable-1m-events'() {
+    return durable(1000000, {bounds: {maxRanges: 256}})
+  },
+  'durable-1m-events-restart-every-7-batches'() {
+    return durable(1000000, {bounds: {maxRanges: 256}, crashEvery: 7})
+  },
+  'compare-policies-100k-events'() {
+    const {events, missing} = stream(100000, 17)
+    const after = {...policy, version: 2, rules: [{...policy.rules[0], require: ['test']}]}
+    const {value, ms} = time(() => comparePolicies(events, policy, after, {missing}))
+    return {events: events.length, changed: value.checks.changed.length, unchanged: value.checks.unchanged, ms}
+  },
   'inspect-100k-events'() {
     const {events} = stream(100000)
     const {value, ms} = time(() => inspect(events, policy))
@@ -107,12 +174,12 @@ const scenarios = {
 
 const name = process.argv[2]
 if (name) {
-  const result = scenarios[name]()
+  const result = await scenarios[name]()
   console.log(JSON.stringify({scenario: name, ...result, maxRssMiB: Math.round(process.resourceUsage().maxRSS / 1024)}))
 } else {
   console.log(JSON.stringify({node: process.version, platform: process.platform, arch: process.arch}))
   for (const scenario of Object.keys(scenarios)) {
-    const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), scenario], {encoding: 'utf8'})
+    const child = spawnSync(process.execPath, ['--expose-gc', fileURLToPath(import.meta.url), scenario], {encoding: 'utf8'})
     process.stdout.write(child.stdout || child.stderr)
   }
 }

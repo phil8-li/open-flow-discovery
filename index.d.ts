@@ -1,5 +1,6 @@
 // ---- 0.3 contracts (unchanged) -------------------------------------------------------------
 
+/** An id: a non-blank string or a safe integer from 1. 0 is not an id. Sequence numbers start at 0. */
 export type Key = string | number
 export type Event = {id: Key; stream: string; step: string; seq: number}
 export type Base = {scope: string; complete: boolean}
@@ -84,6 +85,10 @@ export type CompactedCoverage = Readonly<{
 
 /** Deeply frozen. */
 export type WindowReport = Readonly<{
+  /**
+   * The `complete` of the policy, repeated. It is not a verdict about coverage: a report covers its
+   * whole range only when this is true, coverage.missing is empty and coverage.compacted is absent.
+   */
   complete: boolean
   checks: readonly WindowCheck[]
   /** Rules with no checkpoint since their latest reset, in every completion of the gaps. */
@@ -230,6 +235,206 @@ export function createSnapshot(policy: WindowPolicy, options?: SnapshotBounds): 
 export function resumeInspect(snapshot: Snapshot | SnapshotV1, events: readonly Event[], policy: WindowPolicy, options?: ResumeOptions): Resumed
 export function policyDigest(policy: WindowPolicy): string
 
+// ---- FL-09 durable recovery ------------------------------------------------------------------
+
+/**
+ * Host storage for one or more streams. Methods may return promises. One writer per stream.
+ * append: after a crash the record is there whole or not at all. checkpoint: replace the text
+ * atomically, then drop the journal; a crash between the two is safe.
+ */
+export type FlowStore = {
+  load(stream: string): StoredFlow | Promise<StoredFlow>
+  append(stream: string, record: string): void | Promise<void>
+  checkpoint(stream: string, text: string): void | Promise<void>
+}
+/** A plain object. A missing checkpoint with an empty journal is a new stream: a store must not lose one silently. */
+export type StoredFlow = {checkpoint: string | null; journal: readonly string[]}
+
+export type OpenFlowOptions = SnapshotBounds & {
+  policy: WindowPolicy
+  store: FlowStore
+  /** Write a checkpoint after this many journal records. Default 64. */
+  checkpointEvery?: number | undefined
+  /** Used for new batches. Recovery uses the answers that were recorded, so it may change. */
+  identityIndex?: IdentityIndex | undefined
+}
+
+/** `replayed`: this batch was already recorded; the report is the one it gave then. */
+export type AppendResult = Readonly<{batch: number; replayed: boolean; report: WindowReport; identity: Resumed['identity']}>
+
+export type DurableFlow = Readonly<{
+  stream: string
+  /** What openFlow found: the batch of the checkpoint, and journal records replayed and skipped. */
+  recovered: Readonly<{checkpoint: number; replayed: number; skipped: number}>
+  snapshot: Snapshot
+  /** The number of the last recorded batch, from 1. 0 before the first. */
+  batch: number
+  /**
+   * The last recorded batch. After a crash its report may not have been delivered: read it right
+   * after openFlow, before another append replaces it.
+   */
+  last: AppendResult | null
+  /**
+   * Evaluate a batch and return once it is durable. Await each call before the next, so that only one
+   * batch can be in doubt after a crash. The same batch again (the same events in any order, with or
+   * without exact duplicates, ranges and limit) returns the same report; a different batch with the same events gives no checks for
+   * them. After 'storage failure' the flow refuses further calls: open it again, then repeat the batch.
+   */
+  append(events: readonly Event[], options?: WindowOptions): Promise<AppendResult>
+  /** Write a checkpoint now. Does nothing when there is nothing new. */
+  checkpoint(): Promise<void>
+}>
+
+export function openFlow(options: OpenFlowOptions): Promise<DurableFlow>
+/** In memory only: for tests, demos and as a reference for the contract. */
+export function createMemoryStore(): Readonly<{
+  load(stream: string): Promise<StoredFlow>
+  append(stream: string, record: string): Promise<void>
+  checkpoint(stream: string, text: string): Promise<void>
+}>
+
+// ---- FL-10 process diagnostics ---------------------------------------------------------------
+
+/** Optional fields that analyzeFlow reads. Times are integer milliseconds of one clock. A piece of work has one actor. */
+export type ActivityEvent = Event & {actor?: string | undefined} & (
+  | {startedAt?: number | undefined; endedAt?: number | undefined; phase?: undefined; at?: undefined; work?: undefined}
+  | {phase: 'start' | 'end'; at: number; work: Key; startedAt?: undefined; endedAt?: undefined}
+  | {at: number; phase?: undefined; work?: undefined; startedAt?: undefined; endedAt?: undefined}
+)
+
+export type AnalyzeOptions = Base & {
+  /** The usual order of steps, for skipped steps. */
+  expected?: readonly string[] | undefined
+  missing?: readonly SeqRange[] | undefined
+  /** Witnesses listed per finding, 1 to 100. Default 5. Counts are never cut. */
+  maxWitnesses?: number | undefined
+}
+
+export type Witness = Readonly<{id: Key; seq: number}>
+export type Move = Readonly<{from: Witness; to: Witness}>
+/** `of` is the number of cases looked at. `abstained` means the events cannot answer; see `reason`. */
+type Measured = {status: 'measured' | 'abstained'; reason: string | null; of: number}
+export type Ratio = Readonly<{value: number; of: number}>
+
+export type FlowAnalysis = Readonly<{
+  scope: string
+  complete: boolean
+  coverage: Readonly<{missing: readonly SeqRange[]}>
+  events: number
+  /** Events, with the start and end of one piece of work counted once. */
+  activities: number
+  /** Consecutive activities. Uncertain: an event may be missing in between. */
+  transitions: Readonly<{total: number; uncertain: number}>
+  handoffs: Readonly<Measured & {
+    total: number | null
+    /** Handoffs with missing events in between: a third person may have been there. */
+    uncertain: number
+    unknownActor: number
+    repeated: readonly Readonly<{from: string; to: string; count: number; uncertain: number; witnesses: readonly Move[]}>[]
+  }>
+  skipped: Readonly<Measured & {
+    steps: readonly Readonly<{
+      step: string; count: number; uncertain: number
+      /** Cases where the step was done before the flow went back: not repeated, rather than never done. */
+      doneEarlier: number
+      witnesses: readonly Readonly<{after: Witness | null; before: Witness; uncertain: boolean; doneEarlier: boolean}>[]
+    }>[]
+  }>
+  rework: Readonly<Measured & {
+    total: number
+    /** The same step again, but with missing events in between or before the first one ended. */
+    possible: number
+    steps: readonly Readonly<{
+      step: string; count: number
+      witnesses: readonly Readonly<{first: Witness; again: Witness; activitiesBetween: number
+        /** The distinct steps of the first eight activities in between. */
+        between: readonly string[]}>[]
+    }>[]
+  }>
+  time: Readonly<{
+    /** 'partial': some work is not in view, so idle time cannot be called waiting. */
+    status: 'measured' | 'partial' | 'abstained'
+    reason: string | null
+    /** Milliseconds with at least one work interval. */
+    active: number | null
+    /** Idle milliseconds. null unless the window is complete and every activity has an interval. */
+    waiting: number | null
+    waitingReason: string | null
+    /** Idle milliseconds that unseen work could explain: all of them, or none. */
+    unattributed: number | null
+    elapsed: number | null
+    /** Milliseconds counted twice because intervals overlap. */
+    overlap: number | null
+    of: Readonly<{activities: number; timed: number; pointOnly: number; unpaired: number; untimed: number}>
+    /** The longest idle periods. */
+    idle: readonly Readonly<{after: Witness; before: Witness; ms: number}>[]
+  }>
+  /** Correlations in this one stream. Never causes. */
+  hypotheses: readonly Readonly<{
+    label: 'hypothesis'
+    kind: 'handoff-rework' | 'handoff-waiting'
+    statement: string
+    withHandoff: Ratio
+    without: Ratio
+    witnesses: readonly Move[]
+  }>[]
+  abstained: readonly Readonly<{kind: string; reason: string; withHandoff: Ratio; without: Ratio}>[]
+}>
+
+export function analyzeFlow(events: readonly ActivityEvent[], options: AnalyzeOptions): FlowAnalysis
+
+// ---- FL-12 policy versions -------------------------------------------------------------------
+
+export type PolicySide = Readonly<{
+  version: string | number | null
+  digest: string
+  complete: boolean
+  counts: Readonly<{observed: number; gap: number; unknown: number}>
+  untriggered: readonly string[]
+  undetermined: readonly string[]
+}>
+
+export type PolicyComparison = Readonly<{
+  scope: string
+  /** True when both have the same digest. */
+  samePolicy: boolean
+  before: PolicySide
+  after: PolicySide
+  rules: Readonly<{
+    added: readonly string[]
+    removed: readonly string[]
+    changed: readonly Readonly<{rule: string; fields: readonly ('before' | 'require' | 'reset')[]}>[]
+    /** The rules on both sides come in another order. */
+    reordered: boolean
+  }>
+  /** Matched by rule id and trigger event. */
+  checks: Readonly<{
+    unchanged: number
+    changed: readonly Readonly<{rule: string; trigger: Key; statusChanged: boolean; before: WindowCheck; after: WindowCheck}>[]
+    added: readonly WindowCheck[]
+    removed: readonly WindowCheck[]
+  }>
+  coverage: Coverage
+}>
+
+/** Evaluate two policies of the same scope on the same events, and list every outcome that differs. */
+export function comparePolicies(events: readonly Event[], before: WindowPolicy, after: WindowPolicy, options?: WindowOptions): PolicyComparison
+
+export type Rollback = Readonly<{
+  /** Position in the given list. */
+  index: number
+  snapshot: Snapshot
+  /** False: see Resumed.identity.certain. */
+  certain: boolean
+  /** Replay the stream from this sequence number. null: the state is at the last possible one. */
+  replayFrom: number | null
+  /** Snapshots that belong to another policy or stream, or are damaged. */
+  refused: readonly Readonly<{index: number; code: FlowErrorCode}>[]
+}>
+
+/** The compatible snapshot with the highest lastSeq; among equals, one with certain ids. Fails with 'no compatible snapshot'. */
+export function rollbackTo(policy: WindowPolicy, snapshots: readonly (Snapshot | SnapshotV1)[]): Rollback
+
 // ---- Errors and limits -----------------------------------------------------------------------
 
 export type FlowErrorCode =
@@ -239,7 +444,8 @@ export type FlowErrorCode =
   | 'ERR_EVENT_IN_MISSING_RANGE' | 'ERR_CHECK_LIMIT' | 'ERR_OUTPUT_LIMIT' | 'ERR_INVALID_REPORT'
   | 'ERR_INVALID_SNAPSHOT' | 'ERR_SNAPSHOT_VERSION' | 'ERR_SNAPSHOT_STREAM' | 'ERR_POLICY_VERSION'
   | 'ERR_POLICY_DIGEST' | 'ERR_STALE_EVENT' | 'ERR_STALE_RANGE'
-  | 'ERR_EXPIRED_EVENT' | 'ERR_IDENTITY_INDEX'
+  | 'ERR_EXPIRED_EVENT' | 'ERR_IDENTITY_INDEX' | 'ERR_STORAGE' | 'ERR_CORRUPT_STORAGE'
+  | 'ERR_INVALID_TIMING' | 'ERR_POLICY_SCOPE' | 'ERR_NO_COMPATIBLE_SNAPSHOT'
 
 /** Every failure. The message is a fixed phrase and never contains caller input. */
 export class FlowError extends Error {

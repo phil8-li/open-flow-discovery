@@ -26,6 +26,11 @@ const CODES = new Map([
   ['stale range', 'ERR_STALE_RANGE'],
   ['expired event', 'ERR_EXPIRED_EVENT'],
   ['identity index', 'ERR_IDENTITY_INDEX'],
+  ['storage failure', 'ERR_STORAGE'],
+  ['corrupt storage', 'ERR_CORRUPT_STORAGE'],
+  ['invalid timing', 'ERR_INVALID_TIMING'],
+  ['policy scope mismatch', 'ERR_POLICY_SCOPE'],
+  ['no compatible snapshot', 'ERR_NO_COMPATIBLE_SNAPSHOT'],
 ])
 
 export class FlowError extends Error {
@@ -48,6 +53,15 @@ export function fail(message) {
 export function guard(run, fallback = 'invalid input') {
   try {
     return run()
+  } catch (error) {
+    if (error instanceof FlowError) throw error
+    throw new FlowError(fallback)
+  }
+}
+
+export async function guardAsync(run, fallback = 'invalid input') {
+  try {
+    return await run()
   } catch (error) {
     if (error instanceof FlowError) throw error
     throw new FlowError(fallback)

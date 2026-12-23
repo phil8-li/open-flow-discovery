@@ -2,7 +2,6 @@
 // needs: the last sequence, the latest relevant event per rule, and the missing ranges.
 // FL-08: version 2 adds a bounded memory of accepted ids (src/identity.js) and a bounded summary of
 // old missing ranges (src/compact.js). Version 1 is still read, with an unknown id history.
-import {createHash} from 'node:crypto'
 import {fail, guard} from './errors.js'
 import {
   compilePolicy, deepFreeze, exactKeys, isCode, isKey, isRecord, isSeq, normalize, onlyKeys, own,
@@ -15,6 +14,7 @@ import {
 import {evaluate} from './engine.js'
 import {buildReport, parseOptions} from './window.js'
 import {LIMITS, SNAPSHOT_VERSION} from './limits.js'
+import {sha256} from './sha256.js'
 
 const FORMAT = 'open-flow-discovery/snapshot'
 const V1_KEYS = ['format', 'snapshotVersion', 'stream', 'policyVersion', 'policyDigest', 'lastSeq',
@@ -40,8 +40,7 @@ export function canonicalPolicy(compiled) {
   })
 }
 
-const digestOf = compiled =>
-  'sha256:' + createHash('sha256').update(canonicalPolicy(compiled), 'utf8').digest('hex')
+export const digestOf = compiled => 'sha256:' + sha256(canonicalPolicy(compiled))
 
 export function policyDigest(policy) {
   return guard(() => digestOf(compilePolicy(policy, true)))
@@ -60,7 +59,7 @@ const CREATE_KEYS = new Set(['maxIdentityEntries', 'maxRanges'])
 const RESUME_KEYS = new Set(['missing', 'maxChecks', 'maxIdentityEntries', 'maxRanges', 'identityIndex'])
 
 // The two snapshot bounds, or undefined for each one that is absent.
-function parseBounds(options) {
+export function parseBounds(options) {
   const maxIdentityEntries = own(options, 'maxIdentityEntries')
   const maxRanges = own(options, 'maxRanges')
   if (maxIdentityEntries !== undefined && !validLimit(maxIdentityEntries)) fail('invalid options')
@@ -166,9 +165,9 @@ function loadSnapshot(snapshot, compiled, digest) {
     if (rule.reset === undefined) {
       if (own(entry, 'reset') !== null) fail('invalid snapshot')
     } else readRef(own(entry, 'reset'), rule.reset)
-    const require = own(entry, 'require')
-    if (!Array.isArray(require) || require.length !== rule.require.length) fail('invalid snapshot')
-    rule.require.forEach((step, j) => readRef(own(require, j), step))
+    const needs = own(entry, 'require')
+    if (!Array.isArray(needs) || needs.length !== rule.require.length) fail('invalid snapshot')
+    rule.require.forEach((step, j) => readRef(own(needs, j), step))
   })
 
   const last = own(snapshot, 'last')

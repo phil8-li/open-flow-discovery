@@ -1,13 +1,16 @@
 // Strict NodeNext consumer of the packed package. Copied into a clean temporary project by
 // scripts/consumer-check.mjs and type-checked there with tsc -p tsconfig.json (no emit).
 import {
-  FlowError, LIMITS, SNAPSHOT_VERSION, createSnapshot, discover, encodeReport, encodedLength, inspect,
-  inspectWindow, normalizeRanges, policyDigest, resumeInspect,
+  FlowError, LIMITS, SNAPSHOT_VERSION, analyzeFlow, comparePolicies, createMemoryStore, createSnapshot, discover,
+  encodeReport, encodedLength, inspect, inspectWindow, normalizeRanges, openFlow, policyDigest, resumeInspect, rollbackTo,
 } from 'open-flow-discovery'
 import type {
-  Check, Event, FlowErrorCode, IdentityIndex, IdentityRecord, Key, Report, Resumed, SeqRange, Snapshot, SnapshotV1,
+  ActivityEvent, AppendResult, Check, DurableFlow, Event, FlowAnalysis, FlowErrorCode, FlowStore, IdentityIndex, IdentityRecord, Key,
+  PolicyComparison, Report, Resumed, Rollback, SeqRange, Snapshot, SnapshotV1,
   WindowCheck, WindowPolicy, WindowReport,
 } from 'open-flow-discovery'
+import {inspectWindow as inspectInBrowser} from 'open-flow-discovery/browser'
+import {createFileStore} from 'open-flow-discovery/file-store'
 import schemaV1 from 'open-flow-discovery/schema/snapshot-v1.schema.json' with {type: 'json'}
 import schema from 'open-flow-discovery/schema/snapshot-v2.schema.json' with {type: 'json'}
 
@@ -58,6 +61,37 @@ const size: number = encodedLength(report, {space: 2})
 const ceiling: 1048576 = LIMITS.maxInputBytes
 const schemaVersion: unknown[] = [schema.properties.snapshotVersion, schemaV1.properties.snapshotVersion]
 
+// FL-09: a host store with synchronous methods, the memory store and the file store all fit.
+const hostStore: FlowStore = {
+  load: () => ({checkpoint: null, journal: []}),
+  append: () => {},
+  checkpoint: async () => {},
+}
+const stores: FlowStore[] = [hostStore, createMemoryStore(), createFileStore('flows')]
+const run = async (store: FlowStore): Promise<string> => {
+  const flow: DurableFlow = await openFlow({policy, store, checkpointEvery: undefined, identityIndex: index})
+  const saved: AppendResult = await flow.append(events, {missing})
+  await flow.checkpoint()
+  return `${saved.batch} ${saved.replayed} ${flow.last?.report.checks.length ?? 0} ${flow.recovered.replayed} ${flow.snapshot.lastSeq}`
+}
+
+// FL-10: three timing forms, null where the events cannot answer.
+const activities: ActivityEvent[] = [
+  {id: 1, stream: 'build-7', step: 'review', seq: 1, actor: 'ana', startedAt: 0, endedAt: 5},
+  {id: 2, stream: 'build-7', step: 'test', seq: 2, phase: 'start', at: 6, work: 'w1'},
+  {id: 3, stream: 'build-7', step: 'deploy', seq: 3, at: 9},
+]
+const analysis: FlowAnalysis = analyzeFlow(activities, {scope: 'build-7', complete: true, expected: ['review', 'test']})
+const waiting: number | null = analysis.time.waiting
+const labels: 'hypothesis'[] = analysis.hypotheses.map(h => h.label)
+
+// FL-12
+const diff: PolicyComparison = comparePolicies(events, policy, {...policy, version: 'r2'}, {missing})
+const flipped: Key[] = diff.checks.changed.filter(c => c.statusChanged).map(c => c.trigger)
+const back: Rollback = rollbackTo(policy, [snapshot])
+const replayFrom: number | null = back.replayFrom
+const same: WindowReport = inspectInBrowser(events, policy)
+
 try {
   encodeReport(report, {maxOutputBytes: 1})
 } catch (error) {
@@ -81,8 +115,12 @@ new FlowError()
 const v3: Snapshot = {...snapshot, snapshotVersion: 3}
 // @ts-expect-error an index needs set or commit
 resumeInspect(snapshot, [], policy, {identityIndex: {get: () => undefined}})
+// @ts-expect-error a paired timing needs the work it belongs to
+const unpaired: ActivityEvent = {id: 1, stream: 's', step: 'a', seq: 1, phase: 'start', at: 1}
+// @ts-expect-error a store needs all three methods
+const half: FlowStore = {load: () => ({checkpoint: null, journal: []}), append: () => {}}
 // @ts-expect-error snapshot bounds are not batch options
 inspectWindow(events, policy, {maxIdentityEntries: 1})
 
 void [first, kinds, hidden, status, pending, version, constant, digest, text, size, ceiling, schemaVersion, wrong, v3,
-  doubted, lost, migrate,   unversionedDigest]
+  doubted, lost, migrate, stores, run, waiting, labels, flipped, replayFrom, same, unpaired, half,   unversionedDigest]

@@ -10,7 +10,7 @@ import {parseArgs} from 'node:util'
 import {execFileSync, spawnSync} from 'node:child_process'
 import {copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
-import {join, relative, resolve} from 'node:path'
+import {join, posix, relative, resolve} from 'node:path'
 
 const repo = resolve(import.meta.dirname, '..')
 const {values} = parseArgs({options: {tarball: {type: 'string'}, tsc: {type: 'string'},
@@ -18,11 +18,14 @@ const {values} = parseArgs({options: {tarball: {type: 'string'}, tsc: {type: 'st
 if (!values.tsc && !values.typescript) throw new Error('pass --tsc <path> or --typescript <version>')
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
 
-const EXPECTED_FILES = ['LICENSE', 'README.md', 'cli.js', 'docs/ARCHITECTURE.md', 'docs/BENCHMARKS.md', 'docs/HANDOFF.md',
-  'docs/MIGRATION.md', 'docs/REQUIREMENTS.md', 'docs/ROADMAP.md', 'docs/TESTING.md', 'example.json', 'example.mjs', 'index.d.ts',
-  'index.js', 'package.json', 'schema/snapshot-v1.schema.json', 'schema/snapshot-v2.schema.json',
-  'src/cli-core.js', 'src/compact.js', 'src/encode.js', 'src/engine.js', 'src/errors.js', 'src/identity.js', 'src/input.js', 'src/inspect.js', 'src/limits.js', 'src/ranges.js',
-  'src/snapshot.js', 'src/window.js']
+const EXPECTED_FILES = ['CHANGELOG.md', 'LICENSE', 'README.md', 'browser.d.ts', 'browser.js', 'cli.js',
+  'docs/ABOUT.md', 'docs/ARCHITECTURE.md', 'docs/BENCHMARKS.md', 'docs/HANDOFF.md', 'docs/MIGRATION.md',
+  'docs/REQUIREMENTS.md', 'docs/ROADMAP.md', 'docs/TESTING.md', 'example.json', 'example.mjs',
+  'file-store.d.ts', 'file-store.js', 'index.d.ts', 'index.js', 'package.json',
+  'schema/snapshot-v1.schema.json', 'schema/snapshot-v2.schema.json', 'src/cli-core.js', 'src/compact.js',
+  'src/durable.js', 'src/encode.js', 'src/engine.js', 'src/errors.js', 'src/file-store.js', 'src/identity.js',
+  'src/input.js', 'src/inspect.js', 'src/limits.js', 'src/policies.js', 'src/process.js', 'src/ranges.js',
+  'src/sha256.js', 'src/snapshot.js', 'src/window.js']
 // Absolute paths, file URLs and private hosts must not ship.
 const FORBIDDEN = [/\/Users\//, /\/home\//, /[A-Z]:\\/, /file:\/\//, /airlock/i, /corp\.google/i, /googleplex/i]
 
@@ -66,7 +69,22 @@ try {
       for (const [, specifier] of text.matchAll(/\bfrom\s+'([^']+)'/g))
         if (!specifier.startsWith('./') && !specifier.startsWith('node:')) throw new Error(`${file} imports ${specifier}`)
   }
-  console.log(`packed files ok: ${files.length}`)
+  // Every relative Markdown link must resolve inside the installed package, heading included.
+  const anchors = text => new Set([...text.matchAll(/^#+ (.+)$/gm)].map(([, title]) =>
+    title.toLowerCase().replace(/[^\p{L}\p{N} _-]/gu, '').replace(/ /g, '-')))
+  let links = 0
+  for (const file of files.filter(name => name.endsWith('.md'))) {
+    const text = readFileSync(join(installed, file), 'utf8').replace(/^~~~[^]*?^~~~$/gm, '')
+    for (const [, link] of text.matchAll(/\]\(([^)\s]+)\)/g)) {
+      if (/^https:\/\//.test(link)) continue
+      const [path, anchor] = link.split('#')
+      const target = path === '' ? file : posix.join(posix.dirname(file), path)
+      if (!files.includes(target)) throw new Error(`${file} links to ${link}, which is not packed`)
+      if (anchor && !anchors(readFileSync(join(installed, target), 'utf8')).has(anchor)) throw new Error(`${file} links to missing heading ${link}`)
+      links++
+    }
+  }
+  console.log(`packed files ok: ${files.length}, relative links ok: ${links}`)
 
   // 2. The README example, imported by package name from the clean project.
   const readme = readFileSync(join(repo, 'README.md'), 'utf8')
@@ -90,7 +108,28 @@ try {
       `const {default: s} = await import('open-flow-discovery/schema/snapshot-v${version}.schema.json', {with: {type: 'json'}}); if (s.properties.snapshotVersion.const !== ${version}) process.exit(3)`],
     app, 0)
 
-  // 5. Strict NodeNext TypeScript consumer.
+  // 5. The browser and file store entries work by package name, and the core does not load node: modules.
+  writeFileSync(join(app, 'entries.mjs'), `import * as core from 'open-flow-discovery'
+import * as browser from 'open-flow-discovery/browser'
+import {createFileStore} from 'open-flow-discovery/file-store'
+import {mkdtempSync, rmSync} from 'node:fs'
+import {join} from 'node:path'
+if (Object.keys(core).join() !== Object.keys(browser).join() || 'createFileStore' in core) process.exit(3)
+const directory = mkdtempSync(join(import.meta.dirname, 'store-'))
+const store = createFileStore(directory)
+const policy = {scope: 's', complete: true, rules: [{id: 'r', before: 'ship', require: ['check']}]}
+const flow = await core.openFlow({policy, store})
+await flow.append([{id: 1, stream: 's', step: 'check', seq: 1}])
+const again = await browser.openFlow({policy, store})
+const {report} = await again.append([{id: 2, stream: 's', step: 'ship', seq: 2}])
+await store.close()
+rmSync(directory, {recursive: true})
+if (again.recovered.replayed !== 1 || report.checks[0].status !== 'observed') process.exit(4)
+`)
+  run(process.execPath, ['entries.mjs'], app, 0)
+  console.log('browser and file store entries ok')
+
+  // 6. Strict NodeNext TypeScript consumer.
   for (const file of ['consumer.ts', 'tsconfig.json']) copyFileSync(join(repo, 'tests', 'consumer', file), join(app, file))
   const tsc = values.tsc ? resolve(values.tsc) : join(app, 'node_modules', '.bin', 'tsc')
   console.log(run(tsc, ['--version'], app, 0).trim())
