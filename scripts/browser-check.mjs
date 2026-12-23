@@ -316,6 +316,11 @@ async function run(name) {
     await use(page, '.skip')
     await lands(page, 'main', 'Skip to the timeline')
     assert.equal(await pressTab(page), 'tab-timeline', 'the next stop is after the header')
+    await page.setViewportSize({width: 320, height: 900}) // the row of tabs scrolls here, and must still be no stop of its own
+    await use(page, '.skip')
+    await lands(page, 'main', 'Skip to the timeline')
+    assert.equal(await pressTab(page), 'tab-timeline', 'the next stop is after the header at 320 px')
+    await page.setViewportSize({width: 1280, height: 900})
     for (const [key, view] of [['ArrowLeft', 'recovery'], ['ArrowRight', 'timeline'], ['End', 'recovery'], ['Home', 'timeline'], ['ArrowRight', 'rules'], ['ArrowRight', 'time']]) {
       await page.keyboard.press(key)
       await lands(page, `tab-${view}`, key)

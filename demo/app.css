@@ -85,7 +85,7 @@ footer { display: flex; align-items: center; justify-content: space-between; gap
 .unsure { color: var(--warning-text); }
 .none { color: var(--muted-foreground); }
 
-.tabs { display: flex; gap: 4px; margin: 20px 0 16px; border-bottom: 1px solid var(--border); overflow-x: auto; }
+.tabs { display: flex; gap: 4px; margin: 20px 0 16px; border-bottom: 1px solid var(--border); overflow: auto hidden; } /* tabindex -1 in the page: Firefox puts a box that scrolls in the Tab order */
 .tabs button { padding: 8px 12px 10px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: none; color: var(--muted-foreground); font-weight: 550; white-space: nowrap; cursor: pointer; border-radius: 6px 6px 0 0; }
 .tabs button:hover { color: var(--foreground); }
 .tabs button[aria-selected="true"] { color: var(--foreground); border-bottom-color: var(--foreground); }
