@@ -274,7 +274,8 @@ export type AsyncIdentityCallOptions = Readonly<{signal?: CancelSignal | undefin
 
 /**
  * Optional asynchronous exact identity index for openFlow (FL-13). Methods may return promises.
- * getMany: called once per batch; must answer for every requested id exactly once, in any order.
+ * getMany: called once per batch (and at most once on openFlow recovery before committing pending
+ * entries to verify earlier confirmed anchors); must answer for every requested id exactly once, in any order.
  * Missing, extra, duplicated or malformed answers fail with ERR_IDENTITY_INDEX and record nothing.
  * commit: called after the journal append (and replayed idempotently on recovery); must apply
  * entries atomically with conditional put (exact match is a no-op; conflict rejects with

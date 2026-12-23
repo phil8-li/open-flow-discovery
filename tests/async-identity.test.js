@@ -1,12 +1,14 @@
 // FL-13: optional asynchronous exact identity index for remote hosts in openFlow.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
 import {
   FlowError,
   createMemoryAsyncIdentityIndex,
   createMemoryStore,
   inspectWindow,
   openFlow,
+  policyDigest,
 } from '../index.js'
 import {crashStore} from './support/crash-store.js'
 import {batches, makeBatches, policy} from './support/durable-input.js'
@@ -151,17 +153,37 @@ test('FL-13: strict order is getMany once -> decide -> journal -> commit -> chec
   await flow.append([ev(9, 'review', 4), ev(4, 'publish', 5)])
   assert.deepEqual(trace, ['getMany:3', 'journal:2', 'commit:2', 'checkpoint:2'])
 
-  // Third batch stays in journal; reopening replays journal into commit idempotently without getMany.
+  // Third batch stays in journal; reopening verifies the checkpoint's confirmed anchor once before
+  // replaying journal commits idempotently without re-querying recorded batch answers.
   trace.length = 0
   await flow.append([ev(10, 'edit', 6)])
   assert.deepEqual(trace, ['getMany:2', 'journal:3', 'commit:1'])
 
   trace.length = 0
   const reopened = await openFlow({policy: gate, store, asyncIdentityIndex, checkpointEvery: 2, maxIdentityEntries: 0})
-  assert.deepEqual(trace, ['load', 'commit:1'])
+  assert.deepEqual(trace, ['load', 'getMany:1', 'commit:1'])
   assert.equal(reopened.recovered.replayed, 1)
   assert.equal(reopened.batch, 3)
   assert.deepEqual(plain(reopened.snapshot), plain(flow.snapshot))
+
+  // With multiple uncheckpointed journal records, recovery still performs only ONE getMany for the
+  // confirmed checkpoint anchor before replaying every pending commit.
+  const store2 = createMemoryStore()
+  const idx2 = createMemoryAsyncIdentityIndex()
+  const trace2 = []
+  const watched2 = {
+    getMany: (s, ids) => { trace2.push(`getMany:${ids.length}`); return idx2.getMany(s, ids) },
+    commit: (s, entries) => { trace2.push(`commit:${entries.length}`); return idx2.commit(s, entries) },
+  }
+  const f2 = await openFlow({policy: gate, store: store2, asyncIdentityIndex: watched2, checkpointEvery: 10, maxIdentityEntries: 0})
+  await f2.append([ev(1, 'review', 1), ev(2, 'edit', 2)])
+  await f2.checkpoint()
+  await f2.append([ev(3, 'review', 3)])
+  await f2.append([ev(4, 'edit', 4)])
+  trace2.length = 0
+  const r2 = await openFlow({policy: gate, store: store2, asyncIdentityIndex: watched2, checkpointEvery: 10, maxIdentityEntries: 0})
+  assert.deepEqual(trace2, ['getMany:1', 'commit:1', 'commit:1'])
+  assert.equal(r2.recovered.replayed, 2)
 })
 
 test('FL-13: getMany missing, extra, duplicated or malformed answers fail with ERR_IDENTITY_INDEX and record nothing', async () => {
@@ -941,9 +963,10 @@ test('FL-13: index attached -> detached replay of old id -> reattached stays uns
     assert.equal(fresh.batch, 4)
   }
 
-  // Differential test: sync identityIndex vs asyncIdentityIndex across 400 random attach/detach histories.
+  // Differential test: sync identityIndex vs asyncIdentityIndex across 400 random attach/detach histories,
+  // including a non-rule step ('note') so held events outside the rules are also exercised.
   const rand = rng(13002)
-  const steps = ['review', 'edit', 'publish']
+  const steps = ['review', 'edit', 'publish', 'note']
   for (let run = 0; run < 400; run++) {
     const ops = []
     let seq = 1
@@ -1191,4 +1214,317 @@ test('FL-13: append signal aborts an in-flight commit and recovery replays idemp
   const recovered = await openFlow({policy: gate, store, asyncIdentityIndex: backing})
   assert.equal(recovered.batch, 1)
   assert.deepEqual(await backing.getMany('doc-1', [1]), [{id: 1, record: {seq: 1, step: 'review'}}])
+})
+
+test('FL-13: emptied or replaced async index fails with ERR_IDENTITY_INDEX in parity with sync (0, 1, many journal records, default bounds, carried entries, and complete/prefilled bridges)', async () => {
+  const mkSync = () => {
+    const map = new Map()
+    return {identityIndex: {get: (_, id) => map.get(id), set: (_, id, rec) => { map.set(id, rec) }}}
+  }
+  const mkAsync = () => ({asyncIdentityIndex: createMemoryAsyncIdentityIndex()})
+  const batches3 = [
+    [ev('m', 'review', 1), ev('n', 'review', 2), ev('a', 'edit', 3)],
+    [ev('q', 'x', 4)],
+    [ev('b', 'x', 5)],
+  ]
+
+  // 1. Sync vs async parity across 0, 1, and 2 pending journal records and maxIdentityEntries 0 and 1.
+  for (const kind of ['sync', 'async']) {
+    for (const ckAt of [1, 2, 3]) {
+      for (const limit of [0, 1]) {
+        const store = createMemoryStore()
+        const opts = {policy: gate, store, maxIdentityEntries: limit}
+        const flow = await openFlow({...opts, ...(kind === 'sync' ? mkSync() : mkAsync())})
+        for (let i = 0; i < 3; i++) {
+          await flow.append(batches3[i])
+          if (i + 1 === ckAt) await flow.checkpoint()
+        }
+        // Reopen with a brand-new empty index: must fail with ERR_IDENTITY_INDEX (never 'observed')
+        // and, when recovery rejects, must never pollute the empty index with partial commits.
+        let emptyCommits = 0
+        const emptyBacking = createMemoryAsyncIdentityIndex()
+        const emptyAsync = {
+          getMany: (s, ids) => emptyBacking.getMany(s, ids),
+          commit: (s, entries) => { emptyCommits++; return emptyBacking.commit(s, entries) },
+        }
+        await assert.rejects(async () => {
+          const reopened = await openFlow({...opts, ...(kind === 'sync' ? mkSync() : {asyncIdentityIndex: emptyAsync})})
+          await reopened.append([ev('m', 'review', 6), ev('P', 'publish', 7)])
+        }, {code: 'ERR_IDENTITY_INDEX'}, `${kind} ckAt=${ckAt} limit=${limit} empty index`)
+        assert.equal(emptyCommits, 0, `${kind} ckAt=${ckAt} limit=${limit} must not commit to empty index`)
+
+        // Reopen with a replaced index holding a different record for the anchor: also ERR_IDENTITY_INDEX.
+        const wrongSyncMap = new Map([['a', {seq: 99, step: 'edit'}], ['q', {seq: 99, step: 'x'}], ['b', {seq: 99, step: 'x'}]])
+        const wrongAsync = createMemoryAsyncIdentityIndex()
+        await wrongAsync.commit('doc-1', [
+          {id: 'a', seq: 99, step: 'edit'},
+          {id: 'q', seq: 100, step: 'x'},
+          {id: 'b', seq: 101, step: 'x'},
+        ])
+        await assert.rejects(async () => {
+          const reopened = await openFlow({
+            ...opts,
+            ...(kind === 'sync'
+              ? {identityIndex: {get: (_, id) => wrongSyncMap.get(id), set: (_, id, rec) => { wrongSyncMap.set(id, rec) }}}
+              : {asyncIdentityIndex: wrongAsync}),
+          })
+          await reopened.append([ev('m', 'review', 6), ev('P', 'publish', 7)])
+        }, {code: 'ERR_IDENTITY_INDEX'}, `${kind} ckAt=${ckAt} limit=${limit} replaced index`)
+      }
+    }
+  }
+
+  // 2. Default options (window 1024, checkpointEvery 64): 71 batches -> checkpoint 64, 7 replayed.
+  {
+    const store = createMemoryStore()
+    let flow = await openFlow({policy: gate, store, asyncIdentityIndex: createMemoryAsyncIdentityIndex()})
+    let seq = 1
+    const nextId = () => `k${(seq * 7919) % 100003}`
+    await flow.append([ev('m', 'review', seq++), ev('n', 'review', seq++), ev('a', 'edit', seq++)])
+    for (let b = 0; b < 70; b++) {
+      await flow.append(Array.from({length: 20}, () => ev(nextId(), 'x', seq++)))
+    }
+    await assert.rejects(async () => {
+      flow = await openFlow({policy: gate, store, asyncIdentityIndex: createMemoryAsyncIdentityIndex()})
+      await flow.append([ev('m', 'review', seq++), ev('P', 'publish', seq++)])
+    }, {code: 'ERR_IDENTITY_INDEX'})
+  }
+
+  // 3. Carried path (commit fails -> detached reopen -> checkpoint -> empty index attached).
+  {
+    const store = createMemoryStore()
+    const opts = {policy: gate, store, maxIdentityEntries: 0}
+    const backing = createMemoryAsyncIdentityIndex()
+    let down = false
+    const remote = {
+      getMany: (s, ids) => backing.getMany(s, ids),
+      commit: async (s, entries) => { if (down) throw new Error('down'); return backing.commit(s, entries) },
+    }
+    const f1 = await openFlow({...opts, asyncIdentityIndex: remote})
+    await f1.append(batches3[0])
+    await f1.append(batches3[1])
+    await f1.checkpoint()
+    down = true
+    await assert.rejects(f1.append(batches3[2]), {code: 'ERR_IDENTITY_INDEX'})
+    // Detached reopen writes a checkpoint carrying uncommitted [b@5] and confirmed anchor q@4.
+    const f2 = await openFlow(opts)
+    await f2.checkpoint()
+    // Second detached reopen + checkpoint preserves both uncommitted [b@5] and confirmed anchor q@4.
+    const f3 = await openFlow(opts)
+    await f3.append([ev('c', 'x', 6)])
+    await f3.checkpoint()
+    // Reattaching an EMPTY index fails on open with ERR_IDENTITY_INDEX without committing anything.
+    let emptyCommits = 0
+    const empty = createMemoryAsyncIdentityIndex()
+    await assert.rejects(openFlow({
+      ...opts,
+      asyncIdentityIndex: {
+        getMany: (s, ids) => empty.getMany(s, ids),
+        commit: (s, entries) => { emptyCommits++; return empty.commit(s, entries) },
+      },
+    }), {code: 'ERR_IDENTITY_INDEX'})
+    assert.equal(emptyCommits, 0)
+    // Reattaching the REAL index succeeds and commits carried [b@5].
+    down = false
+    const f4 = await openFlow({...opts, asyncIdentityIndex: remote})
+    assert.deepEqual(await backing.getMany('doc-1', ['q', 'b']), [
+      {id: 'q', record: {seq: 4, step: 'x'}},
+      {id: 'b', record: {seq: 5, step: 'x'}},
+    ])
+    await assert.rejects(f4.append([ev('m', 'review', 7), ev('P', 'publish', 8)]), {code: 'ERR_CONFLICTING_REPLAY'})
+  }
+
+  // 4. Detached batch + complete:true journal batch (no checkpoint) -> empty non-complete index fails.
+  {
+    const store = createMemoryStore()
+    const opts = {policy: gate, store, maxIdentityEntries: 0}
+    const f1 = await openFlow(opts)
+    await f1.append(batches3[0]) // m@1 forgotten
+    const idxA = createMemoryAsyncIdentityIndex()
+    await idxA.commit('doc-1', [
+      {id: 'm', seq: 1, step: 'review'},
+      {id: 'n', seq: 2, step: 'review'},
+      {id: 'a', seq: 3, step: 'edit'},
+    ])
+    const f2 = await openFlow({...opts, asyncIdentityIndex: {complete: true, getMany: idxA.getMany, commit: idxA.commit}})
+    await f2.append(batches3[1])
+    // Empty non-complete index must fail with ERR_IDENTITY_INDEX (never falsely clear m@5).
+    await assert.rejects(openFlow({...opts, asyncIdentityIndex: createMemoryAsyncIdentityIndex()}), {code: 'ERR_IDENTITY_INDEX'})
+    // Original backfilled index succeeds even when reopened without complete: true.
+    const f3 = await openFlow({...opts, asyncIdentityIndex: idxA})
+    await assert.rejects(f3.append([ev('m', 'review', 5), ev('P', 'publish', 6)]), {code: 'ERR_CONFLICTING_REPLAY'})
+  }
+
+  // 5. Detached batch (nothing forgotten) + pre-filled non-complete index (no checkpoint) -> empty index fails.
+  {
+    const store = createMemoryStore()
+    const f1 = await openFlow({policy: gate, store, maxIdentityEntries: 10})
+    await f1.append(batches3[0]) // nothing forgotten yet
+    const idxA = createMemoryAsyncIdentityIndex()
+    await idxA.commit('doc-1', [
+      {id: 'm', seq: 1, step: 'review'},
+      {id: 'n', seq: 2, step: 'review'},
+      {id: 'a', seq: 3, step: 'edit'},
+    ])
+    const f2 = await openFlow({policy: gate, store, asyncIdentityIndex: idxA, maxIdentityEntries: 0})
+    await f2.append(batches3[1]) // m@1 is now forgotten; toCommit was only [q@4]
+    await assert.rejects(openFlow({
+      policy: gate,
+      store,
+      asyncIdentityIndex: createMemoryAsyncIdentityIndex(),
+      maxIdentityEntries: 0,
+    }), {code: 'ERR_IDENTITY_INDEX'})
+    const f3 = await openFlow({policy: gate, store, asyncIdentityIndex: idxA, maxIdentityEntries: 0})
+    await assert.rejects(f3.append([ev('m', 'review', 5), ev('P', 'publish', 6)]), {code: 'ERR_CONFLICTING_REPLAY'})
+  }
+})
+
+test('FL-13: carried uncommitted entries survive two separate detached reopens and checkpoints before reattach', async () => {
+  const store = createMemoryStore()
+  const idx = createMemoryAsyncIdentityIndex()
+  const opts = {policy: gate, store, checkpointEvery: 1}
+  // Batch 1 commit fails.
+  const failing = await openFlow({...opts, asyncIdentityIndex: {getMany: idx.getMany, commit: async () => { throw new Error('down') }}})
+  await assert.rejects(failing.append([ev(1, 'review', 1)]), {code: 'ERR_IDENTITY_INDEX'})
+  // First detached reopen appends and checkpoints.
+  const d1 = await openFlow(opts)
+  await d1.append([ev(2, 'edit', 2)])
+  assert.equal((await store.load('doc-1')).journal.length, 0)
+  // Second detached reopen appends and checkpoints again (must keep carried entry 1).
+  const d2 = await openFlow(opts)
+  await d2.append([ev(3, 'edit', 3)])
+  assert.equal((await store.load('doc-1')).journal.length, 0)
+  // Reattach replays carried entry 1 into idx and continues cleanly.
+  const reattached = await openFlow({...opts, asyncIdentityIndex: idx})
+  const r4 = await reattached.append([ev(4, 'review', 4)])
+  assert.equal(r4.batch, 4)
+  assert.deepEqual(await idx.getMany('doc-1', [1, 2, 3, 4]), [
+    {id: 1, record: {seq: 1, step: 'review'}},
+    {id: 2, record: {seq: 2, step: 'edit'}},
+    {id: 3, record: {seq: 3, step: 'edit'}},
+    {id: 4, record: {seq: 4, step: 'review'}},
+  ])
+})
+
+test('FL-13: unverified held event outside rules (non-rule step) does not wedge reattach on ERR_CONFLICTING_REPLAY', async () => {
+  const store = createMemoryStore()
+  const idx = createMemoryAsyncIdentityIndex()
+  const opts = {policy: gate, store, maxIdentityEntries: 0}
+  // Attached: X uses non-rule step 'x', forgotten immediately when Y@2 is last.
+  const f1 = await openFlow({...opts, asyncIdentityIndex: idx})
+  await f1.append([ev('X', 'x', 1), ev('Y', 'edit', 2)])
+  // Detached: publish and review, then X@5 as non-rule step 'x' (held only in snapshot.last, outside rules).
+  const f2 = await openFlow(opts)
+  await f2.append([ev('P', 'publish', 3), ev('R', 'review', 4)])
+  const f3 = await openFlow(opts)
+  await f3.append([ev('X', 'x', 5)])
+  // Reattach and append only new events: must succeed and preserve original X@1 in idx.
+  const f4 = await openFlow({...opts, asyncIdentityIndex: idx})
+  const res = await f4.append([ev('Z', 'publish', 6)])
+  assert.equal(res.batch, 4)
+  assert.equal(res.report.checks[0].status, 'unknown')
+  assert.deepEqual(await idx.getMany('doc-1', ['X', 'Z']), [
+    {id: 'X', record: {seq: 1, step: 'x'}},
+    {id: 'Z', record: {seq: 6, step: 'publish'}},
+  ])
+})
+
+test('FL-13: openFlow signal aborts carried-entry commit and anchor verification; malformed sealed uncommitted metadata gives ERR_CORRUPT_STORAGE', async () => {
+  // 1. Signal aborts in-flight commit of carried entries on reattach.
+  {
+    const store = createMemoryStore()
+    const backing = createMemoryAsyncIdentityIndex()
+    const opts = {policy: gate, store, checkpointEvery: 1}
+    const f1 = await openFlow({...opts, asyncIdentityIndex: {getMany: backing.getMany, commit: async () => { throw new Error('down') }}})
+    await assert.rejects(f1.append([ev(1, 'review', 1)]), {code: 'ERR_IDENTITY_INDEX'})
+    const detached = await openFlow(opts)
+    await detached.append([ev(2, 'edit', 2)]) // writes checkpoint carrying uncommitted [1]
+
+    const ac = new AbortController()
+    let seenSignal = null
+    await assert.rejects(openFlow({
+      ...opts,
+      signal: ac.signal,
+      asyncIdentityIndex: {
+        getMany: (s, ids) => backing.getMany(s, ids),
+        commit(_s, _entries, callOpts) {
+          seenSignal = callOpts?.signal ?? null
+          ac.abort()
+          return new Promise(resolve => { setTimeout(resolve, 80).unref() })
+        },
+      },
+    }), {code: 'ERR_IDENTITY_INDEX'})
+    assert.equal(seenSignal?.aborted, true)
+  }
+
+  // 2. Signal aborts pre-commit anchor verification getMany on recovery.
+  {
+    const store = createMemoryStore()
+    const backing = createMemoryAsyncIdentityIndex()
+    const opts = {policy: gate, store, maxIdentityEntries: 0}
+    const f1 = await openFlow({...opts, asyncIdentityIndex: backing})
+    await f1.append([ev(1, 'review', 1), ev(2, 'edit', 2)])
+    await f1.checkpoint()
+    await f1.append([ev(3, 'review', 3)])
+
+    const ac = new AbortController()
+    let seenSignal = null
+    let commitCalled = false
+    await assert.rejects(openFlow({
+      ...opts,
+      signal: ac.signal,
+      asyncIdentityIndex: {
+        getMany(_s, ids, callOpts) {
+          seenSignal = callOpts?.signal ?? null
+          ac.abort()
+          return new Promise(resolve => {
+            setTimeout(() => resolve(ids.map(id => ({id, record: {seq: 2, step: 'edit'}}))), 80).unref()
+          })
+        },
+        commit: async () => { commitCalled = true },
+      },
+    }), {code: 'ERR_IDENTITY_INDEX'})
+    assert.equal(seenSignal?.aborted, true)
+    assert.equal(commitCalled, false)
+  }
+
+  // 3. Correctly sealed checkpoints with malformed uncommitted / confirmedIndexed / requiresComplete fail with ERR_CORRUPT_STORAGE.
+  {
+    const baseStore = createMemoryStore()
+    const backing = createMemoryAsyncIdentityIndex()
+    const f = await openFlow({policy: gate, store: baseStore, asyncIdentityIndex: backing, checkpointEvery: 1})
+    await f.append([ev(1, 'review', 1)])
+    const validText = (await baseStore.load('doc-1')).checkpoint
+    const parts = validText.split(' ')
+    const validBody = JSON.parse(parts.slice(4).join(' '))
+    const digest = policyDigest(gate)
+    const sealCheckpoint = bodyObj => {
+      const json = JSON.stringify(bodyObj)
+      const sum = createHash('sha256').update(`ofd-checkpoint-1 1 ${digest} ${json}`).digest('hex')
+      return `ofd-checkpoint-1 1 ${digest} ${sum} ${json}`
+    }
+    const badBodies = [
+      {...validBody, uncommitted: 'not-an-array', confirmedIndexed: null},
+      {...validBody, uncommitted: [], confirmedIndexed: null},
+      {...validBody, uncommitted: [[1, 1]], confirmedIndexed: null},
+      {...validBody, uncommitted: [[-1, 1, 'review']], confirmedIndexed: null},
+      {...validBody, uncommitted: [[1, 0, 'review']], confirmedIndexed: null},
+      {...validBody, uncommitted: [[1, 1, '']], confirmedIndexed: null},
+      {...validBody, uncommitted: [[1, 1, 'review']]}, // missing confirmedIndexed
+      {...validBody, confirmedIndexed: null}, // confirmedIndexed without uncommitted
+      {...validBody, uncommitted: [[1, 1, 'review']], confirmedIndexed: {id: 1, step: 'review', seq: 99}}, // seq > lastSeq
+      {...validBody, uncommitted: [[1, 1, 'review']], confirmedIndexed: {id: 1, step: 'review'}}, // missing seq
+      {...validBody, uncommitted: [[1, 1, 'review']], confirmedIndexed: {id: 1, step: 'review', seq: 1, extra: 1}}, // extra key
+      {...validBody, uncommitted: [[1, 1, 'review']], confirmedIndexed: null, requiresComplete: false},
+      {...validBody, requiresComplete: true}, // requiresComplete without uncommitted
+    ]
+    for (const badBody of badBodies) {
+      const corruptStore = {
+        load: async () => ({checkpoint: sealCheckpoint(badBody), journal: []}),
+        append: async () => {},
+        checkpoint: async () => {},
+      }
+      await assert.rejects(openFlow({policy: gate, store: corruptStore, asyncIdentityIndex: backing}), {code: 'ERR_CORRUPT_STORAGE'})
+    }
+  }
 })

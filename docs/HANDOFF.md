@@ -72,6 +72,16 @@ An independent reviewer attacked the first 0.6.0 commit with differential fuzzin
 | FL13-R1-06 | Demo lost keyboard focus (`document.activeElement === BODY`) after opening a file from the empty or failure panel | Restored focus to the selected timeline event on success or the failure/empty panel's first action on failure/empty; verified in Chromium 138 and WebKit 18.5 |
 | FL13-R1-07..09 | `createFileStore` single-writer limit, sequence-collision recovery outside CAS contract, unmeasured "under 1 ms" overhead claim | Documented `createFileStore` single-writer limit and out-of-contract sequence-collision reconciliation; added `async-identity-index-local` benchmark and reported measured p50/p95/max |
 
+## Review findings for FL-13 (round 2)
+
+A second independent review round tested emptied/replaced async indexes across pending journals and carried entries, and ran mutation checks against the round-1 fixes. All blocking findings and the new low finding were fixed, each with a regression test and verified mutation kills:
+
+| ID | Finding | Fix |
+| --- | --- | --- |
+| FL13-R2-01 | Recovery committed pending journal or carried entries before verifying the async index, masking an emptied or replaced index so the next append falsely returned `observed` | Verify every earlier confirmed anchor (checkpoint `identity.indexed`, carried `confirmedIndexed`, sync-indexed anchors, or pre-existing journal witnesses) in one `getMany` before recovery's first `commit`, failing with `ERR_IDENTITY_INDEX` without writing; carry `confirmedIndexed` (and `requiresComplete` when needed) beside `uncommitted` across detached checkpoints; updated line 161 of `tests/async-identity.test.js` (`['load', 'commit:1']` -> `['load', 'getMany:1', 'commit:1']`) and added sync/async parity tests across 0, 1, many journal records, default bounds, carried entries, and `complete`/pre-filled bridges |
+| FL13-R2-02 | Missing regression tests for (a) carried entries surviving a second detached reopen + checkpoint and (b) unverified held events outside rules (differential test used only rule steps) | Added targeted regression tests for two detached reopens + checkpoints and for the minimized non-rule held event case, added non-rule step `'note'` to the random sync/async differential test, and verified both mutants are killed |
+| FL13-R2-03 | Carried-entry commit ignoring `openFlow` `signal` and skipping field validation in `readUncommitted` were not caught by tests | Added tests aborting `openFlow` via `signal` during carried-entry commit and anchor verification `getMany`, plus sealed checkpoints with malformed `uncommitted`/`confirmedIndexed`/`requiresComplete` expecting `ERR_CORRUPT_STORAGE`; verified all mutants are killed |
+
 ## Residual risks
 
 The full list is in the [architecture](ARCHITECTURE.md#residual-risks). In short:

@@ -1348,7 +1348,7 @@ return {canonicalPolicy, digestOf, policyDigest, parseBounds, createSnapshot, re
 // src/durable.js
 const m12 = (() => {
 const {fail, FlowError, guardAsync} = m0
-const {compilePolicy, deepFreeze, isCode, isKey, isObject, isRecord, isSeq, onlyKeys, own} = m2
+const {compilePolicy, deepFreeze, exactKeys, isCode, isKey, isObject, isRecord, isSeq, onlyKeys, own} = m2
 const {collectQueryIds, createSnapshot, digestOf, parseBounds, planAsyncBatch, resumeInspect} = m11
 const {parseOptions} = m6
 const {isSignal, openAsyncIndex, openIndex, validTimeout} = m9
@@ -1435,7 +1435,7 @@ function serializeAsyncNotes(complete, answers) {
 }
 function readUncommitted(value) {
   if (value === undefined) return []
-  if (!Array.isArray(value)) fail('corrupt storage')
+  if (!Array.isArray(value) || value.length === 0) fail('corrupt storage')
   const entries = []
   for (let i = 0; i < value.length; i++) {
     const item = own(value, i)
@@ -1445,6 +1445,28 @@ function readUncommitted(value) {
     entries.push({id, seq: seq + 0, step})
   }
   return entries
+}
+const ANCHOR_KEYS = new Set(['id', 'step', 'seq'])
+function readAnchor(value, lastSeq) {
+  if (value === null) return null
+  if (!isRecord(value) || !exactKeys(value, ANCHOR_KEYS)) fail('corrupt storage')
+  const [id, step, seq] = [own(value, 'id'), own(value, 'step'), own(value, 'seq')]
+  if (!isKey(id) || !isCode(step) || !isSeq(seq) || lastSeq === null || seq > lastSeq) fail('corrupt storage')
+  return {id, step, seq: seq + 0}
+}
+function readCarriedMeta(body, hasCarried, snapshotIndexed, lastSeq) {
+  const rawConfirmed = own(body, 'confirmedIndexed')
+  const rawRequiresComplete = own(body, 'requiresComplete')
+  if (!hasCarried) {
+    if (rawConfirmed !== undefined || rawRequiresComplete !== undefined) fail('corrupt storage')
+    return {anchor: snapshotIndexed, requiresComplete: false}
+  }
+  if (rawConfirmed === undefined) fail('corrupt storage')
+  if (rawRequiresComplete !== undefined && rawRequiresComplete !== true) fail('corrupt storage')
+  return {
+    anchor: readAnchor(rawConfirmed, lastSeq),
+    requiresComplete: rawRequiresComplete === true,
+  }
 }
 function copyEvents(events) {
   if (!Array.isArray(events)) fail('invalid stream')
@@ -1499,6 +1521,21 @@ function openFlow(options) {
       for (const {id, seq, step} of entries)
         if (!uncommittedById.has(id)) uncommittedById.set(id, {id, seq, step})
     }
+    let confirmedAnchor = null
+    let requiresComplete = false
+    const requiredAnchors = new Map()
+    const addRequiredAnchor = anchor => {
+      if (anchor !== null && !requiredAnchors.has(anchor.id))
+        requiredAnchors.set(anchor.id, {id: anchor.id, seq: anchor.seq, step: anchor.step})
+    }
+    let recoveryNeedsComplete = false
+    const pendingCommits = []
+    const pendingCommitIds = new Set()
+    const queueCommit = entries => {
+      if (entries.length === 0) return
+      pendingCommits.push(entries)
+      for (const {id} of entries) pendingCommitIds.add(id)
+    }
     const loaded = await stored(() => store.load(stream))
     const text = isRecord(loaded) ? own(loaded, 'checkpoint') : undefined
     const journal = isRecord(loaded) ? own(loaded, 'journal') : undefined
@@ -1508,13 +1545,16 @@ function openFlow(options) {
       if (!isRecord(body) || !(own(body, 'last') === null || isRecord(own(body, 'last')))) fail('corrupt storage')
       resumeInspect(body.snapshot, [], policy)
       const carried = readUncommitted(own(body, 'uncommitted'))
-      if (carried.length > 0) {
-        if (asyncIndex !== null) await asyncIndex.commit(carried, openSignal)
-        else addUncommitted(carried)
-      }
+      const snapshotIndexed = isRecord(own(body.snapshot, 'identity')) ? own(body.snapshot.identity, 'indexed') : null
+      const meta = readCarriedMeta(body, carried.length > 0, snapshotIndexed, own(body.snapshot, 'lastSeq'))
       snapshot = deepFreeze(body.snapshot)
       batch = number
       last = deepFreeze(body.last)
+      confirmedAnchor = meta.anchor
+      requiresComplete = meta.requiresComplete
+      if (carried.length > 0) queueCommit(carried)
+      if (meta.anchor !== null) addRequiredAnchor(meta.anchor)
+      if (meta.requiresComplete) recoveryNeedsComplete = true
     }
     let checkpointed = batch
     let skipped = 0
@@ -1530,16 +1570,55 @@ function openFlow(options) {
       const {content, limits, index} = record.body
       const contentDigest = sha256(JSON.stringify(content))
       if (isRecord(index) && own(index, 'mode') === 'async') {
-        const planned = evaluateAsync(content, limits, recallAsync(index))
-        if (planned.toCommit.length > 0) {
-          if (asyncIndex !== null) await asyncIndex.commit(planned.toCommit, openSignal)
-          else addUncommitted(planned.toCommit)
+        const recalled = recallAsync(index)
+        const prevIdentity = isRecord(own(snapshot, 'identity')) ? snapshot.identity : null
+        const prevIndexed = prevIdentity === null ? null : prevIdentity.indexed
+        const prevForgotten = prevIdentity === null ? null : prevIdentity.forgotten
+        if (prevIndexed !== null && !pendingCommitIds.has(prevIndexed.id)) {
+          addRequiredAnchor(prevIndexed)
         }
+        let witness = null
+        for (const [id, rec] of recalled.answers) {
+          if (rec !== null && !pendingCommitIds.has(id) && snapshot.lastSeq !== null && rec.seq <= snapshot.lastSeq) {
+            const entry = {id, seq: rec.seq, step: rec.step}
+            addRequiredAnchor(entry)
+            if (witness === null || entry.seq > witness.seq) witness = entry
+          }
+        }
+        if (witness !== null && confirmedAnchor === null) confirmedAnchor = witness
+        else if (witness === null && prevIndexed === null && prevForgotten !== null && recalled.complete === true) {
+          recoveryNeedsComplete = true
+          requiresComplete = true
+        }
+        const planned = evaluateAsync(content, limits, recalled)
+        queueCommit(planned.toCommit)
         adopt(record.batch, contentDigest, planned)
       } else {
-        adopt(record.batch, contentDigest, evaluate(content, limits, recall(index)))
+        const result = evaluate(content, limits, recall(index))
+        const nextIndexed = result.snapshot.identity.indexed
+        if (nextIndexed !== null && !pendingCommitIds.has(nextIndexed.id)) {
+          addRequiredAnchor(nextIndexed)
+          confirmedAnchor = nextIndexed
+        }
+        adopt(record.batch, contentDigest, result)
       }
       pending++
+    }
+    if (pendingCommits.length > 0) {
+      if (asyncIndex !== null) {
+        if (recoveryNeedsComplete && !asyncIndex.complete) fail('identity index')
+        if (requiredAnchors.size > 0) {
+          const verified = await asyncIndex.getMany([...requiredAnchors.keys()], openSignal)
+          for (const [id, expected] of requiredAnchors) {
+            const actual = verified.get(id)
+            if (actual === undefined || actual === null || actual.seq !== expected.seq || actual.step !== expected.step)
+              fail('identity index')
+          }
+        }
+        for (const entries of pendingCommits) await asyncIndex.commit(entries, openSignal)
+      } else {
+        for (const entries of pendingCommits) addUncommitted(entries)
+      }
     }
     const recovered = deepFreeze({checkpoint: checkpointed, replayed: pending, skipped})
     let broken = false
@@ -1571,6 +1650,10 @@ function openFlow(options) {
             uncommitted: [...uncommittedById.values()]
               .sort((a, b) => a.seq - b.seq)
               .map(({seq, id, step}) => [seq, id, step]),
+            confirmedIndexed: confirmedAnchor === null
+              ? null
+              : {id: confirmedAnchor.id, step: confirmedAnchor.step, seq: confirmedAnchor.seq},
+            ...(requiresComplete ? {requiresComplete: true} : {}),
           }
         : {snapshot, last}
       await write(() => store.checkpoint(
