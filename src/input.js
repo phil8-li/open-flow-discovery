@@ -32,7 +32,9 @@ export function codeList(list) {
 // `known` (optional) lists validated {id, step, seq} records that precede `events`, such as the
 // events a snapshot retains. They take part in the replay and sequence checks exactly as earlier
 // events of one batch would, and they are included in the returned trace.
-export function normalize(events, scope, known = []) {
+// `lookup` (optional) returns the {seq, step} already on record for an id outside `known`, or
+// undefined. A record that disagrees is a conflicting replay, with the same precedence.
+export function normalize(events, scope, known = [], lookup = undefined) {
   if (!Array.isArray(events) || !isCode(scope)) fail('invalid stream')
   const seen = new Map()
   for (const record of known) seen.set(record.id, record)
@@ -45,9 +47,9 @@ export function normalize(events, scope, known = []) {
     if (own(event, 'stream') !== scope || !isKey(id) || !isSeq(declared) || !isCode(step))
       fail('invalid stream')
     const seq = declared + 0
-    const previous = seen.get(id)
-    if (previous === undefined) seen.set(id, {id, step, seq})
-    else if (previous.step !== step || previous.seq !== seq) fail('conflicting replay')
+    const previous = seen.get(id) ?? lookup?.(id)
+    if (previous !== undefined && (previous.step !== step || previous.seq !== seq)) fail('conflicting replay')
+    if (!seen.has(id)) seen.set(id, {id, step, seq})
   }
   const trace = [...seen.values()].sort((a, b) => a.seq - b.seq)
   for (let i = 1; i < trace.length; i++)

@@ -5,9 +5,11 @@ import {
   inspectWindow, normalizeRanges, policyDigest, resumeInspect,
 } from 'open-flow-discovery'
 import type {
-  Check, Event, FlowErrorCode, Report, Resumed, SeqRange, Snapshot, WindowCheck, WindowPolicy, WindowReport,
+  Check, Event, FlowErrorCode, IdentityIndex, IdentityRecord, Key, Report, Resumed, SeqRange, Snapshot, SnapshotV1,
+  WindowCheck, WindowPolicy, WindowReport,
 } from 'open-flow-discovery'
-import schema from 'open-flow-discovery/schema/snapshot-v1.schema.json' with {type: 'json'}
+import schemaV1 from 'open-flow-discovery/schema/snapshot-v1.schema.json' with {type: 'json'}
+import schema from 'open-flow-discovery/schema/snapshot-v2.schema.json' with {type: 'json'}
 
 const events: Event[] = [
   {id: 1, stream: 'build-7', step: 'review', seq: 1},
@@ -33,16 +35,28 @@ const hidden: SeqRange | null = check ? check.hidden : null
 const status: 'unknown' | 'gap' | 'observed' | undefined = check?.status
 const pending: readonly string[] = [...report.untriggered, ...report.undetermined]
 
-let snapshot: Snapshot = createSnapshot(policy)
+let snapshot: Snapshot = createSnapshot(policy, {maxIdentityEntries: 100, maxRanges: undefined})
 const step: Resumed = resumeInspect(snapshot, events, policy, {missing})
 snapshot = JSON.parse(JSON.stringify(step.snapshot)) as Snapshot
-const version: 1 = snapshot.snapshotVersion
-const constant: 1 = SNAPSHOT_VERSION
+const version: 2 = snapshot.snapshotVersion
+const constant: 2 = SNAPSHOT_VERSION
+
+// FL-08: a host identity index, a v1 snapshot as input, and stated doubt and precision loss.
+const records = new Map<string, IdentityRecord>()
+const key = (stream: string, id: Key): string => JSON.stringify([stream, id])
+const index: IdentityIndex = {
+  get: (stream, id) => records.get(key(stream, id)),
+  set: (stream, id, record) => { records.set(key(stream, id), record) },
+}
+const indexed: Resumed = resumeInspect(snapshot, [], policy, {identityIndex: index, maxIdentityEntries: 0})
+const doubted: Key[] = indexed.report.checks.flatMap(c => c.identity?.unverified.map(u => u.id) ?? [])
+const lost: number = indexed.report.coverage.compacted?.envelopes.reduce((n, e) => n + e.sequences, 0) ?? 0
+const migrate = (old: SnapshotV1): Snapshot => resumeInspect(old, [], policy).snapshot
 const digest: string = policyDigest(policy)
 const text: string = encodeReport(report, {maxOutputBytes: LIMITS.maxOutputBytes, space: 2})
 const size: number = encodedLength(report, {space: 2})
 const ceiling: 1048576 = LIMITS.maxInputBytes
-const schemaVersion: unknown = schema.properties.snapshotVersion
+const schemaVersion: unknown[] = [schema.properties.snapshotVersion, schemaV1.properties.snapshotVersion]
 
 try {
   encodeReport(report, {maxOutputBytes: 1})
@@ -63,8 +77,12 @@ report.checks.push(report.checks[0]!)
 const wrong: WindowCheck['status'] = 'pass'
 // @ts-expect-error FlowError cannot be constructed by consumers
 new FlowError()
-// @ts-expect-error the snapshot version is the literal 1
-const v2: Snapshot = {...snapshot, snapshotVersion: 2}
+// @ts-expect-error the snapshot version is the literal 2
+const v3: Snapshot = {...snapshot, snapshotVersion: 3}
+// @ts-expect-error an index needs set or commit
+resumeInspect(snapshot, [], policy, {identityIndex: {get: () => undefined}})
+// @ts-expect-error snapshot bounds are not batch options
+inspectWindow(events, policy, {maxIdentityEntries: 1})
 
-void [first, kinds, hidden, status, pending, version, constant, digest, text, size, ceiling, schemaVersion, wrong, v2,
-  unversionedDigest]
+void [first, kinds, hidden, status, pending, version, constant, digest, text, size, ceiling, schemaVersion, wrong, v3,
+  doubted, lost, migrate,   unversionedDigest]

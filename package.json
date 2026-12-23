@@ -9,6 +9,7 @@
       "default": "./index.js"
     },
     "./schema/snapshot-v1.schema.json": "./schema/snapshot-v1.schema.json",
+    "./schema/snapshot-v2.schema.json": "./schema/snapshot-v2.schema.json",
     "./package.json": "./package.json"
   },
   "engines": {

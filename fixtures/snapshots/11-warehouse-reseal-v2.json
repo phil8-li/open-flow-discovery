@@ -1,0 +1,15 @@
+{
+  "source": "positive/11-warehouse-reseal.json",
+  "snapshot": {
+    "format": "open-flow-discovery/snapshot",
+    "snapshotVersion": 2,
+    "stream": "dock-3",
+    "policyVersion": null,
+    "policyDigest": "sha256:b78e0d8184ae36d1201a3a85945310635278f8724483b4ecae10e26e2d25a0b8",
+    "lastSeq": 14,
+    "last": {"id": "e14", "step": "ship", "seq": 14},
+    "rules": [{"rule": "reseal", "trigger": {"id": "e13", "seq": 13, "verified": true}, "reset": {"id": "e10", "seq": 10, "verified": true}, "require": [{"id": "e11", "seq": 11, "verified": true}, {"id": "e12", "seq": 12, "verified": true}]}, {"rule": "dispatch", "trigger": {"id": "e14", "seq": 14, "verified": true}, "reset": null, "require": [{"id": "e9", "seq": 9, "verified": true}]}],
+    "coverage": {"limit": 10000, "missing": [[7, 7]], "compacted": null},
+    "identity": {"limit": 1024, "entries": [[0, "e0", "label"], [1, "e1", "scan"], [2, "e2", "weigh"], [3, "e3", "reseal"], [4, "e4", "open"], [5, "e5", "scan"], [6, "e6", "reseal"], [8, "e8", "ship"], [9, "e9", "label"], [10, "e10", "open"], [11, "e11", "scan"], [12, "e12", "weigh"], [13, "e13", "reseal"], [14, "e14", "ship"]], "forgotten": null, "indexed": null}
+  }
+}
