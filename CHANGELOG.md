@@ -9,7 +9,7 @@ Added:
 
 Fixed:
 
-- FL-11 demo accessibility: restored keyboard focus after editing, repairing, undoing, resolving a replay conflict, loading a sample, and resizing; replaced the visually-hidden file input tab stop with a native button; hid decorative header/footer SVG icons from assistive technology; added `type="button"` on tabs, landmark label on `#summary`, `aria-describedby` for reset boundaries and unavailable edit action, and keyboard-scrollable region labels for raw data and comparison tables (FL-11 review).
+- FL-11 demo accessibility: restored keyboard focus after editing, repairing, undoing, resolving a replay conflict, loading a sample, opening a file from the empty or failure panel, and resizing; replaced the visually-hidden file input tab stop with a native button; hid decorative header/footer SVG icons from assistive technology; added `type="button"` on tabs, landmark label on `#summary`, `aria-describedby` for reset boundaries and unavailable edit action, and keyboard-scrollable region labels for raw data and comparison tables (FL-11 review).
 
 Unchanged: `discover`, `inspect`, `inspectWindow`, `normalizeRanges`, `encodeReport`, `encodedLength`, `createSnapshot`, `resumeInspect`, `policyDigest`, `analyzeFlow`, `comparePolicies`, `rollbackTo`, synchronous `identityIndex`, `createFileStore`, and the CLI.
 

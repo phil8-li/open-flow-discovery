@@ -836,3 +836,359 @@ test('FL-13: attaching or detaching asyncIdentityIndex between runs preserves re
   assert.equal(r4.report.checks[0].status, 'observed')
   assert.equal(r1.batch, 1)
 })
+
+test('FL-13: commit failure -> detached reopen -> checkpoint -> reattach preserves uncommitted entries (before & after write)', async () => {
+  for (const mode of ['before', 'after']) {
+    for (const maxIdentityEntries of [undefined, 0]) {
+      // Case 1: commit fails, detached reopen appends & triggers checkpointEvery: 1, then reattach.
+      const store = createMemoryStore()
+      const backing = createMemoryAsyncIdentityIndex()
+      let down = true
+      const remote = {
+        getMany: (s, ids) => backing.getMany(s, ids),
+        commit: async (s, entries) => {
+          if (down) {
+            if (mode === 'after') await backing.commit(s, entries)
+            throw new Error('remote down')
+          }
+          return backing.commit(s, entries)
+        },
+      }
+      const opts = {policy: gate, store, checkpointEvery: 1, ...(maxIdentityEntries === undefined ? {} : {maxIdentityEntries})}
+      const f1 = await openFlow({...opts, asyncIdentityIndex: remote})
+      await assert.rejects(f1.append([ev(1, 'review', 1)]), {code: 'ERR_IDENTITY_INDEX'})
+
+      // Detached reopen adopts the journaled batch and checkpoints after a detached append.
+      const f2 = await openFlow(opts)
+      assert.equal(f2.batch, 1)
+      const r2 = await f2.append([ev(2, 'edit', 2)])
+      assert.equal(r2.batch, 2)
+      assert.equal((await store.load('doc-1')).journal.length, 0)
+
+      // Remote returns: reattached openFlow replays uncommitted entries before adopting new batches.
+      down = false
+      const f3 = await openFlow({...opts, asyncIdentityIndex: remote})
+      const r3 = await f3.append([ev(3, 'review', 3)])
+      assert.equal(r3.batch, 3)
+      const stored = await backing.getMany('doc-1', [1, 2, 3])
+      assert.deepEqual(stored, [
+        {id: 1, record: {seq: 1, step: 'review'}},
+        {id: 2, record: {seq: 2, step: 'edit'}},
+        {id: 3, record: {seq: 3, step: 'review'}},
+      ])
+    }
+
+    // Case 2: batch 1 ok, batch 2 commit fails, detached reopen checkpoints directly, then reattach.
+    const store = createMemoryStore()
+    const backing = createMemoryAsyncIdentityIndex()
+    let down = false
+    const remote = {
+      getMany: (s, ids) => backing.getMany(s, ids),
+      commit: async (s, entries) => {
+        if (down) {
+          if (mode === 'after') await backing.commit(s, entries)
+          throw new Error('remote down')
+        }
+        return backing.commit(s, entries)
+      },
+    }
+    const base = {policy: gate, store, maxIdentityEntries: 0}
+    const a1 = await openFlow({...base, asyncIdentityIndex: remote})
+    await a1.append([ev('m', 'review', 1), ev('c', 'edit', 2)])
+    down = true
+    await assert.rejects(a1.append([ev('z', 'review', 3), ev('b', 'edit', 4)]), {code: 'ERR_IDENTITY_INDEX'})
+
+    const detached = await openFlow(base)
+    await detached.checkpoint()
+    assert.equal((await store.load('doc-1')).journal.length, 0)
+
+    down = false
+    const reattached = await openFlow({...base, asyncIdentityIndex: remote})
+    for (let i = 0; i < 3; i++) {
+      const res = await reattached.append([ev(`n${i}`, 'review', 10 + i)])
+      assert.equal(res.batch, 3 + i)
+    }
+    const got = await backing.getMany('doc-1', ['z', 'b'])
+    assert.deepEqual(got, [
+      {id: 'z', record: {seq: 3, step: 'review'}},
+      {id: 'b', record: {seq: 4, step: 'edit'}},
+    ])
+  }
+})
+
+test('FL-13: index attached -> detached replay of old id -> reattached stays unstuck and matches sync differential', async () => {
+  // Minimized regression case (maxIdentityEntries: 0).
+  {
+    const store = createMemoryStore()
+    const idx = createMemoryAsyncIdentityIndex()
+    const opts = {policy: gate, store, maxIdentityEntries: 0}
+    const f1 = await openFlow({...opts, asyncIdentityIndex: idx})
+    await f1.append([ev('X', 'edit', 1), ev('Y', 'edit', 2)])
+    const f2 = await openFlow(opts)
+    await f2.append([ev('X', 'review', 3)]) // accepted unverified while detached
+    const f3 = await openFlow({...opts, asyncIdentityIndex: idx})
+    // Fresh publish must stay unknown (doubt on X@3 is kept) and must not wedge on ERR_CONFLICTING_REPLAY.
+    const pub = await f3.append([ev('P', 'publish', 4)])
+    assert.equal(pub.report.checks[0].status, 'unknown')
+    assert.equal(pub.report.checks[0].identity.reason, 'identity-horizon')
+    // First index record for X stays at seq 1 edit (never overwritten by unverified X@3).
+    assert.deepEqual(await idx.getMany('doc-1', ['X', 'P']), [
+      {id: 'X', record: {seq: 1, step: 'edit'}},
+      {id: 'P', record: {seq: 4, step: 'publish'}},
+    ])
+    // Further fresh-only appends continue to work.
+    const fresh = await f3.append([ev('Z', 'review', 1000)])
+    assert.equal(fresh.batch, 4)
+  }
+
+  // Differential test: sync identityIndex vs asyncIdentityIndex across 400 random attach/detach histories.
+  const rand = rng(13002)
+  const steps = ['review', 'edit', 'publish']
+  for (let run = 0; run < 400; run++) {
+    const ops = []
+    let seq = 1
+    const used = []
+    const batchesCount = 2 + Math.floor(rand() * 4)
+    for (let b = 0; b < batchesCount; b++) {
+      const list = []
+      const count = 1 + Math.floor(rand() * 3)
+      for (let i = 0; i < count; i++) {
+        const id = used.length > 0 && rand() < 0.25
+          ? used[Math.floor(rand() * used.length)]
+          : `i${Math.floor(rand() * 1e5)}`
+        used.push(id)
+        list.push(ev(id, steps[Math.floor(rand() * steps.length)], seq++))
+      }
+      ops.push([list, rand() < 0.5])
+    }
+    for (const kind of ['async', 'sync']) {
+      const store = createMemoryStore()
+      const syncMap = new Map()
+      const syncIdx = {get: (_, id) => syncMap.get(id), set: (_, id, rec) => { syncMap.set(id, rec) }}
+      const asyncIdx = createMemoryAsyncIdentityIndex()
+      const withIdx = kind === 'async' ? {asyncIdentityIndex: asyncIdx} : {identityIndex: syncIdx}
+      const accepted = []
+      const open = on => openFlow({
+        policy: gate,
+        store,
+        maxIdentityEntries: 0,
+        checkpointEvery: 1 + (run % 2),
+        ...(on ? withIdx : {}),
+      })
+      for (const [list, on] of ops) {
+        try {
+          const flow = await open(on)
+          const res = await flow.append(list)
+          accepted.push(...list)
+          // Oracle: if any id was duplicated in accepted, no check may falsely become observed.
+          const firstById = new Map()
+          let hasDup = false
+          for (const e of accepted) {
+            if (firstById.has(e.id)) hasDup = true
+            else firstById.set(e.id, e)
+          }
+          if (hasDup) {
+            const truth = inspectWindow([...firstById.values()], gate).checks
+            for (const c of res.report.checks) {
+              if (c.status === 'observed') {
+                const orig = truth.find(t => t.rule === c.rule && t.trigger === c.trigger)
+                assert.ok(!orig || orig.status === 'observed', `false observed in ${kind} run ${run}`)
+              }
+            }
+          }
+        } catch (error) {
+          assert.equal(error.code, 'ERR_CONFLICTING_REPLAY')
+        }
+      }
+      // Fresh-only events with the index attached must never wedge either path.
+      const tailFlow = await open(true)
+      const tail = await tailFlow.append([ev(`fresh-${run}`, 'review', 1000)])
+      assert.equal(tail.replayed, false)
+    }
+  }
+})
+
+test('FL-13: error precedence matches 0.5.0 for sync/no-index and validates keys before getMany for async', async () => {
+  const mixed = [ev(1, 'review', 1), ev(1, 'edit', 2), ev(null, 'edit', 3)]
+  // No index: conflicting replay precedes later malformed event (byte-identical to 0.5.0).
+  const noIdx = await openFlow({policy: gate, store: createMemoryStore()})
+  await assert.rejects(noIdx.append(mixed), {code: 'ERR_CONFLICTING_REPLAY'})
+  assert.equal(noIdx.batch, 0)
+
+  // Sync identityIndex: conflicting replay precedes later malformed event (byte-identical to 0.5.0).
+  const map = new Map()
+  const syncIdx = {get: (_, id) => map.get(id), set: (_, id, rec) => { map.set(id, rec) }}
+  const withSync = await openFlow({policy: gate, store: createMemoryStore(), identityIndex: syncIdx})
+  await assert.rejects(withSync.append(mixed), {code: 'ERR_CONFLICTING_REPLAY'})
+  assert.equal(withSync.batch, 0)
+
+  // Async identityIndex: invalid id/step fails with ERR_INVALID_STREAM before calling getMany.
+  let called = 0
+  const spy = {
+    getMany: async () => { called++; return [] },
+    commit: async () => {},
+  }
+  const withAsync = await openFlow({policy: gate, store: createMemoryStore(), asyncIdentityIndex: spy})
+  await assert.rejects(withAsync.append(mixed), {code: 'ERR_INVALID_STREAM'})
+  assert.equal(called, 0)
+  assert.equal(withAsync.batch, 0)
+})
+
+test('FL-13: indexTimeoutMs accepts up to 2^31 - 1 and rejects larger values that overflow setTimeout', async () => {
+  const backing = createMemoryAsyncIdentityIndex()
+  const slow = {
+    getMany: async (s, ids) => { await delay(20); return backing.getMany(s, ids) },
+    commit: (s, entries) => backing.commit(s, entries),
+  }
+  // 2^31 - 1 (2147483647) is accepted and does not overflow to 1 ms.
+  const ok = await openFlow({policy: gate, store: createMemoryStore(), asyncIdentityIndex: slow, indexTimeoutMs: 2147483647})
+  const res = await ok.append([ev(1, 'review', 1)])
+  assert.equal(res.batch, 1)
+
+  // Values above 2147483647 are rejected with ERR_INVALID_OPTIONS.
+  for (const ms of [2147483648, 3e9, Number.MAX_SAFE_INTEGER]) {
+    await assert.rejects(
+      openFlow({policy: gate, store: createMemoryStore(), asyncIdentityIndex: slow, indexTimeoutMs: ms}),
+      {code: 'ERR_INVALID_OPTIONS'},
+    )
+  }
+})
+
+test('FL-13: late attach without complete keeps replayed review unknown at every split and backfills held events', async () => {
+  // 1. Late attach without complete: true at every split of story (ids 1,2,3,1,4) with maxIdentityEntries: 0.
+  for (const cuts of everyCut(story.length)) {
+    const bounds = [0, ...cuts, story.length]
+    const chunks = []
+    for (let i = 0; i + 1 < bounds.length; i++) chunks.push(story.slice(bounds[i], bounds[i + 1]))
+    for (let attachAt = 1; attachAt < chunks.length; attachAt++) {
+      const store = createMemoryStore()
+      const detached = await openFlow({policy: gate, store, maxIdentityEntries: 0})
+      let rejected = false
+      for (let i = 0; i < attachAt; i++) {
+        try {
+          await detached.append(chunks[i])
+        } catch (error) {
+          assert.equal(error.code, 'ERR_CONFLICTING_REPLAY')
+          rejected = true
+          break
+        }
+      }
+      if (rejected) continue
+      const emptyRemote = createMemoryAsyncIdentityIndex()
+      const attached = await openFlow({policy: gate, store, asyncIdentityIndex: emptyRemote, maxIdentityEntries: 0})
+      const publishChecks = []
+      for (let i = attachAt; i < chunks.length; i++) {
+        try {
+          const res = await attached.append(chunks[i])
+          for (const c of res.report.checks) if (c.trigger === 4) publishChecks.push(c)
+        } catch (error) {
+          assert.equal(error.code, 'ERR_CONFLICTING_REPLAY')
+          rejected = true
+          break
+        }
+      }
+      if (!rejected) {
+        assert.equal(publishChecks.length, 1, `cuts=${cuts} attachAt=${attachAt} must emit publish check`)
+        assert.equal(publishChecks[0].status, 'unknown', `cuts=${cuts} attachAt=${attachAt} must never falsely clear as observed`)
+        assert.equal(publishChecks[0].identity?.reason, 'identity-horizon')
+      }
+    }
+  }
+  // Explicit assertion on split after edit: [1,2,3] detached -> attach empty index -> [1,4] gives unknown, never observed.
+  {
+    const store = createMemoryStore()
+    await (await openFlow({policy: gate, store, maxIdentityEntries: 0})).append(story.slice(0, 3))
+    const attached = await openFlow({
+      policy: gate,
+      store,
+      asyncIdentityIndex: createMemoryAsyncIdentityIndex(),
+      maxIdentityEntries: 0,
+    })
+    const res = await attached.append(story.slice(3))
+    assert.equal(res.report.checks[0].status, 'unknown')
+    assert.equal(res.report.checks[0].identity?.reason, 'identity-horizon')
+  }
+
+  // 2. Held events from a prior unindexed batch are backfilled into the index at first attach.
+  const store = createMemoryStore()
+  const f1 = await openFlow({policy: gate, store, maxIdentityEntries: 0})
+  await f1.append([ev(1, 'review', 1), ev(2, 'edit', 2)]) // both held by rules; nothing forgotten yet
+  const remote = createMemoryAsyncIdentityIndex()
+  const f2 = await openFlow({policy: gate, store, asyncIdentityIndex: remote, maxIdentityEntries: 0})
+  await f2.append([ev(3, 'review', 3), ev(4, 'edit', 4)]) // retires 1 and 2, after backfilling them
+  const backfilled = await remote.getMany('doc-1', [1, 2, 3, 4])
+  assert.deepEqual(backfilled, [
+    {id: 1, record: {seq: 1, step: 'review'}},
+    {id: 2, record: {seq: 2, step: 'edit'}},
+    {id: 3, record: {seq: 3, step: 'review'}},
+    {id: 4, record: {seq: 4, step: 'edit'}},
+  ])
+  // A subsequent replay of retired id 1 is caught as a conflict thanks to backfill.
+  await assert.rejects(f2.append([ev(1, 'review', 5)]), {code: 'ERR_CONFLICTING_REPLAY'})
+})
+
+test('FL-13: {conflict: true} return outcomes from store.append, store.checkpoint and index.commit map to ERR_CONCURRENT_WRITE', async () => {
+  // 1. store.append returning {conflict: true}
+  {
+    const store = {
+      load: async () => ({checkpoint: null, journal: []}),
+      append: async () => ({conflict: true}),
+      checkpoint: async () => {},
+    }
+    const flow = await openFlow({policy: gate, store})
+    await assert.rejects(flow.append([ev(1, 'review', 1)]), {code: 'ERR_CONCURRENT_WRITE'})
+    // Flow is stopped with ERR_CONCURRENT_WRITE.
+    await assert.rejects(flow.append([ev(2, 'edit', 2)]), {code: 'ERR_CONCURRENT_WRITE'})
+  }
+
+  // 2. store.checkpoint returning {conflict: true}
+  {
+    const base = createMemoryStore()
+    const store = {
+      load: s => base.load(s),
+      append: (s, r, c) => base.append(s, r, c),
+      checkpoint: async () => ({conflict: true}),
+    }
+    const flow = await openFlow({policy: gate, store, checkpointEvery: 1})
+    await assert.rejects(flow.append([ev(1, 'review', 1)]), {code: 'ERR_CONCURRENT_WRITE'})
+    await assert.rejects(flow.checkpoint(), {code: 'ERR_CONCURRENT_WRITE'})
+  }
+
+  // 3. index.commit returning {conflict: true} during append and during recovery
+  {
+    const store = createMemoryStore()
+    const conflictIndex = {
+      getMany: async (_s, ids) => ids.map(id => ({id, record: null})),
+      commit: async () => ({conflict: true}),
+    }
+    const flow = await openFlow({policy: gate, store, asyncIdentityIndex: conflictIndex})
+    await assert.rejects(flow.append([ev(1, 'review', 1)]), {code: 'ERR_CONCURRENT_WRITE'})
+    await assert.rejects(flow.append([ev(2, 'edit', 2)]), {code: 'ERR_CONCURRENT_WRITE'})
+    // Reopening against the same conflicting index also surfaces ERR_CONCURRENT_WRITE during recovery.
+    await assert.rejects(openFlow({policy: gate, store, asyncIdentityIndex: conflictIndex}), {code: 'ERR_CONCURRENT_WRITE'})
+  }
+})
+
+test('FL-13: append signal aborts an in-flight commit and recovery replays idempotently', async () => {
+  const store = createMemoryStore()
+  const backing = createMemoryAsyncIdentityIndex()
+  let commitSignal = null
+  const ac = new AbortController()
+  const slowCommitIndex = {
+    getMany: (s, ids) => backing.getMany(s, ids),
+    commit(_s, _entries, opts) {
+      commitSignal = opts?.signal ?? null
+      ac.abort()
+      return new Promise(() => {})
+    },
+  }
+  const flow = await openFlow({policy: gate, store, asyncIdentityIndex: slowCommitIndex})
+  await assert.rejects(flow.append([ev(1, 'review', 1)], {signal: ac.signal}), {code: 'ERR_IDENTITY_INDEX'})
+  assert.equal(commitSignal?.aborted, true)
+  // Flow stopped after commit abort.
+  await assert.rejects(flow.append([ev(2, 'edit', 2)]), {code: 'ERR_IDENTITY_INDEX'})
+  // Reopen with healthy index replays the journaled batch into commit and succeeds.
+  const recovered = await openFlow({policy: gate, store, asyncIdentityIndex: backing})
+  assert.equal(recovered.batch, 1)
+  assert.deepEqual(await backing.getMany('doc-1', [1]), [{id: 1, record: {seq: 1, step: 'review'}}])
+})

@@ -250,6 +250,8 @@ export type WriteOutcome = void | Readonly<{conflict?: boolean | undefined}>
 
 /**
  * Host storage for one or more streams. Methods may return promises.
+ * Without a compare-and-set store, use one writer per stream (`createFileStore` is single-writer
+ * and ignores `context`).
  * append: after a crash the record is there whole or not at all; for multi-writer safety,
  * compare-and-set on context.expectedBatch and reject with ERR_CONCURRENT_WRITE (or return {conflict: true}).
  * checkpoint: replace the text atomically, then drop journal records at or below context.batch;
@@ -301,7 +303,7 @@ export type OpenFlowOptions = SnapshotBounds & {
   store: FlowStore
   /** Write a checkpoint after this many journal records. Default 64. */
   checkpointEvery?: number | undefined
-  /** Positive integer timeout in milliseconds for each asyncIdentityIndex call (FL-13). */
+  /** Positive integer timeout in milliseconds (1 to 2147483647, i.e. 2^31 - 1) for each asyncIdentityIndex call (FL-13). */
   indexTimeoutMs?: number | undefined
   /** Optional cancellation signal for openFlow recovery calls to asyncIdentityIndex (FL-13). */
   signal?: CancelSignal | undefined

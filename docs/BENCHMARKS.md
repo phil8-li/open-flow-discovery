@@ -4,19 +4,33 @@ All inputs are synthetic. Times are single runs without warm-up, on a machine th
 
 ## FL-13 asynchronous remote identity index
 
-`node --expose-gc scripts/bench.mjs async-identity-index-remote`: 10,000 events with random non-monotonic string IDs across 100 batches of 100 events, `maxIdentityEntries: 0`, `checkpointEvery: 16`, simulated remote delay seeded with Mulberry32 (`seed: 13001`, 2–6 ms base latency + 5 % tail spike of 10–16 ms per RPC). Three trials on macOS arm64, Node.js 26.8.2, 2026-12-23 (bare Node baseline: 46 MiB peak RSS).
+10,000 events with random non-monotonic string IDs across 100 batches of 100 events, `maxIdentityEntries: 0`, `checkpointEvery: 16`, Mulberry32 (`seed: 13001`). Three trials per scenario on macOS arm64, Node.js 22.23.5, 2026-12-23 (bare Node baseline: 51 MiB peak RSS; raw JSONL in `evidence/fl-13/bench-r1-fixes.jsonl`).
+
+1. **Zero-delay local overhead** (`node --expose-gc scripts/bench.mjs async-identity-index-local`, no simulated RPC delay):
 
 | Metric | Trial 1 | Trial 2 | Trial 3 |
 | --- | --- | --- | --- |
 | Events / batches (batch size) | 10,000 / 100 (100) | 10,000 / 100 (100) | 10,000 / 100 (100) |
 | `getMany` / `commit` calls (calls per batch) | 100 / 100 (2) | 100 / 100 (2) | 100 / 100 (2) |
 | Checks (unknown) | 2,500 (0) | 2,500 (0) | 2,500 (0) |
-| Total wall time | 1,279 ms | 1,232 ms | 1,198 ms |
-| Batch latency p50 / p95 / max | 10.2 / 19.4 / 203.9 ms | 10.9 / 22.1 / 108.3 ms | 10.5 / 18.6 / 105.1 ms |
-| Peak heap / peak RSS | 12.3 / 62 MiB | 12.3 / 62 MiB | 12.1 / 61 MiB |
+| Total wall time | 41 ms | 42 ms | 41 ms |
+| Batch latency p50 / p95 / max | 0.3 / 0.7 / 3.3 ms | 0.3 / 0.8 / 3.3 ms | 0.3 / 0.8 / 3.2 ms |
+| Peak heap / peak RSS | 12.2 / 65 MiB | 12.2 / 65 MiB | 12.1 / 65 MiB |
 | Final snapshot | 763 bytes | 763 bytes | 763 bytes |
 
-Batched RPCs hold steady at exactly 2 calls per batch (one `getMany` and one `commit`), keeping local overhead under 1 ms per 100-event batch while verifying every random ID with zero `unknown` checks and a 763-byte snapshot.
+2. **Simulated remote delay** (`node --expose-gc scripts/bench.mjs async-identity-index-remote`, 2–6 ms base latency + 5 % tail spike of 10–16 ms per RPC):
+
+| Metric | Trial 1 | Trial 2 | Trial 3 |
+| --- | --- | --- | --- |
+| Events / batches (batch size) | 10,000 / 100 (100) | 10,000 / 100 (100) | 10,000 / 100 (100) |
+| `getMany` / `commit` calls (calls per batch) | 100 / 100 (2) | 100 / 100 (2) | 100 / 100 (2) |
+| Checks (unknown) | 2,500 (0) | 2,500 (0) | 2,500 (0) |
+| Total wall time | 1,107 ms | 1,126 ms | 1,155 ms |
+| Batch latency p50 / p95 / max | 10.5 / 18.3 / 25.1 ms | 10.9 / 18.5 / 25.2 ms | 10.9 / 20.0 / 24.9 ms |
+| Peak heap / peak RSS | 11.5 / 63 MiB | 11.5 / 64 MiB | 11.5 / 64 MiB |
+| Final snapshot | 763 bytes | 763 bytes | 763 bytes |
+
+Batched RPCs hold steady at exactly 2 calls per batch (one `getMany` and one `commit`), verifying every random ID with zero `unknown` checks and a 763-byte snapshot. Tail latency under zero delay can exceed 1 ms on a loaded machine (measured p50 0.3 ms, p95 0.7–0.8 ms, max 3.2–3.3 ms here; higher under concurrent load).
 
 ## FL-08 design experiment
 

@@ -64,8 +64,8 @@ function mulberry32(seed) {
   }
 }
 
-// FL-13: batched async identity index over a simulated remote link with seeded latency distribution.
-async function asyncIndexRemote({seed = 13001, batches = 100, batchSize = 100, checkpointEvery = 16} = {}) {
+// FL-13: batched async identity index over a simulated remote link (or zero-delay local overhead).
+async function asyncIndexRemote({seed = 13001, batches = 100, batchSize = 100, checkpointEvery = 16, simulateDelay = true} = {}) {
   const rand = mulberry32(seed)
   const store = createMemoryStore()
   const backing = createMemoryAsyncIdentityIndex()
@@ -80,12 +80,12 @@ async function asyncIndexRemote({seed = 13001, batches = 100, batchSize = 100, c
   const remote = {
     async getMany(stream, ids) {
       getManyCalls++
-      await rpcDelay()
+      if (simulateDelay) await rpcDelay()
       return backing.getMany(stream, ids)
     },
     async commit(stream, entries) {
       commitCalls++
-      await rpcDelay()
+      if (simulateDelay) await rpcDelay()
       return backing.commit(stream, entries)
     },
   }
@@ -187,7 +187,10 @@ async function durable(total, {batch = 1000, gapEvery = 11, crashEvery = 0, boun
 
 const scenarios = {
   'async-identity-index-remote'() {
-    return asyncIndexRemote()
+    return asyncIndexRemote({simulateDelay: true})
+  },
+  'async-identity-index-local'() {
+    return asyncIndexRemote({simulateDelay: false})
   },
   'durable-1m-events'() {
     return durable(1000000, {bounds: {maxRanges: 256}})

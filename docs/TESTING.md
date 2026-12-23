@@ -16,7 +16,7 @@ Install the tarball in an empty ESM project. Copy the package-name import exampl
 
 ## Test inventory
 
-`npm test` runs `node --test index.test.js "tests/*.test.js"`: 138 tests.
+`npm test` runs `node --test index.test.js "tests/*.test.js"`: 145 tests.
 
 | File | Tests | Scope |
 | --- | --- | --- |
@@ -26,7 +26,7 @@ Install the tarball in an empty ESM project. Copy the package-name import exampl
 | `tests/identity.test.js` | 21 | FL-08 replay identity, host index, v1 migration, range compaction, corrupted v2 snapshots. |
 | `tests/snapshot.test.js` | 16 | FL-07 snapshots and resume, snapshot validation order, error precedence against the batch. |
 | `tests/durable.test.js` | 14 | FL-09 crash points, delivery retries, damaged storage, the file store with real process kills, long runs. |
-| `tests/async-identity.test.js` | 13 | FL-13 batched `getMany`/`commit`, ordering, strict answer validation, deterministic conflicts, full FL-09 crash matrix across store and index writes, timeouts/signals, two-writer CAS + conditional put, batch parity, replay story. |
+| `tests/async-identity.test.js` | 20 | FL-13 batched `getMany`/`commit`, ordering, strict answer validation, deterministic conflicts, full FL-09 crash matrix across store and index writes, timeouts/signals (`<= 2^31 - 1`), two-writer CAS + conditional put (`{conflict: true}`), detached checkpoint preservation of uncommitted entries, attach/detach sync differential, 0.5.0 error precedence, late attach without `complete` and held backfill, batch parity, replay story. |
 | `tests/process.test.js` | 11 | FL-10 hand-computed example, abstention, uncertainty, hypotheses. |
 | `tests/policies.test.js` | 4 | FL-12 comparison and rollback. |
 | `tests/browser.test.js` | 5 | FL-11 and FL-12/13: module graph, SHA-256, demo bundle (including async identity index), demo files, demo server. |
@@ -75,11 +75,12 @@ Fixtures `positive/03` (the story), `positive/04` (late review) and `positive/07
 
 Run on 2026-12-23, macOS arm64, on clean-clone gates for Node.js 22.12.0, 22 and 24 (`npm ci`, `npm test`, `node example.mjs`, `node scripts/build-demo.mjs --check`, `npm pack`, `node scripts/consumer-check.mjs --typescript 5.8.3`, clean tree):
 
-- `npm test`: 138 tests, 138 pass.
+- `npm test`: 145 tests, 145 pass.
 - `node example.mjs`: runs.
 - `node scripts/build-demo.mjs --check`: demo bundle current.
 - `node scripts/consumer-check.mjs --typescript 5.8.3`: passed (40 packed files, relative links, README smoke, CLI, schemas, browser & file-store entries, strict NodeNext typecheck with `exactOptionalPropertyTypes`).
-- `node --expose-gc scripts/bench.mjs async-identity-index-remote`: 3 trials, 2 calls per batch, 0 `unknown` checks, p50 10.2–10.9 ms, p95 18.6–22.1 ms, peak heap 12.1–12.3 MiB, peak RSS 61–62 MiB, snapshot 763 bytes.
+- `node --expose-gc scripts/bench.mjs async-identity-index-local` (Node.js 22.23.5): 3 trials, 2 calls per batch, 0 `unknown` checks, p50 0.3 ms, p95 0.7–0.8 ms, max 3.2–3.3 ms, peak heap 12.1–12.2 MiB, peak RSS 65 MiB, snapshot 763 bytes.
+- `node --expose-gc scripts/bench.mjs async-identity-index-remote` (Node.js 22.23.5): 3 trials, 2 calls per batch, 0 `unknown` checks, p50 10.5–10.9 ms, p95 18.3–20.0 ms, max 24.9–25.2 ms, peak heap 11.5 MiB, peak RSS 63–64 MiB, snapshot 763 bytes.
 
 **Untested environments.** Baseline 0.5.0 passed GitHub Actions CI on `ubuntu-latest` on 2026-12-23 (`9efe062`). Version 0.6.0 was verified locally on macOS arm64; Windows, GitHub Actions CI on `feat/fl-13-async-identity-index`, headless Firefox (blocked by macOS sandbox launch failure in the local Playwright browser rig), native Safari, and real assistive technology (VoiceOver, NVDA, JAWS) were not tested.
 
@@ -99,7 +100,7 @@ Run on 2026-12-23, Linux x64, npm 10.9.8 and 11 (GitHub Actions push workflow pa
 Driven with Playwright 1.53.0 and axe-core in headless Chromium 138.0.7204.15 and headless WebKit 18.5 on 2026-12-23 (through `demo/serve.mjs`):
 
 - Every sample (`approved`, `edited`, `lost`, `replayed`, `empty`), tab (`timeline`, `rules`, `time`, `recovery`) and theme (light and dark) at 1280 px: 0 axe-core violations (WCAG 2.0/2.1/2.2 A/AA + best-practice), 0 console errors, 0 page errors.
-- Keyboard navigation and focus restoration verified after Simulate edit (`#simulate`), Repair (`#repair` -> new timeline event), Undo (`#undo` -> `#undo` then `#simulate`), Record as new event (selected timeline event), Show a sample (`#simulate`), Crash (`#restart`), Restart (`#save`), and Tab to `#open-file` with visible 2 px focus ring in Chromium.
+- Keyboard navigation and focus restoration verified after Simulate edit (`#simulate`), Repair (`#repair` -> new timeline event), Undo (`#undo` -> `#undo` then `#simulate`), Record as new event (selected timeline event), Show a sample (`#simulate`), Open a file from the empty panel and failure panel (selected timeline event on valid file, failure panel first action on invalid file, `#open-file` kept from header), Crash (`#restart`), Restart (`#save`), and Tab to `#open-file` with visible 2 px focus ring in Chromium.
 - Accessible names verified: 0 decorative icons missing `aria-hidden="true"`, `#summary` named `"Result summary"`, all tabs carry `type="button"`, reset events linked via `aria-describedby` to `"Starts over"`, raw `<pre>` and rule comparison table wrapper carry region roles and labels.
 - 390 px reflow across `approved`, `lost` and `replayed` in all 4 tabs: 0 px horizontal overflow in both Chromium and WebKit.
 

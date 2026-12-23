@@ -304,10 +304,10 @@
     if (state.phase === 'loading') return view.replaceChildren(h('div', {class: 'panel', 'aria-busy': 'true'}, h('div', {class: 'skeleton'}, h('i'), h('i'), h('i'), h('i'), h('i'))))
     if (state.phase === 'failed') return view.replaceChildren(h('div', {class: 'panel state'}, icon('triangle-alert', 'large bad'), h('h2', {}, 'Open another file'),
       h('p', {}, 'The file needs one JSON object with “events” and “policy”, and “missing” if events were lost. example.json in the repository has this form.'),
-      h('div', {class: 'actions'}, button('Open a file', 'folder-open', () => $('file').click()), button('Back to the sample', 'arrow-right', () => choose('approved', {focus: true}), {quiet: true}))))
+      h('div', {class: 'actions'}, button('Open a file', 'folder-open', clickEvent => promptFile(clickEvent.currentTarget)), button('Back to the sample', 'arrow-right', () => choose('approved', {focus: true}), {quiet: true}))))
     if (!state.events.length) return view.replaceChildren(h('div', {class: 'panel state'}, icon('file-text', 'large'), h('h2', {}, 'No events yet'),
       h('p', {}, 'When something is edited, reviewed or published, it appears here in order.'),
-      h('div', {class: 'actions'}, button('Show a sample', 'play', () => choose('approved', {focus: true})), button('Open a file', 'folder-open', () => $('file').click(), {quiet: true}))))
+      h('div', {class: 'actions'}, button('Show a sample', 'play', () => choose('approved', {focus: true})), button('Open a file', 'folder-open', clickEvent => promptFile(clickEvent.currentTarget), {quiet: true}))))
 
     const all = items()
     if (!all.some(item => item.key === state.selected)) state.selected = all[all.length - 1].key
@@ -759,7 +759,15 @@
   for (const [key, {name}] of Object.entries(SAMPLES)) $('sample').append(h('option', {value: key}, name))
   $('sample').addEventListener('change', changeEvent => { if (SAMPLES[changeEvent.target.value]) choose(changeEvent.target.value) })
 
+  let fileOpener = null
+  function promptFile(trigger) {
+    fileOpener = trigger
+    $('file').click()
+  }
+
   async function openFile(file) {
+    const opener = fileOpener ?? document.activeElement
+    fileOpener = null
     Object.assign(state, {phase: 'loading', sample: null, undo: [], recovery: null, retired: null, rollback: null, inserted: new Set()})
     if (!$('sample').querySelector('[value="file"]')) $('sample').append(h('option', {value: 'file'}, 'Your file'))
     $('sample').value = 'file'
@@ -782,9 +790,18 @@
       refuse(error instanceof SyntaxError ? 'It is not valid JSON.' : error?.code === 'ERR_INVALID_RANGE' ? 'The list of missing ranges is not valid.' : 'Its rules are not valid.')
     } finally {
       render()
+      const lost = opener && opener !== document.body && !opener.isConnected
+      if (lost && (!document.activeElement || document.activeElement === document.body)) {
+        const target = state.phase === 'failed'
+          ? document.querySelector('#view-timeline .panel.state .actions button')
+          : document.querySelector('#view-timeline [aria-pressed="true"]')
+            ?? document.querySelector('#view-timeline .panel.state .actions button')
+            ?? $('open-file')
+        target?.focus()
+      }
     }
   }
-  $('open-file').addEventListener('click', () => $('file').click())
+  $('open-file').addEventListener('click', () => promptFile($('open-file')))
   $('file').addEventListener('change', changeEvent => {
     const [file] = changeEvent.target.files
     changeEvent.target.value = ''

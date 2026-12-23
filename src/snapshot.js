@@ -400,9 +400,16 @@ export function planAsyncBatch(snapshot, events, policy, options, asyncAnswers) 
 
     const held = [...state.byId].map(([id, {seq, step}]) => ({id, step, seq})).sort((a, b) => a.seq - b.seq)
     const unverifiedHeld = new Set()
-    if (forgotten !== null && indexed === null) {
-      for (const ref of state.latest.values()) if (!ref.verified) unverifiedHeld.add(ref.id)
-      if (state.last !== null && !provablyNew(forgotten, state.last.id)) unverifiedHeld.add(state.last.id)
+    if (forgotten !== null) {
+      const verifiedRuleIds = new Set()
+      for (const ref of state.latest.values()) {
+        if (!ref.verified) unverifiedHeld.add(ref.id)
+        else verifiedRuleIds.add(ref.id)
+      }
+      for (const event of held) {
+        if (!verifiedRuleIds.has(event.id) && !provablyNew(forgotten, event.id))
+          unverifiedHeld.add(event.id)
+      }
     }
     // Check index answers against snapshot-held events in deterministic sequence order.
     for (const event of held) {

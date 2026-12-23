@@ -116,6 +116,20 @@ function serializeAsyncNotes(complete, answers) {
   return {mode: 'async', complete, found}
 }
 
+function readUncommitted(value) {
+  if (value === undefined) return []
+  if (!Array.isArray(value)) fail('corrupt storage')
+  const entries = []
+  for (let i = 0; i < value.length; i++) {
+    const item = own(value, i)
+    if (!Array.isArray(item) || item.length !== 3) fail('corrupt storage')
+    const [seq, id, step] = [own(item, 0), own(item, 1), own(item, 2)]
+    if (!isSeq(seq) || !isKey(id) || !isCode(step)) fail('corrupt storage')
+    entries.push({id, seq: seq + 0, step})
+  }
+  return entries
+}
+
 // Only the fields that matter, read once, so that what is evaluated is what is recorded.
 function copyEvents(events) {
   if (!Array.isArray(events)) fail('invalid stream')
@@ -171,6 +185,12 @@ export function openFlow(options) {
       last = {batch: number, digest: contentDigest, result: {report, identity}}
     }
 
+    const uncommittedById = new Map()
+    const addUncommitted = entries => {
+      for (const {id, seq, step} of entries)
+        if (!uncommittedById.has(id)) uncommittedById.set(id, {id, seq, step})
+    }
+
     const loaded = await stored(() => store.load(stream))
     const text = isRecord(loaded) ? own(loaded, 'checkpoint') : undefined
     const journal = isRecord(loaded) ? own(loaded, 'journal') : undefined
@@ -180,6 +200,11 @@ export function openFlow(options) {
       if (!isRecord(body) || !(own(body, 'last') === null || isRecord(own(body, 'last')))) fail('corrupt storage')
       // Validates the whole snapshot, and refuses one of another policy, version or stream.
       resumeInspect(body.snapshot, [], policy)
+      const carried = readUncommitted(own(body, 'uncommitted'))
+      if (carried.length > 0) {
+        if (asyncIndex !== null) await asyncIndex.commit(carried, openSignal)
+        else addUncommitted(carried)
+      }
       snapshot = deepFreeze(body.snapshot)
       batch = number
       last = deepFreeze(body.last)
@@ -200,9 +225,12 @@ export function openFlow(options) {
       const contentDigest = sha256(JSON.stringify(content))
       if (isRecord(index) && own(index, 'mode') === 'async') {
         const planned = evaluateAsync(content, limits, recallAsync(index))
-        // Replay the journaled batch into the async index idempotently before adopting it.
-        if (asyncIndex !== null && planned.toCommit.length > 0)
-          await asyncIndex.commit(planned.toCommit, openSignal)
+        // Replay the journaled batch into the async index idempotently before adopting it; when
+        // detached, retain uncommitted entries so a later checkpoint never drops them.
+        if (planned.toCommit.length > 0) {
+          if (asyncIndex !== null) await asyncIndex.commit(planned.toCommit, openSignal)
+          else addUncommitted(planned.toCommit)
+        }
         adopt(record.batch, contentDigest, planned)
       } else {
         adopt(record.batch, contentDigest, evaluate(content, limits, recall(index)))
@@ -234,9 +262,18 @@ export function openFlow(options) {
     }
     const saveCheckpoint = async () => {
       if (batch === 0 || pending === 0) return
+      const body = uncommittedById.size > 0
+        ? {
+            snapshot,
+            last,
+            uncommitted: [...uncommittedById.values()]
+              .sort((a, b) => a.seq - b.seq)
+              .map(({seq, id, step}) => [seq, id, step]),
+          }
+        : {snapshot, last}
       await write(() => store.checkpoint(
         stream,
-        seal(CHECKPOINT, batch, digest, JSON.stringify({snapshot, last})),
+        seal(CHECKPOINT, batch, digest, JSON.stringify(body)),
         {batch, expectedBatch: checkpointed},
       ))
       checkpointed = batch
@@ -258,8 +295,7 @@ export function openFlow(options) {
           const signal = isRecord(appendOptions) ? own(appendOptions, 'signal') : undefined
           if (signal !== undefined && !isSignal(signal)) fail('invalid options')
           const copy = copyEvents(events)
-          if (copy.some(event => event.stream !== stream || !isKey(event.id) || !isCode(event.step) || !isSeq(event.seq)))
-            fail('invalid stream')
+          if (copy.some(event => event.stream !== stream || !isSeq(event.seq))) fail('invalid stream')
           copy.sort((a, b) => a.seq - b.seq)
           const seen = new Map()
           const distinct = copy.filter(({id, seq, step}) => {
@@ -276,7 +312,8 @@ export function openFlow(options) {
           const contentDigest = sha256(contentText)
           if (last !== null && last.digest === contentDigest) return answer(true)
           if (asyncIndex !== null) {
-            // Order: getMany once -> decide -> append journal -> commit index -> checkpoint.
+            // Order: validate keys -> getMany once -> decide -> append journal -> commit index -> checkpoint.
+            if (content.events.some(([, id, step]) => !isKey(id) || !isCode(step))) fail('invalid stream')
             const queryIds = collectQueryIds(snapshot, content.events)
             const answers = await asyncIndex.getMany(queryIds, signal)
             const planned = evaluateAsync(content, bounds, {complete: asyncIndex.complete, answers})

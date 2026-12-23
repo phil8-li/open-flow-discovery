@@ -58,6 +58,20 @@ The same reviewer attacked the first version of the second branch: 31,200 durabl
 
 A black-box audit of the packed 0.5.0 tarball found no false `observed` check. It led to `replayFrom: null` at the highest sequence number, and to clearer words about `complete`, ids and the meaning of "the same batch" in the README and the types.
 
+## Review findings for FL-13 (round 1)
+
+An independent reviewer attacked the first 0.6.0 commit with differential fuzzing against 0.5.0, attach/detach fuzzing, mutation testing, and headless Chromium/WebKit demo audits. All six blocking findings and three low findings were fixed, each with a regression test or measured update:
+
+| ID | Finding | Fix |
+| --- | --- | --- |
+| FL13-R1-01 | Commit failure -> detached reopen -> checkpoint dropped uncommitted entries while advancing `identity.indexed`, breaking subsequent appends on reattach with `ERR_IDENTITY_INDEX` | Detached recovery retains unconfirmed async entries and carries them in checkpoints; reattached `openFlow` replays them into `commit` idempotently |
+| FL13-R1-02 | Attached -> detached replay of old id -> reattached wedged all future appends on `ERR_CONFLICTING_REPLAY` because `unverifiedHeld` only ran when `indexed === null` | Populate `unverifiedHeld` whenever `forgotten !== null` (for unverified rule refs and non-provably-new non-rule held events), keeping first index record and doubt; added sync/async differential test |
+| FL13-R1-03 | Extra `isKey`/`isCode` check in `append` changed error precedence for sync and no-index `openFlow` vs 0.5.0 | Restored 0.5.0 check order on sync/no-index paths; applied `isKey`/`isCode` check before `getMany` on the async path only |
+| FL13-R1-04 | `indexTimeoutMs > 2147483647` overflowed Node's 32-bit `setTimeout` to 1 ms | Rejected values above `2147483647` (2^31 - 1) with `ERR_INVALID_OPTIONS` and documented the bound |
+| FL13-R1-05 | Five mutations survived `tests/async-identity.test.js` (late attach without `complete`, held backfill, store/index `{conflict: true}`, append signal during `commit`) | Added targeted regression tests covering all five; verified all mutations are killed |
+| FL13-R1-06 | Demo lost keyboard focus (`document.activeElement === BODY`) after opening a file from the empty or failure panel | Restored focus to the selected timeline event on success or the failure/empty panel's first action on failure/empty; verified in Chromium 138 and WebKit 18.5 |
+| FL13-R1-07..09 | `createFileStore` single-writer limit, sequence-collision recovery outside CAS contract, unmeasured "under 1 ms" overhead claim | Documented `createFileStore` single-writer limit and out-of-contract sequence-collision reconciliation; added `async-identity-index-local` benchmark and reported measured p50/p95/max |
+
 ## Residual risks
 
 The full list is in the [architecture](ARCHITECTURE.md#residual-risks). In short:

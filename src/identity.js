@@ -17,8 +17,9 @@ const EVENT_KEYS = new Set(['id', 'step', 'seq'])
 const ANSWER_KEYS = new Set(['id', 'record'])
 const RECORD_KEYS = new Set(['seq', 'step'])
 
+const MAX_TIMEOUT_MS = 2147483647 // 2^31 - 1: highest 32-bit signed delay accepted by setTimeout
 export const validLimit = x => isSeq(x) && x <= LIMITS.maxIdentityEntries
-export const validTimeout = x => Number.isSafeInteger(x) && x >= 1
+export const validTimeout = x => Number.isSafeInteger(x) && x >= 1 && x <= MAX_TIMEOUT_MS
 export const isSignal = x => isObject(x) && typeof x.aborted === 'boolean' &&
   typeof x.addEventListener === 'function' && typeof x.removeEventListener === 'function'
 
