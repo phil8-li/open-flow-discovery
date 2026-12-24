@@ -369,3 +369,93 @@ test('measureTime computes overlap without losing safe-integer precision when to
   assert.equal(b.time.active, big2 + 1)
   assert.equal(b.time.overlap, big2 - 1)
 })
+
+test('lost interval event before a timed repeat makes rework possible; interval and mixed completion oracle', () => {
+  // Deterministic cases: a lost interval event of the same step can overlap the later piece in time.
+  const midGap = analyzeFlow([
+    e(1, 'A', {seq: 0, startedAt: 0, endedAt: 6}),
+    e(3, 'C', {seq: 2, startedAt: 20, endedAt: 20}),
+    e(4, 'A', {seq: 3, startedAt: 26, endedAt: 34}),
+  ], {scope: 'doc', complete: true, missing: [[1, 1]]})
+  assert.deepEqual([midGap.rework.total, midGap.rework.possible], [0, 1])
+
+  const earlyGap = analyzeFlow([
+    e(2, 'A', {seq: 1, startedAt: 1, endedAt: 5}),
+    e(3, 'C', {seq: 2, startedAt: 6, endedAt: 8}),
+    e(4, 'A', {seq: 3, startedAt: 10, endedAt: 20}),
+  ], {scope: 'doc', complete: true, missing: [[0, 0]]})
+  assert.deepEqual([earlyGap.rework.total, earlyGap.rework.possible], [0, 1])
+
+  // A missing range strictly after the repeat cannot hide an earlier overlapping interval.
+  const afterGap = analyzeFlow([
+    e(1, 'A', {seq: 0, startedAt: 0, endedAt: 5}),
+    e(2, 'C', {seq: 1, startedAt: 6, endedAt: 8}),
+    e(3, 'A', {seq: 2, startedAt: 10, endedAt: 20}),
+  ], {scope: 'doc', complete: true, missing: [[3, 3]]})
+  assert.deepEqual([afterGap.rework.total, afterGap.rework.possible], [1, 0])
+
+  // Interval completion oracle across start, end, and arbitrary recording orders.
+  const random = rng(606)
+  const stepNames = ['A', 'B', 'C']
+  const actors = ['ana', 'ben', 'cat']
+  for (const pos of ['start', 'end', 'any']) {
+    for (let round = 0; round < 1000; round++) {
+      const count = 3 + Math.floor(random() * 4)
+      const list = Array.from({length: count}, () => {
+        const a = Math.floor(random() * 40)
+        return {a, b: a + Math.floor(random() * 15), step: pick(random, stepNames), actor: pick(random, actors), k: random()}
+      })
+      list.sort((x, y) => (pos === 'start' ? x.a - y.a : pos === 'end' ? x.b - y.b : x.k - y.k))
+      const full = list.map((w, i) => ({id: i + 1, stream: 'doc', seq: i, step: w.step, actor: w.actor, startedAt: w.a, endedAt: w.b}))
+      const lost = Math.floor(random() * full.length)
+      const partial = full.filter(ev => ev.seq !== lost)
+      const F = analyzeFlow(full, {scope: 'doc', complete: true, expected: stepNames})
+      const P = analyzeFlow(partial, {scope: 'doc', complete: true, expected: stepNames, missing: [[lost, lost]]})
+      assert(P.rework.total <= F.rework.total, `${pos} round ${round}: rework ${P.rework.total} > ${F.rework.total}`)
+      assert((P.handoffs.total ?? 0) - P.handoffs.uncertain <= (F.handoffs.total ?? 0),
+        `${pos} round ${round}: handoffs ${P.handoffs.total}-${P.handoffs.uncertain} > ${F.handoffs.total}`)
+    }
+  }
+
+  // Mixed interval + phase-pair + partial-timing completion oracle (declared missing ranges and complete: false).
+  for (let round = 0; round < 2000; round++) {
+    const count = 2 + Math.floor(random() * 4)
+    const works = Array.from({length: count}, (_, i) => {
+      const a = Math.floor(random() * 35)
+      return {i, step: pick(random, stepNames), actor: pick(random, actors), a, b: a + Math.floor(random() * 12), single: random() < 0.5}
+    })
+    const recs = works.flatMap(w => (w.single
+      ? [{t: w.a, o: 1, w}]
+      : [{t: w.a, o: 1, w, phase: 'start'}, {t: w.b, o: 2, w, phase: 'end'}]))
+      .sort((x, y) => x.t - y.t || x.o - y.o || x.w.i - y.w.i)
+    const full = recs.map((r, i) => (r.phase
+      ? {id: i + 1, stream: 'doc', seq: i, step: r.w.step, actor: r.w.actor, phase: r.phase, at: r.t, work: `w${r.w.i}`}
+      : {id: i + 1, stream: 'doc', seq: i, step: r.w.step, actor: r.w.actor, startedAt: r.w.a, endedAt: r.w.b}))
+    const hide = new Set()
+    const mode = Math.floor(random() * 4)
+    if (mode > 0) for (let k = 1 + Math.floor(random() * 2); k > 0; k--) hide.add(Math.floor(random() * full.length))
+    const complete = mode !== 3
+    const drop = random() < 0.4
+    const partial = full.filter(ev => !hide.has(ev.seq)).map(ev => {
+      if (ev.phase !== undefined || !drop) return ev
+      const k = Math.floor(random() * 3)
+      const copy = {...ev}
+      if (k === 1) delete copy.startedAt
+      if (k === 2) delete copy.endedAt
+      return copy
+    })
+    if (!partial.length) continue
+    const missing = complete ? [...hide].map(q => [q, q]) : []
+    const F = analyzeFlow(full, {scope: 'doc', complete: true, expected: stepNames})
+    const P = analyzeFlow(partial, {scope: 'doc', complete, expected: stepNames, missing, maxWitnesses: 100})
+    const fullReworkSeqs = new Set(F.rework.steps.flatMap(s => s.witnesses.map(w => w.again.seq)))
+    assert(P.rework.total <= F.rework.total, `mixed round ${round}: rework ${P.rework.total} > ${F.rework.total}`)
+    for (const st of P.rework.steps) {
+      for (const wit of st.witnesses) {
+        assert(fullReworkSeqs.has(wit.again.seq), `mixed round ${round}: false certain rework witness at seq ${wit.again.seq}`)
+      }
+    }
+    assert((P.handoffs.total ?? 0) - P.handoffs.uncertain <= (F.handoffs.total ?? 0),
+      `mixed round ${round}: handoffs ${P.handoffs.total}-${P.handoffs.uncertain} > ${F.handoffs.total}`)
+  }
+})
