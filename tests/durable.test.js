@@ -1324,3 +1324,84 @@ test('host recipe: late signoff, approve and change events before and after an e
     assert.deepEqual(gapB.report.checks.map(c => c.status), ['gap'])
   }
 })
+
+test('stateDigest covers report and identity: rolled-back history ending in same snapshot refuses retry and stale checkpoint', async () => {
+  const wsPolicy = {
+    scope: 'ws',
+    complete: true,
+    rules: [{id: 'submit', before: 'submit', require: ['signoff'], reset: 'change'}],
+  }
+  const ev = (id, step, seq) => ({id, stream: 'ws', step, seq})
+  const makeDigestTx = () => {
+    let db = {cp: null, cpN: 0, cpD: null, rows: []}
+    let saved = null
+    const tip = () => (db.rows.length ? db.rows.at(-1) : {n: db.cpN, d: db.cpD})
+    return {
+      begin() { saved = {...db, rows: [...db.rows]} },
+      rollback() { db = saved; saved = null },
+      load: () => ({checkpoint: db.cp, journal: db.rows.map(r => r.t)}),
+      append(_, t, c) {
+        const l = tip()
+        if (c.expectedBatch !== l.n || c.expectedDigest !== l.d) return {conflict: true}
+        db.rows = [...db.rows, {n: c.batch, d: c.digest, t}]
+      },
+      checkpoint(_, t, c) {
+        if (c.batch < db.cpN || c.batch > tip().n) return {conflict: true}
+        const row = db.rows.find(r => r.n === c.batch)
+        const d = row ? row.d : (c.batch === db.cpN ? db.cpD : undefined)
+        if (d === undefined || d !== c.digest) return {conflict: true}
+        db = {cp: t, cpN: c.batch, cpD: c.digest, rows: db.rows.filter(r => r.n > c.batch)}
+      },
+    }
+  }
+
+  // Case 1: maxIdentityEntries: 0, no index — two histories end in the same snapshot and contentDigest
+  // but different reports (observed vs gap). Both stale retry and stale checkpoint must be refused.
+  const lastNoIdx = [ev(3, 'submit', 2), ev(4, 'signoff', 3)]
+  for (const mode of ['retry', 'checkpoint']) {
+    const s = makeDigestTx()
+    const open = () => openFlow({policy: wsPolicy, store: s, maxIdentityEntries: 0})
+    const f = await open()
+    await f.append([ev(1, 'change', 0)])
+    s.begin()
+    await f.append([ev(2, 'signoff', 1)])
+    const rolled = await f.append(lastNoIdx)
+    assert.deepEqual(rolled.report.checks.map(c => c.status), ['observed'])
+    s.rollback()
+    const w = await open()
+    await w.append([ev(2, 'note', 1)])
+    const committed = await w.append(lastNoIdx)
+    assert.deepEqual(committed.report.checks.map(c => c.status), ['gap'])
+    if (mode === 'retry') {
+      await assert.rejects(f.append(lastNoIdx), {code: 'ERR_CONCURRENT_WRITE'})
+    } else {
+      await assert.rejects(f.checkpoint(), {code: 'ERR_CONCURRENT_WRITE'})
+      const fresh = await open()
+      assert.deepEqual(fresh.last.report.checks.map(c => c.status), ['gap'])
+    }
+  }
+
+  // Case 2: sync identityIndex with README setting (maxIdentityEntries: 0, checkpointEvery: 1).
+  {
+    const s = makeDigestTx()
+    let map = new Map()
+    let savedMap = null
+    const syncIdx = {get: (_, id) => map.get(id), set: (_, id, r) => { map.set(id, r) }}
+    const open = () => openFlow({policy: wsPolicy, store: s, maxIdentityEntries: 0, checkpointEvery: 1, identityIndex: syncIdx})
+    const lastSync = [ev(4, 'submit', 3), ev(5, 'signoff', 4)]
+    const f = await open()
+    await f.append([ev(1, 'change', 0)])
+    s.begin()
+    savedMap = new Map(map)
+    await f.append([ev(2, 'signoff', 1), ev(3, 'note', 2)])
+    const rolled = await f.append(lastSync)
+    assert.deepEqual(rolled.report.checks.map(c => c.status), ['observed'])
+    s.rollback()
+    map = savedMap
+    const w = await open()
+    await w.append([ev(2, 'recheck', 1), ev(3, 'note', 2)])
+    const committed = await w.append(lastSync)
+    assert.deepEqual(committed.report.checks.map(c => c.status), ['gap'])
+    await assert.rejects(f.append(lastSync), {code: 'ERR_CONCURRENT_WRITE'})
+  }
+})

@@ -1738,3 +1738,60 @@ test('FL-13: events forgotten while async index was detached leave an unverified
   assert.equal(res.report.checks[0].status, 'unknown')
   assert.deepEqual(res.report.checks[0].identity.unverified.map(u => [u.role, u.step, u.id]), [['evidence', 'signoff', 'c']])
 })
+
+test('FL-13: stateDigest covers report and identity with asyncIdentityIndex and maxIdentityEntries 0', async () => {
+  const ws = {
+    scope: 'doc-1',
+    complete: true,
+    rules: [{id: 'submit', before: 'submit', require: ['signoff'], reset: 'change'}],
+  }
+  const makeMemTx = () => {
+    const base = createMemoryStore()
+    let buf = null
+    return {
+      begin() { buf = {j: [], cp: null} },
+      rollback() { buf = null },
+      load: async s => {
+        const l = await base.load(s)
+        return buf ? {checkpoint: buf.cp ?? l.checkpoint, journal: [...l.journal, ...buf.j]} : l
+      },
+      append: (s, t, c) => (buf ? void buf.j.push(t) : base.append(s, t, c)),
+      checkpoint: (s, t, c) => (buf ? void (buf.cp = t) : base.checkpoint(s, t, c)),
+    }
+  }
+  const last = [ev(3, 'submit', 2), ev(4, 'signoff', 3)]
+
+  for (const [mode, checkpointEvery] of [['retry', 1], ['checkpoint', 64]]) {
+    const store = makeMemTx()
+    let map = new Map()
+    let savedMap = null
+    const idx = {
+      getMany: async (_, ids) => ids.map(id => ({id, record: map.get(id) ?? null})),
+      commit: async (_, entries) => { for (const {id, seq, step} of entries) map.set(id, {seq, step}) },
+    }
+    const open = () => openFlow({policy: ws, store, asyncIdentityIndex: idx, maxIdentityEntries: 0, checkpointEvery})
+
+    const f = await open()
+    await f.append([ev(1, 'change', 0)])
+    store.begin()
+    savedMap = new Map(map)
+    await f.append([ev(2, 'signoff', 1)])
+    const rolled = await f.append(last)
+    assert.deepEqual(rolled.report.checks.map(c => c.status), ['observed'])
+    store.rollback()
+    map = savedMap
+
+    const w = await open()
+    await w.append([ev(2, 'note', 1)])
+    const committed = await w.append(last)
+    assert.deepEqual(committed.report.checks.map(c => c.status), ['gap'])
+
+    if (mode === 'retry') {
+      await assert.rejects(f.append(last), {code: 'ERR_CONCURRENT_WRITE'})
+    } else {
+      await assert.rejects(f.checkpoint(), {code: 'ERR_CONCURRENT_WRITE'})
+      const fresh = await open()
+      assert.deepEqual(fresh.last.report.checks.map(c => c.status), ['gap'])
+    }
+  }
+})
