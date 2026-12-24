@@ -864,6 +864,147 @@ test('outer transaction rollback: stale flow object never causes false observed 
   }
 })
 
+test('confirmLastInStore verifies full committed state on retry across checkpoints, earlier batches and content digests', async () => {
+  const wsPolicy = {
+    scope: 'ws',
+    complete: true,
+    rules: [
+      {id: 'submit', before: 'submit', require: ['signoff'], reset: 'change'},
+      {id: 'approve', before: 'approve', require: ['submit'], reset: 'change'},
+      {id: 'execute', before: 'execute', require: ['approve'], reset: 'change'},
+    ],
+  }
+  const ev = (id, step, seq) => ({id, stream: 'ws', step, seq})
+  const makeDigestTx = () => {
+    let db = {cp: null, cpN: 0, cpD: null, rows: []}
+    let saved = null
+    const tip = () => (db.rows.length ? db.rows.at(-1) : {n: db.cpN, d: db.cpD})
+    return {
+      begin() { saved = {...db, rows: [...db.rows]} },
+      rollback() { db = saved; saved = null },
+      load: () => ({checkpoint: db.cp, journal: db.rows.map(r => r.t)}),
+      append(_, t, c) {
+        const l = tip()
+        if (c.expectedBatch !== l.n || c.expectedDigest !== l.d) return {conflict: true}
+        db.rows = [...db.rows, {n: c.batch, d: c.digest, t}]
+      },
+      checkpoint(_, t, c) {
+        if (c.batch < db.cpN || c.batch > tip().n) return {conflict: true}
+        const row = db.rows.find(r => r.n === c.batch)
+        const d = row ? row.d : (c.batch === db.cpN ? db.cpD : undefined)
+        if (d === undefined || d !== c.digest) return {conflict: true}
+        db = {cp: t, cpN: c.batch, cpD: c.digest, rows: db.rows.filter(r => r.n > c.batch)}
+      },
+    }
+  }
+  const makeMemoryTx = () => {
+    const base = createMemoryStore()
+    let buf = null
+    let bufCp = null
+    return {
+      begin() { buf = []; bufCp = null },
+      rollback() { buf = null; bufCp = null },
+      load: async s => {
+        const l = await base.load(s)
+        return buf ? {checkpoint: bufCp ?? l.checkpoint, journal: [...l.journal, ...buf]} : l
+      },
+      append: (s, t, c) => (buf ? void buf.push(t) : base.append(s, t, c)),
+      checkpoint: (s, t, c) => (buf ? void (bufCp = t) : base.checkpoint(s, t, c)),
+    }
+  }
+
+  // Two-batch rollback cases: (A) stale flow checkpointed inside tx, (B) rival checkpointed between
+  // the two batches, (C) nobody checkpointed, (D) rival checkpointed at last.batch.
+  for (const make of [makeDigestTx, makeMemoryTx]) {
+    for (const mode of ['stale-cp', 'rival-between-cp', 'no-cp', 'rival-at-last-cp']) {
+      const s = make()
+      const f = await openFlow({policy: wsPolicy, store: s, checkpointEvery: mode === 'stale-cp' ? 2 : 64})
+      await f.append([ev(1, 'change', 0)])
+      s.begin()
+      await f.append([ev(2, 'signoff', 1)])
+      const rolled = await f.append([ev(3, 'submit', 2)])
+      assert.deepEqual(rolled.report.checks.map(c => c.status), ['observed'])
+      if (mode === 'stale-cp') await f.checkpoint()
+      s.rollback()
+
+      const w = await openFlow({policy: wsPolicy, store: s, checkpointEvery: 64})
+      await w.append([ev(9, 'note', 1)])
+      if (mode === 'rival-between-cp') await w.checkpoint()
+      const committed = await w.append([ev(3, 'submit', 2)])
+      assert.deepEqual(committed.report.checks.map(c => c.status), ['gap'])
+      if (mode === 'rival-at-last-cp') await w.checkpoint()
+
+      await assert.rejects(f.append([ev(3, 'submit', 2)]), {code: 'ERR_CONCURRENT_WRITE'})
+    }
+  }
+
+  // Single-batch rollback where another writer stored different content under the same batch number.
+  {
+    const s = makeDigestTx()
+    const f = await openFlow({policy: wsPolicy, store: s})
+    await f.append([ev(1, 'change', 0)])
+    s.begin()
+    await f.append([ev(2, 'signoff', 1)])
+    s.rollback()
+    const w = await openFlow({policy: wsPolicy, store: s})
+    await w.append([ev(9, 'note', 1)])
+    await assert.rejects(f.append([ev(2, 'signoff', 1)]), {code: 'ERR_CONCURRENT_WRITE'})
+  }
+
+  // Rival writer checkpointed ABOVE stale flow's last.batch (even when batch 2 itself matched).
+  {
+    const s = makeDigestTx()
+    const f = await openFlow({policy: wsPolicy, store: s})
+    await f.append([ev(1, 'change', 0)])
+    await f.append([ev(2, 'signoff', 1)])
+    const w = await openFlow({policy: wsPolicy, store: s})
+    await w.append([ev(3, 'change', 2)])
+    await w.checkpoint()
+    await assert.rejects(f.append([ev(2, 'signoff', 1)]), {code: 'ERR_CONCURRENT_WRITE'})
+  }
+
+  // Identical snapshot with different content digest (maxChecks differs on empty batch):
+  // both retry (confirmLastInStore) and stale next append (expectedDigest) must be refused.
+  {
+    const s = makeDigestTx()
+    const fRetry = await openFlow({policy: wsPolicy, store: s})
+    await fRetry.append([ev(1, 'change', 0)])
+    s.begin()
+    await fRetry.append([], {maxChecks: 10})
+    s.rollback()
+    const fAppend = await openFlow({policy: wsPolicy, store: s})
+    s.begin()
+    await fAppend.append([], {maxChecks: 10})
+    s.rollback()
+    const w = await openFlow({policy: wsPolicy, store: s})
+    await w.append([], {maxChecks: 20})
+    await assert.rejects(fRetry.append([], {maxChecks: 10}), {code: 'ERR_CONCURRENT_WRITE'})
+    await assert.rejects(fAppend.append([ev(2, 'note', 1)]), {code: 'ERR_CONCURRENT_WRITE'})
+  }
+
+  // After confirmLastInStore refuses a retry, the flow is stopped and touches the store no more.
+  {
+    let calls = {load: 0, append: 0, checkpoint: 0}
+    let committed = []
+    let inTx = false
+    const nonCasStore = {
+      load() { calls.load++; return {checkpoint: null, journal: [...committed]} },
+      append(_, r) { calls.append++; if (!inTx) committed.push(r) },
+      checkpoint() { calls.checkpoint++ },
+    }
+    const f = await openFlow({policy: wsPolicy, store: nonCasStore})
+    await f.append([ev(1, 'change', 0)])
+    inTx = true
+    await f.append([ev(2, 'signoff', 1)])
+    inTx = false
+    await assert.rejects(f.append([ev(2, 'signoff', 1)]), {code: 'ERR_CONCURRENT_WRITE'})
+    const afterRefusal = {...calls}
+    await assert.rejects(f.append([ev(3, 'submit', 2)]), {code: 'ERR_CONCURRENT_WRITE'})
+    await assert.rejects(f.checkpoint(), {code: 'ERR_CONCURRENT_WRITE'})
+    assert.deepEqual(calls, afterRefusal)
+  }
+})
+
 test('host recipe: late signoff, approve and change events before and after an explicit reset', async () => {
   const wsPolicy = {
     scope: 'ws',
