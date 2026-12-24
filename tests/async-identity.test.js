@@ -167,23 +167,27 @@ test('FL-13: strict order is getMany once -> decide -> journal -> commit -> chec
   assert.deepEqual(plain(reopened.snapshot), plain(flow.snapshot))
 
   // With multiple uncheckpointed journal records, recovery still performs only ONE getMany for the
-  // confirmed checkpoint anchor before replaying every pending commit.
+  // confirmed checkpoint anchor and coalesces all pending entries into ONE deduplicated, ordered commit.
   const store2 = createMemoryStore()
   const idx2 = createMemoryAsyncIdentityIndex()
   const trace2 = []
+  const committedEntries = []
   const watched2 = {
     getMany: (s, ids) => { trace2.push(`getMany:${ids.length}`); return idx2.getMany(s, ids) },
-    commit: (s, entries) => { trace2.push(`commit:${entries.length}`); return idx2.commit(s, entries) },
+    commit: (s, entries) => { trace2.push(`commit:${entries.length}`); committedEntries.push(entries); return idx2.commit(s, entries) },
   }
   const f2 = await openFlow({policy: gate, store: store2, asyncIdentityIndex: watched2, checkpointEvery: 10, maxIdentityEntries: 0})
   await f2.append([ev(1, 'review', 1), ev(2, 'edit', 2)])
   await f2.checkpoint()
   await f2.append([ev(3, 'review', 3)])
   await f2.append([ev(4, 'edit', 4)])
+  await f2.append([ev(5, 'review', 5), ev(6, 'publish', 6)])
   trace2.length = 0
+  committedEntries.length = 0
   const r2 = await openFlow({policy: gate, store: store2, asyncIdentityIndex: watched2, checkpointEvery: 10, maxIdentityEntries: 0})
-  assert.deepEqual(trace2, ['getMany:1', 'commit:1', 'commit:1'])
-  assert.equal(r2.recovered.replayed, 2)
+  assert.deepEqual(trace2, ['getMany:1', 'commit:4'])
+  assert.deepEqual(committedEntries[0].map(e => [e.seq, e.id]), [[3, 3], [4, 4], [5, 5], [6, 6]])
+  assert.equal(r2.recovered.replayed, 3)
 })
 
 test('FL-13: getMany missing, extra, duplicated or malformed answers fail with ERR_IDENTITY_INDEX and record nothing', async () => {
