@@ -499,3 +499,123 @@ test('file store rejects invalid length prefixes without mutating the journal fi
     rmSync(directory, {recursive: true, force: true})
   }
 })
+
+test('store write context is pinned for append and checkpoint; createMemoryStore refuses unstored or conflicting checkpoints', async () => {
+  const seen = []
+  const base = createMemoryStore()
+  const watched = {
+    load: stream => base.load(stream),
+    append: (stream, record, ctx) => { seen.push(['append', ctx]); return base.append(stream, record, ctx) },
+    checkpoint: (stream, text, ctx) => { seen.push(['checkpoint', ctx]); return base.checkpoint(stream, text, ctx) },
+  }
+  const f1 = await openFlow({policy, store: watched, checkpointEvery: 2})
+  await f1.append([{id: 1, stream: 's', step: 'test', seq: 1}])
+  await f1.append([{id: 2, stream: 's', step: 'review', seq: 2}])
+  await f1.append([{id: 3, stream: 's', step: 'deploy', seq: 3}])
+  await f1.checkpoint()
+  assert.deepEqual(seen, [
+    ['append', {batch: 1, expectedBatch: 0}],
+    ['append', {batch: 2, expectedBatch: 1}],
+    ['checkpoint', {batch: 2, expectedBatch: 0}],
+    ['append', {batch: 3, expectedBatch: 2}],
+    ['checkpoint', {batch: 3, expectedBatch: 2}],
+  ])
+
+  // Checkpoint above lastBatch is refused by createMemoryStore.
+  const storeA = createMemoryStore()
+  const fa = await openFlow({policy, store: storeA, checkpointEvery: 10})
+  await fa.append([{id: 1, stream: 's', step: 'test', seq: 1}])
+  let rolled = false
+  let savedRecord = null
+  const txStore = {
+    load: stream => storeA.load(stream),
+    async append(stream, record, ctx) {
+      if (rolled) return storeA.append(stream, record, ctx)
+      savedRecord = record
+      // Simulate outer tx rollback: append resolves inside the tx, then rolls back before commit.
+      void stream; void ctx
+    },
+    checkpoint: (stream, text, ctx) => storeA.checkpoint(stream, text, ctx),
+  }
+  const stale = await openFlow({policy, store: txStore, checkpointEvery: 10})
+  await stale.append([{id: 2, stream: 's', step: 'review', seq: 2}])
+  assert(savedRecord !== null)
+  // Before any other writer takes batch 2, stale.checkpoint() has batch 2 > lastBatch 1 -> refused.
+  await assert.rejects(stale.checkpoint(), {code: 'ERR_CONCURRENT_WRITE'})
+  assert.equal((await openFlow({policy, store: storeA})).batch, 1)
+
+  // Even if another writer takes batch 2 with different content, stale checkpoint at batch 2 is refused.
+  const stale2 = await openFlow({policy, store: txStore, checkpointEvery: 10})
+  await stale2.append([{id: 2, stream: 's', step: 'review', seq: 2}])
+  rolled = true
+  const winner = await openFlow({policy, store: storeA, checkpointEvery: 10})
+  await winner.append([{id: 5, stream: 's', step: 'change', seq: 2}])
+  await assert.rejects(stale2.checkpoint(), {code: 'ERR_CONCURRENT_WRITE'})
+  const reopened = await openFlow({policy, store: storeA})
+  assert.equal(reopened.batch, 2)
+  assert.equal(reopened.snapshot.last.id, 5)
+  assert.equal(reopened.snapshot.last.step, 'change')
+})
+
+test('host recipe: transactional SQL-like store rollback, late-arriving events after a gap, and pre-check equivalence', async () => {
+  const wsPolicy = {
+    scope: 'ws',
+    complete: true,
+    rules: [
+      {id: 'submit-check', before: 'submit', require: ['signoff'], reset: 'change'},
+      {id: 'approve-check', before: 'approve', require: ['submit'], reset: 'change'},
+      {id: 'execute-check', before: 'execute', require: ['approve'], reset: 'change'},
+    ],
+  }
+  const ev = (id, step, seq) => ({id, stream: 'ws', step, seq})
+  // Transactional store keeping checkpoint and journal inside the host transaction.
+  let db = {checkpoint: null, checkpointBatch: 0, journal: []}
+  const lastBatch = state => (state.journal.length ? state.journal.at(-1).batch : state.checkpointBatch)
+  const makeTxStore = tx => ({
+    load: () => ({checkpoint: tx.checkpoint, journal: tx.journal.map(r => r.record)}),
+    append(_, record, ctx) {
+      if (ctx && ctx.expectedBatch !== lastBatch(tx)) return {conflict: true}
+      tx.journal.push({batch: ctx.batch, record})
+    },
+    checkpoint(_, text, ctx) {
+      if (ctx && (ctx.batch < tx.checkpointBatch || ctx.batch > lastBatch(tx))) return {conflict: true}
+      tx.checkpoint = text
+      tx.checkpointBatch = ctx.batch
+      tx.journal = tx.journal.filter(r => r.batch > ctx.batch)
+    },
+  })
+  const runInTx = async (events, opts, {rollback = false} = {}) => {
+    const tx = {checkpoint: db.checkpoint, checkpointBatch: db.checkpointBatch, journal: [...db.journal]}
+    const flow = await openFlow({policy: wsPolicy, store: makeTxStore(tx), checkpointEvery: 2})
+    const res = await flow.append(events, opts)
+    if (!rollback) db = tx // discard flow on rollback; reopen on retry
+    return res
+  }
+
+  // Commit signoff, roll back change, reopen and retry change -> identical report, no lost change.
+  await runInTx([ev(1, 'signoff', 0)])
+  const rolledBack = await runInTx([ev(2, 'change', 1)], undefined, {rollback: true})
+  assert.equal(lastBatch(db), 1)
+  const retried = await runInTx([ev(2, 'change', 1)])
+  assert.deepEqual(plain(retried.report), plain(rolledBack.report))
+  assert.equal(retried.batch, 2)
+
+  // Missing range [2, 3] between change and approve yields unknown; late-arriving events take new seqs,
+  // and only an explicit later change with fresh confirmations restores observed.
+  const u = await runInTx([ev(3, 'signoff', 4), ev(4, 'submit', 5), ev(5, 'approve', 6)], {missing: [[2, 3]]})
+  assert.deepEqual(u.report.checks.map(c => c.status), ['unknown', 'unknown'])
+  // Pre-check with inspectWindow over host ledger + proposed event equals real append report.
+  const ledger = [ev(1, 'signoff', 0), ev(2, 'change', 1), ev(3, 'signoff', 4), ev(4, 'submit', 5), ev(5, 'approve', 6)]
+  const lateAndReset = [
+    ev(6, 'note', 7), // late-arriving feed event appended at a new seq
+    ev(7, 'change', 8),
+    ev(8, 'signoff', 9),
+    ev(9, 'submit', 10),
+    ev(10, 'approve', 11),
+    ev(11, 'execute', 12),
+  ]
+  const preCheck = inspectWindow([...ledger, ...lateAndReset], wsPolicy, {missing: [[2, 3]]})
+  const real = await runInTx(lateAndReset)
+  assert.deepEqual(plain(real.report.checks), plain(preCheck.checks.slice(-3)))
+  assert.deepEqual(real.report.checks.map(c => c.status), ['observed', 'observed', 'observed'])
+})
