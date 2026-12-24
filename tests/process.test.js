@@ -258,3 +258,45 @@ test('invalid timing, actors and options fail with fixed messages; output is fro
     stack.push(...Object.values(item))
   }
 })
+
+test('rework uses every known bound: partial overlap is parallel, unstarted pieces are possible', () => {
+  const p = (seq, step, phase, at, work) => e(seq, step, {phase, at, work})
+  // Later piece has only startedAt (or phase: 'start') inside earlier interval: overlap proven -> parallel work.
+  const openStart = analyzeFlow([
+    e(1, 'review', {startedAt: 0, endedAt: 100}), e(2, 'change'), e(3, 'review', {startedAt: 50}),
+  ], {scope: 'doc', complete: true})
+  assert.deepEqual([openStart.rework.total, openStart.rework.possible], [0, 0])
+  const openPhase = analyzeFlow([
+    e(1, 'review', {startedAt: 0, endedAt: 100}), e(2, 'note', {startedAt: 20, endedAt: 30}), p(3, 'review', 'start', 50, 'w2'),
+  ], {scope: 'doc', complete: true})
+  assert.deepEqual([openPhase.rework.total, openPhase.rework.possible], [0, 0])
+  // Point timestamp inside earlier interval: overlap proven -> parallel work.
+  const pointInside = analyzeFlow([
+    e(1, 'review', {startedAt: 0, endedAt: 100}), e(2, 'note', {at: 25}), e(3, 'review', {at: 50}),
+  ], {scope: 'doc', complete: true})
+  assert.deepEqual([pointInside.rework.total, pointInside.rework.possible], [0, 0])
+  // Earlier piece has only endedAt (or unpaired phase: 'end') after later piece starts: overlap proven -> parallel work.
+  const endedOnly = analyzeFlow([
+    e(1, 'review', {endedAt: 100}), e(2, 'change'), e(3, 'review', {startedAt: 50, endedAt: 120}),
+  ], {scope: 'doc', complete: true})
+  assert.deepEqual([endedOnly.rework.total, endedOnly.rework.possible], [0, 0])
+  const unpairedEndEarlier = analyzeFlow([
+    p(1, 'review', 'end', 100, 'w1'), e(2, 'note', {startedAt: 5, endedAt: 8}), e(3, 'review', {startedAt: 10, endedAt: 20}),
+  ], {scope: 'doc', complete: true})
+  assert.deepEqual([unpairedEndEarlier.rework.total, unpairedEndEarlier.rework.possible], [0, 0])
+  // Later piece has no start (unpaired phase: 'end' with lost start, or endedAt alone): cannot rule out overlap -> possible.
+  const lostStart = analyzeFlow([
+    p(1, 'review', 'start', 0, 'w1'), p(2, 'review', 'end', 10, 'w1'), e(4, 'change'), p(5, 'review', 'end', 40, 'w2'),
+  ], {scope: 'doc', complete: true, missing: [[3, 3]]})
+  assert.deepEqual([lostStart.rework.total, lostStart.rework.possible], [0, 1])
+  const endedLater = analyzeFlow([
+    e(1, 'review', {startedAt: 0, endedAt: 10}), e(2, 'change'), e(3, 'review', {endedAt: 40}),
+  ], {scope: 'doc', complete: true})
+  assert.deepEqual([endedLater.rework.total, endedLater.rework.possible], [0, 1])
+  // Only intervening activity is an unpaired end whose start could predate the first piece -> possible, not certain.
+  const betweenLost = analyzeFlow([
+    p(1, 'review', 'start', 5, 'w1'), p(2, 'review', 'end', 20, 'w1'), p(3, 'change', 'end', 25, 'w0'),
+    p(4, 'review', 'start', 30, 'w2'), p(5, 'review', 'end', 40, 'w2'),
+  ], {scope: 'doc', complete: true, missing: [[0, 0]]})
+  assert.deepEqual([betweenLost.rework.total, betweenLost.rework.possible], [0, 1])
+})
