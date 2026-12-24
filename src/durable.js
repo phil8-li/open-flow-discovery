@@ -662,8 +662,9 @@ export function createMemoryStore() {
       const number = hasContext ? own(context, 'batch') : batchOf(text)
       const ctxDigest = hasContext ? own(context, 'digest') : undefined
       if (typeof number === 'number') {
+        if (number < state.checkpointBatch) fail('concurrent write')
         if (hasContext) {
-          if (number < state.checkpointBatch || number > state.lastBatch) fail('concurrent write')
+          if (number > state.lastBatch) fail('concurrent write')
           const row = state.journal.find(r => r.batch === number)
           if (number > state.checkpointBatch && row === undefined) fail('concurrent write')
           const storedDigest = row !== undefined ? row.digest : state.checkpointDigest
