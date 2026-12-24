@@ -556,16 +556,21 @@ export function createMemoryStore() {
     },
     async checkpoint(stream, text, context) {
       const state = of(stream)
-      const number = isRecord(context) ? own(context, 'batch') : batchOf(text)
+      const hasContext = isRecord(context)
+      const number = hasContext ? own(context, 'batch') : batchOf(text)
       if (typeof number === 'number') {
-        if (number < state.checkpointBatch || number > state.lastBatch) fail('concurrent write')
-        const match = state.journal.find(line => batchOf(line) === number)
-        if (match !== undefined && SEALED.test(match) && SEALED.test(text)) {
-          const jBody = unseal(JOURNAL, match).body
-          const cBody = unseal(CHECKPOINT, text).body
-          if (isRecord(jBody) && isRecord(cBody) && isRecord(own(cBody, 'last')) &&
-              own(cBody.last, 'digest') !== sha256(JSON.stringify(own(jBody, 'content'))))
-            fail('concurrent write')
+        if (hasContext) {
+          if (number < state.checkpointBatch || number > state.lastBatch) fail('concurrent write')
+          const match = state.journal.find(line => batchOf(line) === number)
+          if (match !== undefined && SEALED.test(match) && SEALED.test(text)) {
+            const jBody = unseal(JOURNAL, match).body
+            const cBody = unseal(CHECKPOINT, text).body
+            if (isRecord(jBody) && isRecord(cBody) && isRecord(own(cBody, 'last')) &&
+                own(cBody.last, 'digest') !== sha256(JSON.stringify(own(jBody, 'content'))))
+              fail('concurrent write')
+          }
+        } else if (number > state.lastBatch) {
+          state.lastBatch = number
         }
         state.checkpoint = text
         state.checkpointBatch = number
