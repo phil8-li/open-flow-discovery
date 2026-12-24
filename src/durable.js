@@ -338,6 +338,7 @@ export function openFlow(options) {
     }
 
     const uncommittedById = new Map()
+    let carriedFrom = [] // the stored records that `uncommitted` was read from
     const addUncommitted = entries => {
       for (const {id, seq, step} of entries)
         if (!uncommittedById.has(id)) uncommittedById.set(id, {id, seq, step})
@@ -448,6 +449,7 @@ export function openFlow(options) {
         // When detached, retain uncommitted entries and the confirmed anchor so a later checkpoint
         // neither drops unconfirmed writes nor masks a wiped index on reattach.
         for (const entries of pendingCommits) addUncommitted(entries)
+        carriedFrom = [...(text === null ? [] : [text]), ...journal]
       }
     }
     const recovered = deepFreeze({checkpoint: checkpointed, replayed: pending, skipped})
@@ -508,6 +510,16 @@ export function openFlow(options) {
     }
     const saveCheckpoint = async () => {
       if (batch === 0 || pending === 0) return
+      // The state digest does not cover carried index entries: write them only while their records are stored.
+      if (uncommittedById.size > 0) {
+        const {text: curText, journal: curJournal} = await loadStored()
+        const present = new Set([curText, ...curJournal])
+        if (!carriedFrom.every(record => present.has(record))) {
+          broken = true
+          brokenReason = 'concurrent write'
+          fail('concurrent write')
+        }
+      }
       const body = uncommittedById.size > 0
         ? {
             snapshot,
@@ -522,13 +534,15 @@ export function openFlow(options) {
           }
         : {snapshot, last}
       const cpDigest = currentStateDigest()
+      const sealed = seal(CHECKPOINT, batch, digest, JSON.stringify(body))
       await write(() => store.checkpoint(
         stream,
-        seal(CHECKPOINT, batch, digest, JSON.stringify(body)),
+        sealed,
         {batch, expectedBatch: checkpointed, digest: cpDigest, expectedDigest: checkpointedDigest},
       ))
       checkpointed = batch
       checkpointedDigest = cpDigest
+      if (uncommittedById.size > 0) carriedFrom = [sealed]
       pending = 0
     }
     const answer = replayed => deepFreeze({batch: last.batch, replayed, ...last.result})

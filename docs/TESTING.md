@@ -16,7 +16,7 @@ Install the tarball in an empty ESM project. Copy the package-name import exampl
 
 ## Test inventory
 
-`npm test` runs `node --test index.test.js "tests/*.test.js"`: 173 tests.
+`npm test` runs `node --test index.test.js "tests/*.test.js"`: 176 tests.
 
 | File | Tests | Scope |
 | --- | --- | --- |
@@ -75,7 +75,7 @@ Fixtures `positive/03` (the story), `positive/04` (late review) and `positive/07
 
 Run on 2026-12-24, macOS arm64, on clean-clone gate for Node.js 24 (`npm test`, `node example.mjs`, `node scripts/build-demo.mjs --check`, `npm pack`, `node scripts/consumer-check.mjs --typescript 5.8.3`, clean tree; Node 22.12.0 and 22 were run on the earlier 0.6.1 head, not re-run on this fix-3 head):
 
-- `npm test`: 173 tests, 173 pass.
+- `npm test`: 176 tests, 176 pass.
 - `node example.mjs`: runs.
 - `node scripts/build-demo.mjs --check`: demo bundle current (`demo/vendor/open-flow-discovery.js`: 107,031 bytes).
 - `node scripts/consumer-check.mjs --typescript 5.8.3`: verified by the clean-clone Node 24 gate (40 packed files, relative links, README smoke, CLI, schemas, browser & file-store entries, strict NodeNext typecheck with `exactOptionalPropertyTypes`).

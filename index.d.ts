@@ -380,8 +380,8 @@ export type DurableFlow = Readonly<{
    * Evaluate a batch and return once it is durable. Await each call before the next, so that only one
    * batch can be in doubt after a crash. The same batch again (the same events in any order, with or
    * without exact duplicates, ranges and limit) rebuilds and verifies the committed state digest from
-   * the store up to `last.batch` before returning `replayed: true` (refusing a rolled-back or
-   * diverged history with ERR_CONCURRENT_WRITE); a different batch
+   * the store up to `last.batch` before returning `replayed: true` (refusing a history whose
+   * state or answer differs with ERR_CONCURRENT_WRITE); a different batch
    * with the same events gives no checks for them. After a write failure ('storage failure',
    * 'identity index' on commit, or 'concurrent write'), the flow refuses further calls: open it
    * again, then repeat the batch. If a host runs the store inside an outer transaction that rolls
