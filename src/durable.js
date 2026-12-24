@@ -47,7 +47,7 @@ const batchOf = record => {
   return match === null ? null : Number(match[1])
 }
 
-const stateDigest = (snap, contentDigest) => sha256(JSON.stringify([snap, contentDigest]))
+const stateDigest = (snap, contentDigest, {report, identity}) => sha256(JSON.stringify([snap, contentDigest, report, identity]))
 
 function checkpointStateDigest(text) {
   if (!SEALED.test(text)) return undefined
@@ -56,7 +56,11 @@ function checkpointStateDigest(text) {
     if (!isRecord(body) || !isRecord(own(body, 'last'))) return undefined
     const d = own(body.last, 'digest')
     const s = own(body, 'snapshot')
-    return typeof d === 'string' && s !== undefined ? stateDigest(s, d) : undefined
+    const r = own(body.last, 'result')
+    return typeof d === 'string' && s !== undefined && isRecord(r) &&
+      own(r, 'report') !== undefined && own(r, 'identity') !== undefined
+      ? stateDigest(s, d, r)
+      : undefined
   } catch {
     return undefined
   }
@@ -282,7 +286,7 @@ export function openFlow(options) {
     const currentStateDigest = () => {
       if (batch === 0) return null
       if (cachedBatch !== batch) {
-        cachedDigest = stateDigest(snapshot, last.digest)
+        cachedDigest = stateDigest(snapshot, last.digest, last.result)
         cachedBatch = batch
       }
       return cachedDigest
@@ -364,7 +368,7 @@ export function openFlow(options) {
       snapshot = deepFreeze(cpSnapshot)
       batch = number
       last = deepFreeze(checkedLast)
-      cachedDigest = stateDigest(snapshot, last.digest)
+      cachedDigest = stateDigest(snapshot, last.digest, last.result)
       cachedBatch = number
       confirmedAnchor = meta.anchor
       requiresComplete = meta.requiresComplete
@@ -474,11 +478,13 @@ export function openFlow(options) {
       let curSnap = createSnapshot(policy, bounds)
       let curBatch = 0
       let curContentDigest = null
+      let curResult = null
       if (curText !== null) {
         const cp = readCheckpoint(curText)
         curSnap = cp.snapshot
         curBatch = cp.batch
         curContentDigest = cp.last.digest
+        curResult = cp.last.result
       }
       const cpBatch = curBatch
       for (let i = 0; i < curJournal.length && curBatch < last.batch; i++) {
@@ -495,9 +501,10 @@ export function openFlow(options) {
           ? evaluateAsyncOn(curSnap, content, limits, recallAsync(index))
           : evaluateOn(curSnap, content, limits, recall(index))
         curSnap = replayed.snapshot
+        curResult = replayed
         curBatch = rec.batch
       }
-      return curBatch === last.batch && stateDigest(curSnap, curContentDigest) === currentStateDigest()
+      return curBatch === last.batch && stateDigest(curSnap, curContentDigest, curResult) === currentStateDigest()
     }
     const saveCheckpoint = async () => {
       if (batch === 0 || pending === 0) return
@@ -579,7 +586,7 @@ export function openFlow(options) {
             const notes = serializeAsyncNotes(asyncIndex.complete, answers)
             const body = `{"content":${contentText},"limits":${JSON.stringify(limits)},"index":${JSON.stringify(notes)}}`
             const expectedDigest = currentStateDigest()
-            const nextDigest = stateDigest(planned.snapshot, contentDigest)
+            const nextDigest = stateDigest(planned.snapshot, contentDigest, planned)
             await write(() => store.append(
               stream,
               seal(JOURNAL, batch + 1, digest, body),
@@ -605,7 +612,7 @@ export function openFlow(options) {
           const limits = {maxIdentityEntries: result.snapshot.identity.limit, maxRanges: result.snapshot.coverage.limit}
           const body = `{"content":${contentText},"limits":${JSON.stringify(limits)},"index":${JSON.stringify(notes())}}`
           const expectedDigest = currentStateDigest()
-          const nextDigest = stateDigest(result.snapshot, contentDigest)
+          const nextDigest = stateDigest(result.snapshot, contentDigest, result)
           await write(() => store.append(
             stream,
             seal(JOURNAL, batch + 1, digest, body),
