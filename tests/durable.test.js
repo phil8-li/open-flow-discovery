@@ -513,13 +513,25 @@ test('store write context is pinned for append and checkpoint; createMemoryStore
   await f1.append([{id: 2, stream: 's', step: 'review', seq: 2}])
   await f1.append([{id: 3, stream: 's', step: 'deploy', seq: 3}])
   await f1.checkpoint()
-  assert.deepEqual(seen, [
-    ['append', {batch: 1, expectedBatch: 0}],
-    ['append', {batch: 2, expectedBatch: 1}],
-    ['checkpoint', {batch: 2, expectedBatch: 0}],
-    ['append', {batch: 3, expectedBatch: 2}],
-    ['checkpoint', {batch: 3, expectedBatch: 2}],
-  ])
+  assert.deepEqual(
+    seen.map(([op, ctx]) => [op, ctx.batch, ctx.expectedBatch]),
+    [
+      ['append', 1, 0],
+      ['append', 2, 1],
+      ['checkpoint', 2, 0],
+      ['append', 3, 2],
+      ['checkpoint', 3, 2],
+    ],
+  )
+  const hex64 = /^[0-9a-f]{64}$/
+  for (const [, ctx] of seen) assert.match(ctx.digest, hex64)
+  assert.equal(seen[0][1].expectedDigest, null)
+  assert.equal(seen[1][1].expectedDigest, seen[0][1].digest)
+  assert.equal(seen[2][1].digest, seen[1][1].digest)
+  assert.equal(seen[2][1].expectedDigest, null)
+  assert.equal(seen[3][1].expectedDigest, seen[1][1].digest)
+  assert.equal(seen[4][1].digest, seen[3][1].digest)
+  assert.equal(seen[4][1].expectedDigest, seen[2][1].digest)
 
   // Checkpoint above lastBatch is refused by createMemoryStore.
   const storeA = createMemoryStore()
@@ -687,4 +699,108 @@ test('createMemoryStore restores a saved stream using two-argument checkpoint an
   const next = await reopenedCp.append([ev(3, 'submit', 2)])
   assert.equal(next.batch, 3)
   assert.deepEqual(next.report.checks.map(c => c.status), ['observed'])
+})
+
+test('outer transaction rollback: stale flow object never causes false observed on retry (H1) or next append (H2)', async () => {
+  const wsPolicy = {
+    scope: 'ws',
+    complete: true,
+    rules: [
+      {id: 'submit', before: 'submit', require: ['signoff'], reset: 'change'},
+      {id: 'approve', before: 'approve', require: ['submit'], reset: 'change'},
+      {id: 'execute', before: 'execute', require: ['approve'], reset: 'change'},
+    ],
+  }
+  const ev = (id, step, seq) => ({id, stream: 'ws', step, seq})
+  const makeMemoryTx = () => {
+    const base = createMemoryStore()
+    let inTx = false
+    return {
+      begin() { inTx = true },
+      rollback() { inTx = false },
+      load: s => base.load(s),
+      append: (s, r, c) => (inTx ? undefined : base.append(s, r, c)),
+      checkpoint: (s, t, c) => (inTx ? undefined : base.checkpoint(s, t, c)),
+    }
+  }
+  const makePlainBatchStore = () => {
+    let db = {cp: null, cpN: 0, rows: []}
+    let saved = null
+    const last = () => (db.rows.length ? db.rows.at(-1).n : db.cpN)
+    return {
+      begin() { saved = {...db, rows: [...db.rows]} },
+      rollback() { db = saved },
+      load: () => ({checkpoint: db.cp, journal: db.rows.map(r => r.t)}),
+      append(_, t, c) {
+        if (c.expectedBatch !== last()) return {conflict: true}
+        db.rows.push({n: c.batch, t})
+      },
+      checkpoint(_, t, c) {
+        if (c.batch < db.cpN || c.batch > last()) return {conflict: true}
+        db.cp = t
+        db.cpN = c.batch
+        db.rows = db.rows.filter(r => r.n > c.batch)
+      },
+    }
+  }
+
+  // H1: rolled-back change retried on the same flow object must NOT return replayed:true.
+  // Works on both createMemoryStore and a minimal store without digest checking.
+  for (const make of [makeMemoryTx, makePlainBatchStore]) {
+    const s = make()
+    const f = await openFlow({policy: wsPolicy, store: s})
+    await f.append([ev(1, 'signoff', 0)])
+    s.begin()
+    await f.append([ev(2, 'change', 1)])
+    s.rollback()
+    await assert.rejects(f.append([ev(2, 'change', 1)]), {code: 'ERR_CONCURRENT_WRITE'})
+    // Stale flow stays stopped after detecting rollback.
+    await assert.rejects(f.append([ev(3, 'submit', 2)]), {code: 'ERR_CONCURRENT_WRITE'})
+    // Host reopens, repeats the rolled-back change, and later submit is gap (never observed).
+    const g = await openFlow({policy: wsPolicy, store: s})
+    assert.equal(g.batch, 1)
+    await g.append([ev(2, 'change', 1)])
+    const sub = await g.append([ev(3, 'submit', 2)])
+    assert.deepEqual(sub.report.checks.map(c => c.status), ['gap'])
+  }
+
+  // H2: another writer takes the rolled-back batch number with change; stale object's execute is refused.
+  {
+    const s = makeMemoryTx()
+    const f = await openFlow({policy: wsPolicy, store: s})
+    await f.append([ev(1, 'change', 0), ev(2, 'signoff', 1), ev(3, 'submit', 2)])
+    s.begin()
+    const rolled = await f.append([ev(4, 'approve', 3)])
+    assert.deepEqual(rolled.report.checks.map(c => c.status), ['observed'])
+    s.rollback()
+    const w = await openFlow({policy: wsPolicy, store: s})
+    await w.append([ev(5, 'change', 3)])
+    await assert.rejects(f.append([ev(6, 'execute', 4)]), {code: 'ERR_CONCURRENT_WRITE'})
+    const g = await openFlow({policy: wsPolicy, store: s})
+    const exec = await g.append([ev(6, 'execute', 4)])
+    const full = inspectWindow(
+      [ev(1, 'change', 0), ev(2, 'signoff', 1), ev(3, 'submit', 2), ev(5, 'change', 3), ev(6, 'execute', 4)],
+      wsPolicy,
+    )
+    assert.equal(exec.report.checks.at(-1).status, 'gap')
+    assert.equal(exec.report.checks.at(-1).status, full.checks.at(-1).status)
+  }
+
+  // H2b (multi-batch rollback): rolled-back approve + note vs committed change + same note.
+  {
+    const s = makeMemoryTx()
+    const f = await openFlow({policy: wsPolicy, store: s})
+    await f.append([ev(1, 'change', 0), ev(2, 'signoff', 1), ev(3, 'submit', 2)])
+    s.begin()
+    await f.append([ev(4, 'approve', 3)])
+    await f.append([ev(7, 'note', 4)])
+    s.rollback()
+    const w = await openFlow({policy: wsPolicy, store: s})
+    await w.append([ev(5, 'change', 3)])
+    await w.append([ev(7, 'note', 4)])
+    await assert.rejects(f.append([ev(6, 'execute', 5)]), {code: 'ERR_CONCURRENT_WRITE'})
+    const g = await openFlow({policy: wsPolicy, store: s})
+    const exec = await g.append([ev(6, 'execute', 5)])
+    assert.equal(exec.report.checks.at(-1).status, 'gap')
+  }
 })
