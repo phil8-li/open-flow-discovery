@@ -6,7 +6,7 @@ import {appendFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {createMemoryStore, createSnapshot, inspectWindow, openFlow, resumeInspect} from '../index.js'
+import {createMemoryAsyncIdentityIndex, createMemoryStore, createSnapshot, inspectWindow, openFlow, resumeInspect} from '../index.js'
 import {createFileStore} from '../file-store.js'
 import {crashStore} from './support/crash-store.js'
 import {batches, makeBatches, policy} from './support/durable-input.js'
@@ -394,4 +394,44 @@ test('long run: 100,000 events keep the journal and the checkpoint within a fixe
   } finally {
     rmSync(directory, {recursive: true, force: true})
   }
+})
+
+test('append validates event id and step before digesting or matching last batch', async () => {
+  const circ = {}
+  circ.self = circ
+  const badBatches = [
+    [{id: {toJSON: () => 1}, stream: 's', step: 'test', seq: 1}],
+    [{id: 1, stream: 's', step: {toJSON: () => 'test'}, seq: 1}],
+    [{id: new Number(1), stream: 's', step: 'test', seq: 1}],
+    [{id: 1, stream: 's', step: new String('test'), seq: 1}],
+    [{id: 1n, stream: 's', step: 'test', seq: 1}],
+    [{id: 1, stream: 's', step: 1n, seq: 1}],
+    [{id: circ, stream: 's', step: 'test', seq: 1}],
+    [{id: 1, stream: 's', step: circ, seq: 1}],
+  ]
+  const modes = [
+    () => ({}),
+    () => {
+      const m = new Map()
+      return {identityIndex: {get: (_, id) => m.get(id), set: (_, id, r) => { m.set(id, r) }}}
+    },
+    () => ({asyncIdentityIndex: createMemoryAsyncIdentityIndex()}),
+  ]
+  for (const makeExtra of modes) {
+    const store = createMemoryStore()
+    const flow = await openFlow({policy, store, ...makeExtra()})
+    await flow.append([{id: 1, stream: 's', step: 'test', seq: 1}])
+    for (const batch of badBatches) {
+      await assert.rejects(flow.append(batch), {code: 'ERR_INVALID_STREAM'})
+    }
+    assert.equal(flow.batch, 1)
+  }
+  // Sync/no-index preserves 0.5.0 error precedence: an earlier conflicting replay precedes a later invalid id.
+  const store = createMemoryStore()
+  const flow = await openFlow({policy, store})
+  await flow.append([{id: 1, stream: 's', step: 'test', seq: 1}])
+  await assert.rejects(
+    flow.append([{id: 1, stream: 's', step: 'review', seq: 2}, {id: 1n, stream: 's', step: 'test', seq: 3}]),
+    {code: 'ERR_CONFLICTING_REPLAY'},
+  )
 })
