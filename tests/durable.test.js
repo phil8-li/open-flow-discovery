@@ -1405,3 +1405,167 @@ test('stateDigest covers report and identity: rolled-back history ending in same
     await assert.rejects(f.append(lastSync), {code: 'ERR_CONCURRENT_WRITE'})
   }
 })
+
+test('confirmLastInStore, openFlow and createMemoryStore remaining guards: policy, limits, later batch, holes, pre-checkpoint records, 2-arg checkpoint and reopen digest', async () => {
+  const wsPolicy = {
+    scope: 'ws',
+    complete: true,
+    rules: [{id: 'submit', before: 'submit', require: ['signoff'], reset: 'change'}],
+  }
+  const strictPolicy = {
+    scope: 'ws',
+    complete: true,
+    rules: [{id: 'submit', before: 'submit', require: ['signoff', 'recheck'], reset: 'change'}],
+  }
+  const ev = (id, step, seq) => ({id, stream: 'ws', step, seq})
+
+  // 1. Policy guard: retry refuses a batch committed under another policy (ERR_POLICY_DIGEST).
+  {
+    let db = {cp: null, rows: []}
+    let saved = null
+    const s = {
+      begin() { saved = {cp: db.cp, rows: [...db.rows]} },
+      rollback() { db = saved; saved = null },
+      load: () => ({checkpoint: db.cp, journal: [...db.rows]}),
+      append(_, r) { db.rows.push(r) },
+      checkpoint(_, t) { db.cp = t; db.rows = [] },
+    }
+    const batch = [ev(1, 'signoff', 0), ev(2, 'submit', 1)]
+    const f = await openFlow({policy: wsPolicy, store: s})
+    s.begin()
+    const rolled = await f.append(batch)
+    assert.deepEqual(rolled.report.checks.map(c => c.status), ['observed'])
+    s.rollback()
+    const w = await openFlow({policy: strictPolicy, store: s})
+    const committed = await w.append(batch)
+    assert.deepEqual(committed.report.checks.map(c => c.status), ['gap'])
+    await assert.rejects(f.append(batch), {code: 'ERR_POLICY_DIGEST'})
+  }
+
+  // 2. Recorded limits guard: retry after reopen with different maxIdentityEntries succeeds.
+  {
+    const s = createMemoryStore()
+    const batch = [ev(1, 'signoff', 0), ev(2, 'submit', 1)]
+    const f1 = await openFlow({policy: wsPolicy, store: s, maxIdentityEntries: 2})
+    const r1 = await f1.append(batch)
+    const f2 = await openFlow({policy: wsPolicy, store: s, maxIdentityEntries: 0})
+    const again = await f2.append(batch)
+    assert.equal(again.batch, 1)
+    assert.equal(again.replayed, true)
+    assert.deepEqual(plain(again.report), plain(r1.report))
+  }
+
+  // 3. Stop at last.batch: retry of batch 1 succeeds even after another writer appended batch 2.
+  {
+    const s = createMemoryStore()
+    const f = await openFlow({policy: wsPolicy, store: s})
+    const r1 = await f.append([ev(1, 'signoff', 0)])
+    const w = await openFlow({policy: wsPolicy, store: s})
+    await w.append([ev(2, 'note', 1)])
+    const again = await f.append([ev(1, 'signoff', 0)])
+    assert.equal(again.batch, 1)
+    assert.equal(again.replayed, true)
+    assert.deepEqual(plain(again.report), plain(r1.report))
+  }
+
+  // 4. Hole guard: missing journal record during retry fails with ERR_CORRUPT_STORAGE.
+  {
+    const rows = []
+    const s = {
+      load: () => ({checkpoint: null, journal: [...rows]}),
+      append(_, r) { rows.push(r) },
+      checkpoint() {},
+    }
+    const f = await openFlow({policy: wsPolicy, store: s})
+    await f.append([])
+    await f.append([ev(1, 'note', 0)])
+    rows.shift() // remove batch 1, leaving a hole before batch 2
+    await assert.rejects(f.append([ev(1, 'note', 0)]), {code: 'ERR_CORRUPT_STORAGE'})
+  }
+
+  // 5. Pre-checkpoint journal records: skipped when at cpBatch, refused when out of order after cpBatch.
+  {
+    let cp = null
+    let rows = []
+    const s = {
+      load: () => ({checkpoint: cp, journal: [...rows]}),
+      append(_, r) { rows.push(r) },
+      checkpoint(_, t) { cp = t }, // deliberately keep old journal records (crash before drop)
+    }
+    const f = await openFlow({policy: wsPolicy, store: s})
+    await f.append([ev(1, 'signoff', 0)])
+    await f.checkpoint()
+    const r2 = await f.append([ev(2, 'submit', 1)])
+    // Journal holds [rec1, rec2] with checkpoint at batch 1: retry skips rec1 and succeeds.
+    const again = await f.append([ev(2, 'submit', 1)])
+    assert.equal(again.batch, 2)
+    assert.equal(again.replayed, true)
+    assert.deepEqual(plain(again.report), plain(r2.report))
+    // Add batch 3 and put old rec1 after rec2 -> out-of-order pre-checkpoint record fails with ERR_CORRUPT_STORAGE.
+    await f.append([ev(3, 'note', 2)])
+    rows = [rows[1], rows[0], rows[2]]
+    await assert.rejects(f.append([ev(3, 'note', 2)]), {code: 'ERR_CORRUPT_STORAGE'})
+  }
+
+  // 6. Two-argument createMemoryStore.checkpoint below lastBatch keeps lastBatch/lastDigest intact,
+  // and two-argument checkpoint restore sets lastDigest from checkpointStateDigest.
+  {
+    const base = createMemoryStore()
+    const recs = []
+    const recCtxs = []
+    const cps = []
+    const recorder = {
+      load: s => base.load(s),
+      append: (s, r, c) => { recs.push(r); recCtxs.push(c); return base.append(s, r, c) },
+      checkpoint: (s, t, c) => { cps.push(t); return base.checkpoint(s, t, c) },
+    }
+    const f = await openFlow({policy: wsPolicy, store: recorder})
+    await f.append([ev(1, 'signoff', 0)])
+    await f.checkpoint()
+    await f.append([ev(2, 'submit', 1)])
+    await f.append([ev(3, 'note', 2)])
+
+    const s = createMemoryStore()
+    await s.append('ws', recs[0], recCtxs[0])
+    await s.append('ws', recs[1], recCtxs[1])
+    // Two-argument checkpoint at batch 1 while lastBatch is 2 must NOT lower lastBatch to 1.
+    await s.checkpoint('ws', cps[0])
+    await assert.rejects(s.append('ws', recs[1], recCtxs[1]), {code: 'ERR_CONCURRENT_WRITE'})
+    await s.append('ws', recs[2], recCtxs[2])
+    const reopened = await openFlow({policy: wsPolicy, store: s})
+    assert.equal(reopened.batch, 3)
+
+    // Restoring cp1 with two-argument checkpoint populates lastDigest so wrong expectedDigest is rejected.
+    const s2 = createMemoryStore()
+    await s2.checkpoint('ws', cps[0])
+    await assert.rejects(
+      s2.append('ws', recs[1], {...recCtxs[1], expectedDigest: '0'.repeat(64)}),
+      {code: 'ERR_CONCURRENT_WRITE'},
+    )
+    await s2.append('ws', recs[1], recCtxs[1])
+  }
+
+  // 7. Reopened flow passes previous checkpoint's state digest as expectedDigest on next checkpoint().
+  {
+    const base = createMemoryStore()
+    const cpCtxs = []
+    const s = {
+      load: st => base.load(st),
+      append: (st, r, c) => base.append(st, r, c),
+      checkpoint: (st, t, c) => { cpCtxs.push(c); return base.checkpoint(st, t, c) },
+    }
+    const f1 = await openFlow({policy: wsPolicy, store: s})
+    await f1.append([ev(1, 'signoff', 0)])
+    await f1.checkpoint()
+    const f2 = await openFlow({policy: wsPolicy, store: s})
+    await f2.append([ev(2, 'submit', 1)])
+    await f2.checkpoint()
+    assert.equal(cpCtxs.length, 2)
+    assert.equal(cpCtxs[0].expectedBatch, 0)
+    assert.equal(cpCtxs[0].expectedDigest, null)
+    assert.match(cpCtxs[0].digest, /^[0-9a-f]{64}$/)
+    assert.equal(cpCtxs[1].batch, 2)
+    assert.equal(cpCtxs[1].expectedBatch, 1)
+    assert.equal(cpCtxs[1].expectedDigest, cpCtxs[0].digest)
+  }
+})
