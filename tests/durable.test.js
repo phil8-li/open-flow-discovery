@@ -580,24 +580,39 @@ test('host recipe: transactional SQL-like store rollback, late-arriving events a
     ],
   }
   const ev = (id, step, seq) => ({id, stream: 'ws', step, seq})
-  // Transactional store keeping checkpoint and journal inside the host transaction.
-  let db = {checkpoint: null, checkpointBatch: 0, journal: []}
-  const lastBatch = state => (state.journal.length ? state.journal.at(-1).batch : state.checkpointBatch)
+  // Transactional store keeping checkpoint and journal (with state digests) inside the host transaction.
+  let db = {checkpoint: null, checkpointBatch: 0, checkpointDigest: null, journal: []}
+  const lastState = state => (state.journal.length
+    ? {batch: state.journal.at(-1).batch, digest: state.journal.at(-1).digest}
+    : {batch: state.checkpointBatch, digest: state.checkpointDigest})
   const makeTxStore = tx => ({
     load: () => ({checkpoint: tx.checkpoint, journal: tx.journal.map(r => r.record)}),
     append(_, record, ctx) {
-      if (ctx && ctx.expectedBatch !== lastBatch(tx)) return {conflict: true}
-      tx.journal.push({batch: ctx.batch, record})
+      const tip = lastState(tx)
+      if (ctx && (ctx.expectedBatch !== tip.batch || ctx.expectedDigest !== tip.digest)) return {conflict: true}
+      tx.journal.push({batch: ctx.batch, digest: ctx.digest, record})
     },
     checkpoint(_, text, ctx) {
-      if (ctx && (ctx.batch < tx.checkpointBatch || ctx.batch > lastBatch(tx))) return {conflict: true}
+      const tip = lastState(tx)
+      if (ctx) {
+        if (ctx.batch < tx.checkpointBatch || ctx.batch > tip.batch) return {conflict: true}
+        const row = tx.journal.find(r => r.batch === ctx.batch)
+        const storedDigest = row ? row.digest : (ctx.batch === tx.checkpointBatch ? tx.checkpointDigest : undefined)
+        if (storedDigest === undefined || storedDigest !== ctx.digest) return {conflict: true}
+      }
       tx.checkpoint = text
       tx.checkpointBatch = ctx.batch
+      tx.checkpointDigest = ctx.digest
       tx.journal = tx.journal.filter(r => r.batch > ctx.batch)
     },
   })
   const runInTx = async (events, opts, {rollback = false} = {}) => {
-    const tx = {checkpoint: db.checkpoint, checkpointBatch: db.checkpointBatch, journal: [...db.journal]}
+    const tx = {
+      checkpoint: db.checkpoint,
+      checkpointBatch: db.checkpointBatch,
+      checkpointDigest: db.checkpointDigest,
+      journal: [...db.journal],
+    }
     const flow = await openFlow({policy: wsPolicy, store: makeTxStore(tx), checkpointEvery: 2})
     const res = await flow.append(events, opts)
     if (!rollback) db = tx // discard flow on rollback; reopen on retry
@@ -607,7 +622,7 @@ test('host recipe: transactional SQL-like store rollback, late-arriving events a
   // Commit signoff, roll back change, reopen and retry change -> identical report, no lost change.
   await runInTx([ev(1, 'signoff', 0)])
   const rolledBack = await runInTx([ev(2, 'change', 1)], undefined, {rollback: true})
-  assert.equal(lastBatch(db), 1)
+  assert.equal(lastState(db).batch, 1)
   const retried = await runInTx([ev(2, 'change', 1)])
   assert.deepEqual(plain(retried.report), plain(rolledBack.report))
   assert.equal(retried.batch, 2)
