@@ -222,7 +222,11 @@ const BETWEEN = 8
 function measureRework(units, moves, hides, hidesAfter, some) {
   const known = new Map() // per step: the latest activity, and how far the earlier ones reach
   const lastUnpairedEnd = new Map() // per step: highest unit index of an unpaired end event
-  units.forEach((unit, i) => { if (unit.unpairedEnd) lastUnpairedEnd.set(unit.step, i) })
+  const provenPrefix = new Int32Array(units.length + 1)
+  units.forEach((unit, i) => {
+    if (unit.unpairedEnd) lastUnpairedEnd.set(unit.step, i)
+    provenPrefix[i + 1] = provenPrefix[i] + (unit.unpairedEnd ? 0 : 1)
+  })
   const steps = new Map()
   const returns = new Set()
   let possible = 0
@@ -239,8 +243,7 @@ function measureRework(units, moves, hides, hidesAfter, some) {
       (hides(-1, unit.seq) && (earliest !== undefined || (lastUnpairedEnd.get(unit.step) ?? -1) > i || hidesAfter(unit.seq))) ||
       (at < i - 1 && hides(units[i - 1].seq, unit.seq))
     if (at < i - 1) {
-      const earlierCouldHavePredecessor = hides(-1, earlier.seq)
-      const betweenProven = units.slice(at + 1, i).some(u => !(u.unpairedEnd && earlierCouldHavePredecessor))
+      const betweenProven = !hides(-1, earlier.seq) || provenPrefix[i] - provenPrefix[at + 1] > 0
       if (before.open || unstarted || hiddenOverlap || !betweenProven) possible++
       else {
         returns.add(unit)

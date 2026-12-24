@@ -492,4 +492,19 @@ test('rework safety guards: incomplete untimed window, straddling gaps, gap befo
     e(5, 'A', {seq: 4, phase: 'end', at: 50, work: 'w0'}),
   ], {scope: 'doc', complete: true, missing: [[0, 0]]})
   assert.deepEqual([laterUnpairedEnd.rework.total, laterUnpairedEnd.rework.possible], [0, 1])
+
+  // Guard 4 (betweenProven prefix sum): untimed repeat with only an unpaired end in between vs with a proven step too.
+  const onlyUnpairedBetween = analyzeFlow([
+    e(2, 'A', {seq: 1}),
+    e(3, 'B', {seq: 2, phase: 'end', at: 20, work: 'w0'}),
+    e(4, 'A', {seq: 3}),
+  ], {scope: 'doc', complete: true, missing: [[0, 0]]})
+  assert.deepEqual([onlyUnpairedBetween.rework.total, onlyUnpairedBetween.rework.possible], [0, 1])
+  const provenBetween = analyzeFlow([
+    e(2, 'A', {seq: 1}),
+    e(3, 'C', {seq: 2}),
+    e(4, 'B', {seq: 3, phase: 'end', at: 20, work: 'w0'}),
+    e(5, 'A', {seq: 4}),
+  ], {scope: 'doc', complete: true, missing: [[0, 0]]})
+  assert.deepEqual([provenBetween.rework.total, provenBetween.rework.possible], [1, 0])
 })
