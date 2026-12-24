@@ -960,6 +960,13 @@ test('createMemoryStore.checkpoint refuses two-argument regression, missing jour
     assert.equal(reopened.batch, 1)
     assert.equal(reopened.snapshot.last.step, 'signoff')
   }
+
+  // 5. Batch-only context (0.6.0 style, without digest/expectedDigest) still enforces expectedBatch CAS on append.
+  {
+    const s = createMemoryStore()
+    await s.append('ws', histA.recs[0], {batch: 1, expectedBatch: 0})
+    await assert.rejects(s.append('ws', histB.recs[0], {batch: 1, expectedBatch: 0}), {code: 'ERR_CONCURRENT_WRITE'})
+  }
 })
 
 test('outer transaction rollback: stale flow object never causes false observed on retry (H1) or next append (H2)', async () => {
@@ -1182,6 +1189,19 @@ test('confirmLastInStore verifies full committed state on retry across checkpoin
     await w.append([], {maxChecks: 20})
     await assert.rejects(fRetry.append([], {maxChecks: 10}), {code: 'ERR_CONCURRENT_WRITE'})
     await assert.rejects(fAppend.append([ev(2, 'note', 1)]), {code: 'ERR_CONCURRENT_WRITE'})
+  }
+
+  // Rolled-back batch 3 has the exact same (snapshot, contentDigest) as committed batch 1:
+  // curBatch === last.batch must still refuse returning {batch: 3, replayed: true}.
+  {
+    const s = makeDigestTx()
+    const f = await openFlow({policy: wsPolicy, store: s})
+    await f.append([], {maxChecks: 10}) // batch 1 committed
+    s.begin()
+    await f.append([], {maxChecks: 20}) // batch 2 rolled back
+    await f.append([], {maxChecks: 10}) // batch 3 rolled back, same snapshot & contentDigest as batch 1
+    s.rollback()
+    await assert.rejects(f.append([], {maxChecks: 10}), {code: 'ERR_CONCURRENT_WRITE'})
   }
 
   // After confirmLastInStore refuses a retry, the flow is stopped and touches the store no more.
