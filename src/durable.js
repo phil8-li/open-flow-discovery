@@ -47,6 +47,21 @@ const batchOf = record => {
   return match === null ? null : Number(match[1])
 }
 
+const stateDigest = (snap, contentDigest) => sha256(JSON.stringify([snap, contentDigest]))
+
+function checkpointStateDigest(text) {
+  if (!SEALED.test(text)) return undefined
+  try {
+    const {body} = unseal(CHECKPOINT, text)
+    if (!isRecord(body) || !isRecord(own(body, 'last'))) return undefined
+    const d = own(body.last, 'digest')
+    const s = own(body, 'snapshot')
+    return typeof d === 'string' && s !== undefined ? stateDigest(s, d) : undefined
+  } catch {
+    return undefined
+  }
+}
+
 // One line: tag, batch number, policy digest, checksum of all the rest, JSON body.
 function seal(tag, batch, policy, body) {
   return `${tag} ${batch} ${policy} ${sha256(`${tag} ${batch} ${policy} ${body}`)} ${body}`
@@ -262,6 +277,17 @@ export function openFlow(options) {
     let last = null // {batch, digest, result: {report, identity}}
     let batch = 0
     let pending = 0 // journal records since the checkpoint
+    let cachedDigest = null
+    let cachedBatch = -1
+    const currentStateDigest = () => {
+      if (batch === 0) return null
+      if (cachedBatch !== batch) {
+        cachedDigest = stateDigest(snapshot, last.digest)
+        cachedBatch = batch
+      }
+      return cachedDigest
+    }
+    const seenDigests = new Map() // batch -> contentDigest since checkpointed
 
     // Pure except for the identity index, which only receives events of the snapshot passed in. That
     // snapshot is already durable: it is a checkpoint plus journal records.
@@ -275,10 +301,16 @@ export function openFlow(options) {
       const {missing, maxChecks} = content
       return planAsyncBatch(snapshot, events, policy, {missing, maxChecks, ...limits}, answers)
     }
-    const adopt = (number, contentDigest, {report, identity, snapshot: next}) => {
+    const adopt = (number, contentDigest, {report, identity, snapshot: next}, knownDigest = null) => {
       snapshot = next
       batch = number
       last = {batch: number, digest: contentDigest, result: {report, identity}}
+      if (knownDigest !== null) {
+        cachedDigest = knownDigest
+        cachedBatch = number
+      } else {
+        cachedBatch = -1
+      }
     }
 
     const uncommittedById = new Map()
@@ -324,6 +356,8 @@ export function openFlow(options) {
       snapshot = deepFreeze(body.snapshot)
       batch = number
       last = deepFreeze(checkedLast)
+      cachedDigest = stateDigest(snapshot, last.digest)
+      cachedBatch = number
       confirmedAnchor = meta.anchor
       requiresComplete = meta.requiresComplete
       if (carried.length > 0) queueCommit(carried)
@@ -331,6 +365,7 @@ export function openFlow(options) {
       if (meta.requiresComplete) recoveryNeedsComplete = true
     }
     let checkpointed = batch
+    let checkpointedDigest = cachedBatch === batch ? cachedDigest : null
     let skipped = 0
     for (let i = 0; i < journal.length; i++) {
       const record = unseal(JOURNAL, own(journal, i))
@@ -377,6 +412,7 @@ export function openFlow(options) {
         }
         adopt(record.batch, contentDigest, result)
       }
+      seenDigests.set(record.batch, contentDigest)
       pending++
     }
     if (pendingCommits.length > 0) {
@@ -426,6 +462,43 @@ export function openFlow(options) {
         throw error
       }
     }
+    const confirmLastInStore = async () => {
+      const current = await stored(() => store.load(stream))
+      const curText = isRecord(current) ? own(current, 'checkpoint') : undefined
+      const curJournal = isRecord(current) ? own(current, 'journal') : undefined
+      if ((curText !== null && typeof curText !== 'string') || !Array.isArray(curJournal)) fail('storage failure')
+      let matched = false
+      if (curText !== null) {
+        const cp = unseal(CHECKPOINT, curText)
+        if (cp.policy !== digest || !isRecord(cp.body)) fail('corrupt storage')
+        if (cp.batch > last.batch) return false
+        if (cp.batch === last.batch) {
+          const cpLast = readLast(own(cp.body, 'last'), cp.batch)
+          if (cpLast.digest !== last.digest || stateDigest(own(cp.body, 'snapshot'), cpLast.digest) !== currentStateDigest())
+            return false
+          matched = true
+        } else if (cp.batch === checkpointed && checkpointedDigest !== null) {
+          const cpLast = readLast(own(cp.body, 'last'), cp.batch)
+          if (stateDigest(own(cp.body, 'snapshot'), cpLast.digest) !== checkpointedDigest) return false
+        }
+      }
+      for (let i = 0; i < curJournal.length; i++) {
+        const rec = unseal(JOURNAL, own(curJournal, i))
+        if (rec.policy !== digest) fail('policy digest mismatch')
+        if (rec.batch > last.batch) continue
+        const expected = seenDigests.get(rec.batch)
+        if (expected !== undefined || rec.batch === last.batch) {
+          const {content} = readJournalBody(rec.body)
+          const recDigest = sha256(JSON.stringify(content))
+          if (expected !== undefined && recDigest !== expected) return false
+          if (rec.batch === last.batch) {
+            if (recDigest !== last.digest) return false
+            matched = true
+          }
+        }
+      }
+      return matched
+    }
     const saveCheckpoint = async () => {
       if (batch === 0 || pending === 0) return
       const body = uncommittedById.size > 0
@@ -441,13 +514,16 @@ export function openFlow(options) {
             ...(requiresComplete ? {requiresComplete: true} : {}),
           }
         : {snapshot, last}
+      const cpDigest = currentStateDigest()
       await write(() => store.checkpoint(
         stream,
         seal(CHECKPOINT, batch, digest, JSON.stringify(body)),
-        {batch, expectedBatch: checkpointed},
+        {batch, expectedBatch: checkpointed, digest: cpDigest, expectedDigest: checkpointedDigest},
       ))
       checkpointed = batch
+      checkpointedDigest = cpDigest
       pending = 0
+      seenDigests.clear()
     }
     const answer = replayed => deepFreeze({batch: last.batch, replayed, ...last.result})
 
@@ -487,7 +563,14 @@ export function openFlow(options) {
           }
           const contentText = JSON.stringify(content)
           const contentDigest = sha256(contentText)
-          if (last !== null && last.digest === contentDigest) return answer(true)
+          if (last !== null && last.digest === contentDigest) {
+            if (!(await confirmLastInStore())) {
+              broken = true
+              brokenReason = 'concurrent write'
+              fail('concurrent write')
+            }
+            return answer(true)
+          }
           if (asyncIndex !== null) {
             // Order: validate keys -> getMany once -> decide -> append journal -> commit index -> checkpoint.
             const queryIds = collectQueryIds(snapshot, content.events)
@@ -496,7 +579,13 @@ export function openFlow(options) {
             const limits = {maxIdentityEntries: planned.snapshot.identity.limit, maxRanges: planned.snapshot.coverage.limit}
             const notes = serializeAsyncNotes(asyncIndex.complete, answers)
             const body = `{"content":${contentText},"limits":${JSON.stringify(limits)},"index":${JSON.stringify(notes)}}`
-            await write(() => store.append(stream, seal(JOURNAL, batch + 1, digest, body), {batch: batch + 1, expectedBatch: batch}))
+            const expectedDigest = currentStateDigest()
+            const nextDigest = stateDigest(planned.snapshot, contentDigest)
+            await write(() => store.append(
+              stream,
+              seal(JOURNAL, batch + 1, digest, body),
+              {batch: batch + 1, expectedBatch: batch, digest: nextDigest, expectedDigest},
+            ))
             if (planned.toCommit.length > 0) {
               try {
                 await asyncIndex.commit(planned.toCommit, signal)
@@ -506,7 +595,8 @@ export function openFlow(options) {
                 throw error
               }
             }
-            adopt(batch + 1, contentDigest, planned)
+            adopt(batch + 1, contentDigest, planned, nextDigest)
+            seenDigests.set(batch, contentDigest)
             pending++
             const reply = answer(false)
             if (pending >= checkpointEvery) await saveCheckpoint()
@@ -516,8 +606,15 @@ export function openFlow(options) {
           const result = evaluate(content, bounds, adapter)
           const limits = {maxIdentityEntries: result.snapshot.identity.limit, maxRanges: result.snapshot.coverage.limit}
           const body = `{"content":${contentText},"limits":${JSON.stringify(limits)},"index":${JSON.stringify(notes())}}`
-          await write(() => store.append(stream, seal(JOURNAL, batch + 1, digest, body), {batch: batch + 1, expectedBatch: batch}))
-          adopt(batch + 1, contentDigest, result)
+          const expectedDigest = currentStateDigest()
+          const nextDigest = stateDigest(result.snapshot, contentDigest)
+          await write(() => store.append(
+            stream,
+            seal(JOURNAL, batch + 1, digest, body),
+            {batch: batch + 1, expectedBatch: batch, digest: nextDigest, expectedDigest},
+          ))
+          adopt(batch + 1, contentDigest, result, nextDigest)
+          seenDigests.set(batch, contentDigest)
           pending++
           const reply = answer(false)
           if (pending >= checkpointEvery) await saveCheckpoint()
@@ -530,13 +627,13 @@ export function openFlow(options) {
 }
 
 // A store in memory: for tests, demos and as a reference for the contract. Enforces batch
-// compare-and-set when expectedBatch is supplied so at most one writer can advance a stream.
+// and state-digest compare-and-set when context is supplied so at most one writer can advance a stream.
 export function createMemoryStore() {
   const streams = new Map()
   const of = stream => {
     let state = streams.get(stream)
     if (state === undefined) {
-      state = {checkpoint: null, checkpointBatch: 0, lastBatch: 0, journal: []}
+      state = {checkpoint: null, checkpointBatch: 0, checkpointDigest: null, lastBatch: 0, lastDigest: null, journal: []}
       streams.set(stream, state)
     }
     return state
@@ -544,42 +641,57 @@ export function createMemoryStore() {
   return Object.freeze({
     async load(stream) {
       const {checkpoint, journal} = of(stream)
-      return {checkpoint, journal: [...journal]}
+      return {checkpoint, journal: journal.map(row => row.record)}
     },
     async append(stream, record, context) {
       const state = of(stream)
-      const expected = isRecord(context) ? own(context, 'expectedBatch') : undefined
-      const number = isRecord(context) ? own(context, 'batch') : batchOf(record)
+      const hasContext = isRecord(context)
+      const expected = hasContext ? own(context, 'expectedBatch') : undefined
+      const expectedDigest = hasContext ? own(context, 'expectedDigest') : undefined
+      const number = hasContext ? own(context, 'batch') : batchOf(record)
+      const recDigest = hasContext ? own(context, 'digest') : undefined
       if (expected !== undefined && state.lastBatch !== expected) fail('concurrent write')
-      state.journal.push(record)
-      if (typeof number === 'number' && number > state.lastBatch) state.lastBatch = number
+      if (expectedDigest !== undefined && state.lastDigest !== undefined && state.lastDigest !== expectedDigest)
+        fail('concurrent write')
+      state.journal.push({batch: number, digest: recDigest, record})
+      if (typeof number === 'number' && number > state.lastBatch) {
+        state.lastBatch = number
+        state.lastDigest = recDigest
+      }
     },
     async checkpoint(stream, text, context) {
       const state = of(stream)
       const hasContext = isRecord(context)
       const number = hasContext ? own(context, 'batch') : batchOf(text)
+      const ctxDigest = hasContext ? own(context, 'digest') : undefined
       if (typeof number === 'number') {
         if (hasContext) {
           if (number < state.checkpointBatch || number > state.lastBatch) fail('concurrent write')
-          const match = state.journal.find(line => batchOf(line) === number)
-          if (match !== undefined && SEALED.test(match) && SEALED.test(text)) {
-            const jBody = unseal(JOURNAL, match).body
+          const row = state.journal.find(r => r.batch === number)
+          if (number > state.checkpointBatch && row === undefined) fail('concurrent write')
+          const storedDigest = row !== undefined ? row.digest : state.checkpointDigest
+          if (ctxDigest !== undefined && storedDigest !== undefined && storedDigest !== ctxDigest) fail('concurrent write')
+          if (row !== undefined && storedDigest === undefined && SEALED.test(row.record) && SEALED.test(text)) {
+            const jBody = unseal(JOURNAL, row.record).body
             const cBody = unseal(CHECKPOINT, text).body
             if (isRecord(jBody) && isRecord(cBody) && isRecord(own(cBody, 'last')) &&
                 own(cBody.last, 'digest') !== sha256(JSON.stringify(own(jBody, 'content'))))
               fail('concurrent write')
           }
-        } else if (number > state.lastBatch) {
-          state.lastBatch = number
+          state.checkpointDigest = ctxDigest ?? storedDigest ?? checkpointStateDigest(text)
+        } else {
+          const cpDigest = checkpointStateDigest(text)
+          state.checkpointDigest = cpDigest
+          if (number >= state.lastBatch) {
+            state.lastBatch = number
+            state.lastDigest = cpDigest
+          }
         }
         state.checkpoint = text
         state.checkpointBatch = number
-        state.journal = state.journal.filter(line => {
-          const n = batchOf(line)
-          return n !== null && n > number
-        })
+        state.journal = state.journal.filter(r => r.batch !== null && r.batch > number)
       } else {
-        streams.set(stream, {checkpoint: text, checkpointBatch: 0, lastBatch: 0, journal: []})
+        streams.set(stream, {checkpoint: text, checkpointBatch: 0, checkpointDigest: null, lastBatch: 0, lastDigest: null, journal: []})
       }
     },
   })
