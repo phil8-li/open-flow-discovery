@@ -569,6 +569,32 @@ test('store write context is pinned for append and checkpoint; createMemoryStore
   assert.equal(reopened.snapshot.last.step, 'change')
 })
 
+const recipeLastState = state => (state.journal.length
+  ? {batch: state.journal.at(-1).batch, digest: state.journal.at(-1).digest}
+  : {batch: state.checkpointBatch, digest: state.checkpointDigest})
+
+const makeRecipeStore = tx => ({
+  load: () => ({checkpoint: tx.checkpoint, journal: tx.journal.map(r => r.record)}),
+  append(_, record, ctx) {
+    const tip = recipeLastState(tx)
+    if (ctx && (ctx.expectedBatch !== tip.batch || ctx.expectedDigest !== tip.digest)) return {conflict: true}
+    tx.journal.push({batch: ctx.batch, digest: ctx.digest, record})
+  },
+  checkpoint(_, text, ctx) {
+    const tip = recipeLastState(tx)
+    if (ctx) {
+      if (ctx.batch < tx.checkpointBatch || ctx.batch > tip.batch) return {conflict: true}
+      const row = tx.journal.find(r => r.batch === ctx.batch)
+      const storedDigest = row ? row.digest : (ctx.batch === tx.checkpointBatch ? tx.checkpointDigest : undefined)
+      if (storedDigest === undefined || storedDigest !== ctx.digest) return {conflict: true}
+    }
+    tx.checkpoint = text
+    tx.checkpointBatch = ctx.batch
+    tx.checkpointDigest = ctx.digest
+    tx.journal = tx.journal.filter(r => r.batch > ctx.batch)
+  },
+})
+
 test('host recipe: transactional SQL-like store rollback, late-arriving events after a gap, and pre-check equivalence', async () => {
   const wsPolicy = {
     scope: 'ws',
@@ -582,30 +608,8 @@ test('host recipe: transactional SQL-like store rollback, late-arriving events a
   const ev = (id, step, seq) => ({id, stream: 'ws', step, seq})
   // Transactional store keeping checkpoint and journal (with state digests) inside the host transaction.
   let db = {checkpoint: null, checkpointBatch: 0, checkpointDigest: null, journal: []}
-  const lastState = state => (state.journal.length
-    ? {batch: state.journal.at(-1).batch, digest: state.journal.at(-1).digest}
-    : {batch: state.checkpointBatch, digest: state.checkpointDigest})
-  const makeTxStore = tx => ({
-    load: () => ({checkpoint: tx.checkpoint, journal: tx.journal.map(r => r.record)}),
-    append(_, record, ctx) {
-      const tip = lastState(tx)
-      if (ctx && (ctx.expectedBatch !== tip.batch || ctx.expectedDigest !== tip.digest)) return {conflict: true}
-      tx.journal.push({batch: ctx.batch, digest: ctx.digest, record})
-    },
-    checkpoint(_, text, ctx) {
-      const tip = lastState(tx)
-      if (ctx) {
-        if (ctx.batch < tx.checkpointBatch || ctx.batch > tip.batch) return {conflict: true}
-        const row = tx.journal.find(r => r.batch === ctx.batch)
-        const storedDigest = row ? row.digest : (ctx.batch === tx.checkpointBatch ? tx.checkpointDigest : undefined)
-        if (storedDigest === undefined || storedDigest !== ctx.digest) return {conflict: true}
-      }
-      tx.checkpoint = text
-      tx.checkpointBatch = ctx.batch
-      tx.checkpointDigest = ctx.digest
-      tx.journal = tx.journal.filter(r => r.batch > ctx.batch)
-    },
-  })
+  const lastState = recipeLastState
+  const makeTxStore = makeRecipeStore
   const runInTx = async (events, opts, {rollback = false} = {}) => {
     const tx = {
       checkpoint: db.checkpoint,
@@ -689,6 +693,101 @@ test('host recipe: transactional SQL-like store rollback, late-arriving events a
   assert.deepEqual(plain(g3.snapshot.last), {id: 11, step: 'change', seq: 4})
   const exec3 = await g3.append([ev(12, 'execute', 7)])
   assert.deepEqual(exec3.report.checks.map(c => c.status), ['gap'])
+})
+
+test('host recipe: pre-0.6.1 streams without digests upgrade cleanly on first append or checkpoint', async () => {
+  const wsPolicy = {
+    scope: 'ws',
+    complete: true,
+    rules: [{id: 'submit', before: 'submit', require: ['signoff'], reset: 'change'}],
+  }
+  const ev = (id, step, seq) => ({id, stream: 'ws', step, seq})
+  const makePre061State = async withCheckpoint => {
+    const db = {checkpoint: null, checkpointBatch: 0, checkpointDigest: null, journal: []}
+    // Pre-0.6.1 store writes NULL digests (0.5.0 / 0.6.0 rows before adding the nullable digest column).
+    const pre061Store = {
+      load: () => ({checkpoint: db.checkpoint, journal: db.journal.map(r => r.record)}),
+      append(_, record, ctx) {
+        const batch = ctx ? ctx.batch : Number(record.split(' ')[1])
+        db.journal.push({batch, digest: null, record})
+      },
+      checkpoint(_, text, ctx) {
+        const batch = ctx ? ctx.batch : Number(text.split(' ')[1])
+        db.checkpoint = text
+        db.checkpointBatch = batch
+        db.checkpointDigest = null
+        db.journal = db.journal.filter(r => r.batch > batch)
+      },
+    }
+    const oldFlow = await openFlow({policy: wsPolicy, store: pre061Store})
+    await oldFlow.append([ev(1, 'change', 0)])
+    await oldFlow.append([ev(2, 'signoff', 1)])
+    if (withCheckpoint) await oldFlow.checkpoint()
+    return db
+  }
+
+  // 1. Pre-0.6.1 journal-only stream: first 0.6.1 append succeeds and writes a non-null state digest.
+  {
+    const db = await makePre061State(false)
+    const store = makeRecipeStore(db)
+    const f = await openFlow({policy: wsPolicy, store})
+    assert.equal(f.batch, 2)
+    const res = await f.append([ev(3, 'submit', 2)])
+    assert.equal(res.batch, 3)
+    assert.deepEqual(res.report.checks.map(c => c.status), ['observed'])
+    assert.match(recipeLastState(db).digest, /^[0-9a-f]{64}$/)
+    // From this point on, a stale writer with a wrong digest at batch 3 is refused.
+    const conflict = await store.append('ws', 'dummy', {batch: 4, expectedBatch: 3, digest: 'a'.repeat(64), expectedDigest: '0'.repeat(64)})
+    assert.deepEqual(conflict, {conflict: true})
+  }
+
+  // 2. Pre-0.6.1 journal-only stream: checkpoint() succeeds and backfills checkpointDigest.
+  {
+    const db = await makePre061State(false)
+    const store = makeRecipeStore(db)
+    const f = await openFlow({policy: wsPolicy, store})
+    await f.checkpoint()
+    assert.equal(db.checkpointBatch, 2)
+    assert.match(db.checkpointDigest, /^[0-9a-f]{64}$/)
+    const res = await f.append([ev(3, 'submit', 2)])
+    assert.deepEqual(res.report.checks.map(c => c.status), ['observed'])
+  }
+
+  // 3. Pre-0.6.1 checkpoint-only stream (empty journal): first 0.6.1 append succeeds and writes a digest.
+  {
+    const db = await makePre061State(true)
+    assert.equal(db.checkpointBatch, 2)
+    assert.equal(db.checkpointDigest, null)
+    const store = makeRecipeStore(db)
+    const f = await openFlow({policy: wsPolicy, store})
+    assert.equal(f.batch, 2)
+    const res = await f.append([ev(3, 'submit', 2)])
+    assert.equal(res.batch, 3)
+    assert.deepEqual(res.report.checks.map(c => c.status), ['observed'])
+    assert.match(recipeLastState(db).digest, /^[0-9a-f]{64}$/)
+  }
+
+  // 4. Rolling upgrade / rollback to 0.6.0: a 0.6.0-style writer passing {batch, expectedBatch}
+  // without digest writes a NULL digest row, and a 0.6.1 writer continues cleanly and restores digest CAS.
+  {
+    const db = await makePre061State(true)
+    const store = makeRecipeStore(db)
+    const f61 = await openFlow({policy: wsPolicy, store})
+    await f61.append([ev(3, 'submit', 2)])
+    assert.match(recipeLastState(db).digest, /^[0-9a-f]{64}$/)
+    const store60 = {
+      load: () => store.load(),
+      append: (s, r, c) => store.append(s, r, {batch: c.batch, expectedBatch: c.expectedBatch}),
+      checkpoint: (s, t, c) => store.checkpoint(s, t, {batch: c.batch, expectedBatch: c.expectedBatch}),
+    }
+    const f60 = await openFlow({policy: wsPolicy, store: store60})
+    await f60.append([ev(4, 'change', 3)])
+    assert.equal(recipeLastState(db).digest, null)
+    const f61Again = await openFlow({policy: wsPolicy, store})
+    const gap = await f61Again.append([ev(5, 'submit', 4)])
+    assert.deepEqual(gap.report.checks.map(c => c.status), ['gap'])
+    assert.match(recipeLastState(db).digest, /^[0-9a-f]{64}$/)
+  }
 })
 
 test('two concurrent writers without async index: one wins, loser gets ERR_CONCURRENT_WRITE and can reopen', async () => {
