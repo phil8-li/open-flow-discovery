@@ -81,9 +81,13 @@ const run = async (store: FlowStore): Promise<string> => {
 const asyncIndex: AsyncIdentityIndex = createMemoryAsyncIdentityIndex()
 const casStore: FlowStore = {
   load: async () => ({checkpoint: null, journal: []}),
-  append: async (_s: string, _r: string, ctx?: FlowStoreWriteContext) => (ctx && ctx.expectedBatch < 0 ? {conflict: true} : undefined),
-  checkpoint: async () => {},
+  append: async (_s: string, _r: string, ctx?: FlowStoreWriteContext) =>
+    (ctx && (ctx.expectedBatch < 0 || (ctx.expectedDigest === undefined && ctx.digest === '')) ? {conflict: true} : undefined),
+  checkpoint: async (_s: string, _t: string, ctx?: FlowStoreWriteContext) =>
+    (ctx && ctx.digest === '' ? {conflict: true} : undefined),
 }
+const manualContext: FlowStoreWriteContext = {batch: 1, expectedBatch: 0}
+void manualContext
 const cancelSignal: CancelSignal = {
   aborted: false,
   addEventListener: () => {},

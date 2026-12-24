@@ -245,28 +245,41 @@ export type CancelSignal = {
 }
 
 /**
- * Batch context passed to FlowStore writes (FL-13).
- * - In `append`: `batch` is the next batch number (`lastBatch + 1`) and `expectedBatch` is the
- *   last recorded batch (`lastBatch`). Compare-and-set on `expectedBatch`.
- * - In `checkpoint`: `batch` is the batch being checkpointed and `expectedBatch` is the previous
- *   checkpoint batch known to this DurableFlow instance (not `lastBatch`). Do not compare
- *   `expectedBatch` with `lastBatch` or reject because another process wrote an earlier checkpoint;
- *   refuse only when `batch` is below the stored checkpoint or above the last stored batch (or
- *   disagrees with the stored batch record).
+ * Batch context passed to FlowStore writes (FL-13 / 0.6.1).
+ * `openFlow` always supplies all four fields (`digest` and `expectedDigest` are optional in the
+ * type only for backwards compatibility with callers constructing contexts manually).
+ * - In `append`: `batch` is `lastBatch + 1`, `expectedBatch` is `lastBatch`, `digest` is the
+ *   SHA-256 hex digest of the state at `batch`, and `expectedDigest` is the `digest` of
+ *   `expectedBatch` (`null` when `expectedBatch` is 0). Store `digest` with the journal record and
+ *   compare-and-set on both `(expectedBatch, expectedDigest)` so a stale writer after a rollback
+ *   cannot append onto another writer's history at the same batch number.
+ * - In `checkpoint`: `batch` is the batch being checkpointed, `digest` is the state digest at
+ *   `batch`, and `expectedBatch` / `expectedDigest` are the previous checkpoint batch and digest
+ *   known to this DurableFlow instance (not `lastBatch` / `lastDigest`). Do not compare
+ *   `expectedBatch` with `lastBatch`; refuse when `batch` is below the stored checkpoint or above
+ *   the last stored batch, OR when the stored digest at `batch` (in the journal row for `batch`,
+ *   or the stored checkpoint when `batch` equals the stored checkpoint batch) is missing or differs
+ *   from `digest`.
  */
-export type FlowStoreWriteContext = Readonly<{batch: number; expectedBatch: number}>
+export type FlowStoreWriteContext = Readonly<{
+  batch: number
+  expectedBatch: number
+  digest?: string | undefined
+  expectedDigest?: string | null | undefined
+}>
 export type WriteOutcome = void | Readonly<{conflict?: boolean | undefined}>
 
 /**
  * Host storage for one or more streams. Methods may return promises.
  * Without a compare-and-set store, use one writer per stream (`createFileStore` is single-writer
  * and ignores `context`).
- * append: after a crash the record is there whole or not at all; for multi-writer safety,
- * compare-and-set on context.expectedBatch and reject with ERR_CONCURRENT_WRITE (or return {conflict: true}).
- * checkpoint: replace the text atomically, then drop journal records at or below context.batch;
- * never regress the checkpoint below the stored checkpoint, never accept a checkpoint above the
- * last stored batch, and never drop newer journal records. Do not compare context.expectedBatch
- * with the last stored batch.
+ * append: after a crash the record is there whole or not at all; for multi-writer and rollback
+ * safety, store context.digest with the row, compare-and-set on both context.expectedBatch and
+ * context.expectedDigest, and reject with ERR_CONCURRENT_WRITE (or return {conflict: true}).
+ * checkpoint: verify context.batch is between the stored checkpoint and last stored batch AND
+ * context.digest matches the stored digest at context.batch; replace the checkpoint text and
+ * stored checkpoint digest atomically, then drop journal records at or below context.batch while
+ * keeping newer journal records. Do not compare context.expectedBatch with the last stored batch.
  */
 export type FlowStore = {
   load(stream: string): StoredFlow | Promise<StoredFlow>
@@ -358,11 +371,14 @@ export type DurableFlow = Readonly<{
   /**
    * Evaluate a batch and return once it is durable. Await each call before the next, so that only one
    * batch can be in doubt after a crash. The same batch again (the same events in any order, with or
-   * without exact duplicates, ranges and limit) returns the same report; a different batch with the same events gives no checks for
-   * them. After a write failure ('storage failure', 'identity index' on commit, or 'concurrent write'),
-   * the flow refuses further calls: open it again, then repeat the batch. If a host runs the store
-   * inside an outer transaction that rolls back after append resolved, this DurableFlow instance is
-   * invalid: discard it, call openFlow again, then repeat the batch.
+   * without exact duplicates, ranges and limit) verifies the committed store before returning
+   * `replayed: true` (refusing a rolled-back batch with ERR_CONCURRENT_WRITE); a different batch
+   * with the same events gives no checks for them. After a write failure ('storage failure',
+   * 'identity index' on commit, or 'concurrent write'), the flow refuses further calls: open it
+   * again, then repeat the batch. If a host runs the store inside an outer transaction that rolls
+   * back after append resolved, this DurableFlow instance is stale: discard it, call openFlow
+   * again, then repeat the batch (reusing a stale instance against a store without digest CAS can
+   * lose a reset and yield a false 'observed').
    */
   append(events: readonly Event[], options?: AppendOptions): Promise<AppendResult>
   /** Write a checkpoint now. Does nothing when there is nothing new. Never call on a flow whose outer transaction rolled back. */
