@@ -760,6 +760,97 @@ test('createMemoryStore restores a saved stream using two-argument checkpoint an
   assert.deepEqual(next.report.checks.map(c => c.status), ['observed'])
 })
 
+test('createMemoryStore.checkpoint refuses two-argument regression, missing journal rows, and conflicting pre-0.6.1 content', async () => {
+  const wsPolicy = {
+    scope: 'ws',
+    complete: true,
+    rules: [{id: 'submit', before: 'submit', require: ['signoff'], reset: 'change'}],
+  }
+  const ev = (id, step, seq) => ({id, stream: 'ws', step, seq})
+
+  // 1. Direct two-argument checkpoint regression is refused with ERR_CONCURRENT_WRITE.
+  {
+    const base = createMemoryStore()
+    const cps = []
+    const f = await openFlow({
+      policy: wsPolicy,
+      store: {
+        load: s => base.load(s),
+        append: (s, r, c) => base.append(s, r, c),
+        checkpoint: (s, t, c) => { cps.push(t); return base.checkpoint(s, t, c) },
+      },
+    })
+    await f.append([ev(1, 'change', 0)])
+    await f.checkpoint()
+    await f.append([ev(2, 'change', 1)])
+    await f.checkpoint()
+    await assert.rejects(base.checkpoint('ws', cps[0]), {code: 'ERR_CONCURRENT_WRITE'})
+  }
+
+  // 2. Host wrapper forwarding only (stream, record) and (stream, text) cannot lose a committed change.
+  {
+    const base = createMemoryStore()
+    const twoArg = {
+      load: s => base.load(s),
+      append: (s, r) => base.append(s, r),
+      checkpoint: (s, t) => base.checkpoint(s, t),
+    }
+    const a = await openFlow({policy: wsPolicy, store: twoArg})
+    await a.append([ev(1, 'change', 0), ev(2, 'signoff', 1)])
+    const b = await openFlow({policy: wsPolicy, store: twoArg})
+    await b.append([ev(3, 'change', 2)])
+    await b.checkpoint()
+    await assert.rejects(a.checkpoint(), {code: 'ERR_CONCURRENT_WRITE'})
+    const c = await openFlow({policy: wsPolicy, store: twoArg})
+    assert.equal(c.batch, 2)
+    assert.deepEqual(plain(c.snapshot.last), {id: 3, step: 'change', seq: 2})
+    const sub = await c.append([ev(4, 'submit', 3)])
+    assert.deepEqual(sub.report.checks.map(x => x.status), ['gap'])
+  }
+
+  // Capture sealed journal records and checkpoints for two distinct histories (A and B).
+  const capture = async batches => {
+    const base = createMemoryStore()
+    const recs = []
+    const cps = []
+    const ctxs = []
+    const f = await openFlow({
+      policy: wsPolicy,
+      store: {
+        load: s => base.load(s),
+        append: (s, r, c) => { recs.push(r); return base.append(s, r, c) },
+        checkpoint: (s, t, c) => { cps.push(t); ctxs.push(c); return base.checkpoint(s, t, c) },
+      },
+    })
+    for (const events of batches) {
+      await f.append(events)
+      await f.checkpoint()
+    }
+    return {recs, cps, ctxs}
+  }
+  const histA = await capture([[ev(1, 'signoff', 0)], [ev(2, 'note', 1)]])
+  const histB = await capture([[ev(9, 'change', 0)]])
+
+  // 3. Context checkpoint with missing journal row between checkpointBatch (0) and lastBatch (2).
+  {
+    const s = createMemoryStore()
+    await s.append('ws', histA.recs[1]) // batch 2 only, no batch 1 row
+    await assert.rejects(s.checkpoint('ws', histA.cps[0], {batch: 1, expectedBatch: 0}), {code: 'ERR_CONCURRENT_WRITE'})
+  }
+
+  // 4. Pre-0.6.1 journal row (written without digest): conflicting checkpoint is refused by content fallback,
+  // while matching checkpoint is accepted and populates the stored checkpoint digest.
+  {
+    const s = createMemoryStore()
+    await s.append('ws', histA.recs[0]) // two-argument append -> stored digest is undefined
+    await assert.rejects(s.checkpoint('ws', histB.cps[0], histB.ctxs[0]), {code: 'ERR_CONCURRENT_WRITE'})
+    await s.checkpoint('ws', histA.cps[0], histA.ctxs[0])
+    const reopened = await openFlow({policy: wsPolicy, store: s})
+    assert.equal(reopened.batch, 1)
+    assert.equal(reopened.snapshot.last.step, 'signoff')
+  }
+})
+
 test('outer transaction rollback: stale flow object never causes false observed on retry (H1) or next append (H2)', async () => {
   const wsPolicy = {
     scope: 'ws',
