@@ -397,12 +397,18 @@ export function openFlow(options) {
         prepared.catch(() => {})
         return exclusive(async () => {
           const {content, signal} = await prepared
+          const validKeys = content.events.every(([, id, step]) => isKey(id) && isCode(step))
+          if (!validKeys) {
+            if (asyncIndex !== null) fail('invalid stream')
+            // Preserve 0.5.0 error precedence on sync/no-index paths without invoking JSON.stringify or last.digest.
+            evaluate(content, bounds, listen(identityIndex).adapter)
+            fail('invalid stream')
+          }
           const contentText = JSON.stringify(content)
           const contentDigest = sha256(contentText)
           if (last !== null && last.digest === contentDigest) return answer(true)
           if (asyncIndex !== null) {
             // Order: validate keys -> getMany once -> decide -> append journal -> commit index -> checkpoint.
-            if (content.events.some(([, id, step]) => !isKey(id) || !isCode(step))) fail('invalid stream')
             const queryIds = collectQueryIds(snapshot, content.events)
             const answers = await asyncIndex.getMany(queryIds, signal)
             const planned = evaluateAsync(content, bounds, {complete: asyncIndex.complete, answers})
