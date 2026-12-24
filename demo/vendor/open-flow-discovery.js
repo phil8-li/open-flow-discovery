@@ -1780,7 +1780,7 @@ return {openFlow, createMemoryStore}
 const m13 = (() => {
 const {fail, guard} = m0
 const {codeList, deepFreeze, isCode, isKey, isObject, isSeq, normalize, onlyKeys, own} = m2
-const {latestWithin, parseRanges} = m3
+const {anyAfter, latestWithin, parseRanges} = m3
 const OPTION_KEYS = new Set(['scope', 'complete', 'expected', 'missing', 'maxWitnesses'])
 const TIMING = ['startedAt', 'endedAt', 'phase', 'at', 'work']
 const MAX_WITNESSES = 100
@@ -1871,11 +1871,15 @@ function analyzeFlow(events, options) {
     const {units, tally} = unitsOf(trace, notes)
     const hides = (low, high) => !complete || latestWithin(ranges, low + 1, high - 1) !== null
     for (const unit of units) unit.uncertainStart = unit.unpairedEnd && hides(-1, unit.seq)
-    const moves = units.slice(1).map((to, i) => ({from: units[i], to, uncertain: hides(units[i].seq, to.seq)}))
+    const moves = units.slice(1).map((to, i) => ({
+      from: units[i],
+      to,
+      uncertain: hides(units[i].seq, to.seq) || units[i].uncertainStart || to.uncertainStart,
+    }))
     const some = list => list.slice(0, maxWitnesses)
     const pair = ({from, to}) => ({from: from.ref, to: to.ref})
     const handoffs = measureHandoffs(moves, some, pair)
-    const rework = measureRework(units, moves, hides, some)
+    const rework = measureRework(units, moves, hides, seq => !complete || anyAfter(ranges, seq), some)
     const time = measureTime(units, tally, complete, ranges, some)
     const {hypotheses, abstained} = correlate(moves, rework.returns, time.waits, some, pair)
     return deepFreeze({
@@ -1943,7 +1947,8 @@ function measureSkipped(units, expected, hides, limit) {
     if (to === undefined) continue
     if (to > index) of++
     if (to > index + 1) {
-      const uncertain = hides(previous === null ? -1 : previous.seq, unit.seq)
+      const uncertain = hides(previous === null ? -1 : previous.seq, unit.seq) ||
+        (previous !== null && previous.uncertainStart) || unit.uncertainStart
       passed.add(index + 1, to)
       if (uncertain) doubtful.add(index + 1, to)
       for (let i = open(index + 1); i < to; i = open(i + 1)) {
@@ -1965,8 +1970,10 @@ function measureSkipped(units, expected, hides, limit) {
   return {status: 'measured', reason: null, of, steps}
 }
 const BETWEEN = 8
-function measureRework(units, moves, hides, some) {
+function measureRework(units, moves, hides, hidesAfter, some) {
   const known = new Map() // per step: the latest activity, and how far the earlier ones reach
+  const lastUnpairedEnd = new Map() // per step: highest unit index of an unpaired end event
+  units.forEach((unit, i) => { if (unit.unpairedEnd) lastUnpairedEnd.set(unit.step, i) })
   const steps = new Map()
   const returns = new Set()
   let possible = 0
@@ -1979,10 +1986,12 @@ function measureRework(units, moves, hides, some) {
     const {at} = before
     const earlier = units[at]
     const unstarted = unit.uncertainStart || (unit.start === undefined && (unit.end !== undefined || before.end >= 0))
+    const hiddenOverlap = (hides(-1, unit.seq) && ((lastUnpairedEnd.get(unit.step) ?? -1) > i || hidesAfter(unit.seq))) ||
+      (at < i - 1 && hides(units[i - 1].seq, unit.seq))
     if (at < i - 1) {
       const earlierCouldHavePredecessor = hides(-1, earlier.seq)
       const betweenProven = units.slice(at + 1, i).some(u => !(u.unpairedEnd && earlierCouldHavePredecessor))
-      if (before.open || unstarted || !betweenProven) possible++
+      if (before.open || unstarted || hiddenOverlap || !betweenProven) possible++
       else {
         returns.add(unit)
         if (!steps.has(unit.step)) steps.set(unit.step, [])
