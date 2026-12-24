@@ -459,3 +459,37 @@ test('lost interval event before a timed repeat makes rework possible; interval 
       `mixed round ${round}: handoffs ${P.handoffs.total}-${P.handoffs.uncertain} > ${F.handoffs.total}`)
   }
 })
+
+test('rework safety guards: incomplete untimed window, straddling gaps, gap before repeat, and later unpaired end', () => {
+  // FL-A1-06: with complete: false, untimed repeats are possible rework (unseen events may exist anywhere).
+  const bare = ['change', 'review', 'change', 'review'].map((step, i) => ({id: i + 1, stream: 'doc', seq: i, step}))
+  const bareComplete = analyzeFlow(bare, {scope: 'doc', complete: true})
+  assert.deepEqual([bareComplete.rework.total, bareComplete.rework.possible], [2, 0])
+  const bareIncomplete = analyzeFlow(bare, {scope: 'doc', complete: false})
+  assert.deepEqual([bareIncomplete.rework.total, bareIncomplete.rework.possible], [0, 2])
+
+  // FL-A1-07 guard 1 (hidesAfter): missing ranges before and after an untimed repeat can hold a straddling start/end pair.
+  const straddled = analyzeFlow([
+    e(2, 'A', {seq: 1}),
+    e(3, 'B', {seq: 2}),
+    e(4, 'A', {seq: 3}),
+  ], {scope: 'doc', complete: true, missing: [[0, 0], [4, 4]]})
+  assert.deepEqual([straddled.rework.total, straddled.rework.possible], [0, 1])
+
+  // FL-A1-07 guard 2 (at < i - 1 && hides(units[i - 1].seq, unit.seq)): missing event right before repeat could be same step.
+  const gapBeforeRepeat = analyzeFlow([
+    e(1, 'A', {seq: 0}),
+    e(2, 'B', {seq: 1}),
+    e(4, 'A', {seq: 3}),
+  ], {scope: 'doc', complete: true, missing: [[2, 2]]})
+  assert.deepEqual([gapBeforeRepeat.rework.total, gapBeforeRepeat.rework.possible], [0, 1])
+
+  // Guard 3 (lastUnpairedEnd > i): missing range before untimed repeat + observed unpaired end after it.
+  const laterUnpairedEnd = analyzeFlow([
+    e(2, 'A', {seq: 1}),
+    e(3, 'B', {seq: 2}),
+    e(4, 'A', {seq: 3}),
+    e(5, 'A', {seq: 4, phase: 'end', at: 50, work: 'w0'}),
+  ], {scope: 'doc', complete: true, missing: [[0, 0]]})
+  assert.deepEqual([laterUnpairedEnd.rework.total, laterUnpairedEnd.rework.possible], [0, 1])
+})
