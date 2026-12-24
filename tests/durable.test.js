@@ -619,3 +619,35 @@ test('host recipe: transactional SQL-like store rollback, late-arriving events a
   assert.deepEqual(plain(real.report.checks), plain(preCheck.checks.slice(-3)))
   assert.deepEqual(real.report.checks.map(c => c.status), ['observed', 'observed', 'observed'])
 })
+
+test('two concurrent writers without async index: one wins, loser gets ERR_CONCURRENT_WRITE and can reopen', async () => {
+  const modes = [
+    () => ({}),
+    () => {
+      const records = new Map()
+      return {identityIndex: {get: (_, id) => records.get(id), set: (_, id, r) => { records.set(id, r) }}}
+    },
+  ]
+  for (const makeExtra of modes) {
+    const store = createMemoryStore()
+    const extra = makeExtra()
+    const a = await openFlow({policy, store, ...extra})
+    const b = await openFlow({policy, store, ...extra})
+    const [ra, rb] = await Promise.allSettled([
+      a.append([{id: 1, stream: 's', step: 'test', seq: 1}]),
+      b.append([{id: 2, stream: 's', step: 'review', seq: 1}]),
+    ])
+    const won = [ra, rb].filter(r => r.status === 'fulfilled')
+    const lost = [ra, rb].filter(r => r.status === 'rejected')
+    assert.equal(won.length, 1)
+    assert.equal(lost.length, 1)
+    assert.equal(won[0].value.batch, 1)
+    assert.equal(lost[0].reason.code, 'ERR_CONCURRENT_WRITE')
+    const loaded = await store.load('s')
+    assert.equal(loaded.journal.length, 1)
+    const loser = await openFlow({policy, store, ...extra})
+    assert.equal(loser.batch, 1)
+    const next = await loser.append([{id: 3, stream: 's', step: 'deploy', seq: 2}])
+    assert.equal(next.batch, 2)
+  }
+})

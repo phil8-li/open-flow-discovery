@@ -220,7 +220,8 @@ test('FL-13: getMany missing, extra, duplicated or malformed answers fail with E
     'not-an-array',
     {},
     new Map([[10, null], [11, null], [3, {seq: 3, step: 'edit'}]]),
-    good.slice(0, 2), // missing answer
+    good.slice(0, 2), // missing anchor answer
+    good.slice(1), // missing non-anchor batch event answer (keeps anchor)
     [...good, {id: 99, record: null}], // extra answer
     [good[0], good[0], good[1], good[2]], // duplicated answer
     [{id: '10', record: null}, good[1], good[2]], // type mismatch: string '10' != number 10
@@ -249,6 +250,20 @@ test('FL-13: getMany missing, extra, duplicated or malformed answers fail with E
   } finally {
     delete Array.prototype[1]
   }
+  // Batch-1 (anchor-less) missing answer must also fail with ERR_IDENTITY_INDEX and record nothing.
+  const freshStore = createMemoryStore()
+  const freshFlow = await openFlow({
+    policy: gate,
+    store: freshStore,
+    asyncIdentityIndex: {
+      getMany: async () => [{id: 1, record: null}], // omits requested id 2
+      commit: async () => {},
+    },
+    maxIdentityEntries: 0,
+  })
+  await assert.rejects(freshFlow.append([ev(1, 'review', 1), ev(2, 'publish', 2)]), {code: 'ERR_IDENTITY_INDEX'})
+  assert.deepEqual(await freshStore.load('doc-1'), {checkpoint: null, journal: []})
+
   // Reordered valid replies succeed deterministically.
   const reversed = await makeFlow(async () => [...good].reverse())
   const res = await reversed.append(batch)
@@ -1703,4 +1718,23 @@ test('FL-13: detached append without checkpoint after failed async commit still 
   const r3 = await recovered.append([ev(3, 'review', 3), ev(4, 'publish', 4)])
   assert.equal(r3.report.checks[0].status, 'observed')
   await assert.rejects(recovered.append([ev(1, 'review', 5)]), {code: 'ERR_CONFLICTING_REPLAY'})
+})
+
+test('FL-13: events forgotten while async index was detached leave an unverified hole on reattach', async () => {
+  const ws = {scope: 'doc-1', complete: true, rules: [{id: 'a', before: 'approve', require: ['signoff'], reset: 'change'}]}
+  const store = createMemoryStore()
+  const idx = createMemoryAsyncIdentityIndex()
+  // Attach async index and append a note so identity.indexed is set.
+  const f1 = await openFlow({policy: ws, store, asyncIdentityIndex: idx, maxIdentityEntries: 0, checkpointEvery: 1})
+  await f1.append([ev('a', 'note', 0)])
+  // Detach and append signoff c, signoff z, change y so c is forgotten past indexed.seq.
+  const f2 = await openFlow({policy: ws, store, maxIdentityEntries: 0, checkpointEvery: 1})
+  await f2.append([ev('c', 'signoff', 1)])
+  await f2.append([ev('z', 'signoff', 2)])
+  await f2.append([ev('y', 'change', 3)])
+  // Reattach async index without complete:true; replayed signoff c must NOT become observed.
+  const f3 = await openFlow({policy: ws, store, asyncIdentityIndex: idx, maxIdentityEntries: 0, checkpointEvery: 1})
+  const res = await f3.append([ev('c', 'signoff', 4), ev('p', 'approve', 5)])
+  assert.equal(res.report.checks[0].status, 'unknown')
+  assert.deepEqual(res.report.checks[0].identity.unverified.map(u => [u.role, u.step, u.id]), [['evidence', 'signoff', 'c']])
 })
