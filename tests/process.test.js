@@ -300,3 +300,55 @@ test('rework uses every known bound: partial overlap is parallel, unstarted piec
   ], {scope: 'doc', complete: true, missing: [[0, 0]]})
   assert.deepEqual([betweenLost.rework.total, betweenLost.rework.possible], [0, 1])
 })
+
+test('transitions, handoffs and skipped steps touching an unpaired end with missing earlier events are uncertain; completion oracle', () => {
+  const p = (seq, step, phase, at, work, actor) => e(seq, step, {phase, at, work, actor})
+  // B1: start of ben's work is lost at seq 0; ana->ben must be uncertain.
+  const b1 = analyzeFlow([
+    e(1, 'change', {actor: 'ana', startedAt: 10, endedAt: 20}),
+    p(2, 'review', 'end', 30, 'w', 'ben'),
+  ], {scope: 'doc', complete: true, missing: [[0, 0]]})
+  assert.deepEqual([b1.handoffs.total, b1.handoffs.uncertain, b1.transitions.uncertain], [1, 1, 1])
+  // Both transitions into and out of an unpaired end are uncertain.
+  const small = analyzeFlow([
+    p(1, 'A', 'start', 10, 'w1', 'cat'), p(2, 'B', 'end', 20, 'w0', 'ana'), p(3, 'A', 'end', 30, 'w1', 'cat'),
+    p(4, 'B', 'start', 40, 'w2', 'cat'), p(5, 'B', 'end', 50, 'w2', 'cat'),
+  ], {scope: 'doc', complete: true, missing: [[0, 0]]})
+  assert.equal(small.handoffs.total - small.handoffs.uncertain, 0)
+  // Skipped step after an unpaired end whose start could precede B: skip of B must be uncertain.
+  const skip = analyzeFlow([
+    e(1, 'B'), p(2, 'A', 'end', 20, 'w0'), e(3, 'C'),
+  ], {scope: 'doc', complete: true, expected: ['A', 'B', 'C'], missing: [[0, 0]]})
+  const skippedB = skip.skipped.steps.find(s => s.step === 'B')
+  assert.deepEqual([skippedB.count, skippedB.uncertain], [1, 1])
+  // Completion oracle: hiding 1-2 events never makes certain rework, handoffs or skipped steps exceed the full history.
+  const random = rng(505)
+  const actors = ['ana', 'ben', 'cat']
+  const stepNames = ['A', 'B', 'C']
+  for (let round = 0; round < 3000; round++) {
+    const count = 2 + Math.floor(random() * 3)
+    const works = Array.from({length: count}, (_, i) => {
+      const a = Math.floor(random() * 40)
+      const b = a + 1 + Math.floor(random() * 20)
+      return {w: `w${i}`, step: pick(random, stepNames), actor: pick(random, actors), a, b}
+    })
+    const rec = works.flatMap(w => [{t: w.a, o: 1, w, phase: 'start'}, {t: w.b, o: 0, w, phase: 'end'}])
+      .sort((x, y) => x.t - y.t || x.o - y.o)
+    const full = rec.map((r, i) => ({id: i + 1, stream: 'doc', seq: i, step: r.w.step, actor: r.w.actor, phase: r.phase, at: r.t, work: r.w.w}))
+    const hide = new Set()
+    for (let k = 1 + Math.floor(random() * 2); k > 0; k--) hide.add(Math.floor(random() * full.length))
+    const partial = full.filter(ev => !hide.has(ev.seq))
+    if (!partial.length) continue
+    const missing = [...hide].map(q => [q, q])
+    const P = analyzeFlow(partial, {scope: 'doc', complete: true, expected: stepNames, missing})
+    const F = analyzeFlow(full, {scope: 'doc', complete: true, expected: stepNames})
+    assert(P.rework.total <= F.rework.total, `round ${round}: rework ${P.rework.total} > ${F.rework.total}`)
+    assert((P.handoffs.total ?? 0) - P.handoffs.uncertain <= (F.handoffs.total ?? 0),
+      `round ${round}: handoffs ${P.handoffs.total}-${P.handoffs.uncertain} > ${F.handoffs.total}`)
+    const fullSkipped = new Map(F.skipped.steps.map(s => [s.step, s.count]))
+    for (const s of P.skipped.steps) {
+      assert(s.count - s.uncertain <= (fullSkipped.get(s.step) ?? 0),
+        `round ${round}: skipped ${s.step} ${s.count}-${s.uncertain} > ${fullSkipped.get(s.step) ?? 0}`)
+    }
+  }
+})
