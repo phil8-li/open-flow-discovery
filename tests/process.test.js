@@ -352,3 +352,20 @@ test('transitions, handoffs and skipped steps touching an unpaired end with miss
     }
   }
 })
+
+test('measureTime computes overlap without losing safe-integer precision when total work exceeds MAX_SAFE_INTEGER', () => {
+  const big1 = 6000000000000001
+  const big2 = 6000000000000000
+  const a = analyzeFlow([
+    e(1, 'draft', {startedAt: 0, endedAt: big1}),
+    e(2, 'review', {startedAt: 0, endedAt: big2}),
+  ], {scope: 'doc', complete: true})
+  assert.equal(a.time.active, big1)
+  assert.equal(a.time.overlap, big2)
+  const b = analyzeFlow([
+    e(1, 'draft', {startedAt: 0, endedAt: big2}),
+    e(2, 'review', {startedAt: 1, endedAt: big2 + 1}),
+  ], {scope: 'doc', complete: true})
+  assert.equal(b.time.active, big2 + 1)
+  assert.equal(b.time.overlap, big2 - 1)
+})
