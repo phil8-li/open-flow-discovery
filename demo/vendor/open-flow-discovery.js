@@ -1689,7 +1689,11 @@ function openFlow(options) {
               fail('identity index')
           }
         }
-        for (const entries of pendingCommits) await asyncIndex.commit(entries, openSignal)
+        const merged = new Map()
+        for (const entries of pendingCommits)
+          for (const entry of entries) if (!merged.has(entry.id)) merged.set(entry.id, entry)
+        const toCommit = [...merged.values()].sort((a, b) => a.seq - b.seq)
+        if (toCommit.length > 0) await asyncIndex.commit(toCommit, openSignal)
       } else {
         for (const entries of pendingCommits) addUncommitted(entries)
       }
