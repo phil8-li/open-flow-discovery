@@ -651,3 +651,40 @@ test('two concurrent writers without async index: one wins, loser gets ERR_CONCU
     assert.equal(next.batch, 2)
   }
 })
+
+test('createMemoryStore restores a saved stream using two-argument checkpoint and append calls', async () => {
+  const wsPolicy = {
+    scope: 'ws',
+    complete: true,
+    rules: [{id: 'r', before: 'submit', require: ['signoff'], reset: 'change'}],
+  }
+  const ev = (id, step, seq) => ({id, stream: 'ws', step, seq})
+  const source = createMemoryStore()
+  const f = await openFlow({policy: wsPolicy, store: source})
+  await f.append([ev(1, 'change', 0)])
+  await f.append([ev(2, 'signoff', 1)])
+  await f.checkpoint()
+  await f.append([ev(3, 'submit', 2)])
+  const saved = await source.load('ws')
+
+  // Restore checkpoint + journal with two-argument calls, open, and continue appending.
+  const copy = createMemoryStore()
+  await copy.checkpoint('ws', saved.checkpoint)
+  for (const record of saved.journal) await copy.append('ws', record)
+  const reopened = await openFlow({policy: wsPolicy, store: copy})
+  assert.equal(reopened.batch, 3)
+  assert.deepEqual(reopened.last.report.checks.map(c => c.status), ['observed'])
+  const after = await reopened.append([ev(4, 'change', 3), ev(5, 'submit', 4)])
+  assert.equal(after.batch, 4)
+  assert.deepEqual(after.report.checks.map(c => c.status), ['gap'])
+  await reopened.checkpoint()
+
+  // Also restore a checkpoint-only stream (empty journal) and continue appending.
+  const cpOnly = createMemoryStore()
+  await cpOnly.checkpoint('ws', saved.checkpoint)
+  const reopenedCp = await openFlow({policy: wsPolicy, store: cpOnly})
+  assert.equal(reopenedCp.batch, 2)
+  const next = await reopenedCp.append([ev(3, 'submit', 2)])
+  assert.equal(next.batch, 3)
+  assert.deepEqual(next.report.checks.map(c => c.status), ['observed'])
+})
