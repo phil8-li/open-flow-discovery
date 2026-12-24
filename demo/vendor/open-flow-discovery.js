@@ -1351,13 +1351,24 @@ const {fail, FlowError, guardAsync} = m0
 const {compilePolicy, deepFreeze, exactKeys, isCode, isKey, isObject, isRecord, isSeq, onlyKeys, own} = m2
 const {collectQueryIds, createSnapshot, digestOf, parseBounds, planAsyncBatch, resumeInspect} = m11
 const {parseOptions} = m6
-const {isSignal, openAsyncIndex, openIndex, validTimeout} = m9
+const {isSignal, openAsyncIndex, openIndex, validLimit, validTimeout} = m9
+const {LIMITS} = m1
 const {sha256} = m10
 const OPEN_KEYS = new Set([
   'store', 'policy', 'checkpointEvery', 'maxIdentityEntries', 'maxRanges',
   'identityIndex', 'asyncIdentityIndex', 'indexTimeoutMs', 'signal',
 ])
 const APPEND_KEYS = new Set(['missing', 'maxChecks', 'signal'])
+const CHECKPOINT_KEYS = new Set(['snapshot', 'last'])
+const CHECKPOINT_CARRIED_KEYS = new Set(['snapshot', 'last', 'uncommitted', 'confirmedIndexed', 'requiresComplete'])
+const LAST_RECORD_KEYS = new Set(['batch', 'digest', 'result'])
+const LAST_RESULT_KEYS = new Set(['report', 'identity'])
+const JOURNAL_BODY_KEYS = new Set(['content', 'limits', 'index'])
+const CONTENT_KEYS = new Set(['events', 'missing', 'maxChecks'])
+const LIMITS_KEYS = new Set(['maxIdentityEntries', 'maxRanges'])
+const SYNC_INDEX_KEYS = new Set(['complete', 'found'])
+const ASYNC_INDEX_KEYS = new Set(['mode', 'complete', 'found'])
+const HEX64 = /^[0-9a-f]{64}$/
 const JOURNAL = 'ofd-journal-1'
 const CHECKPOINT = 'ofd-checkpoint-1'
 const RECORD_BATCH = /^ofd-(?:journal|checkpoint)-1 ([1-9][0-9]{0,15}) /
@@ -1414,17 +1425,74 @@ function recall(notes) {
   const found = new Map(notes.found.map(([id, seq, step]) => [id, {seq, step}]))
   return {complete: notes.complete, get: (_, id) => found.get(id), set() {}}
 }
-function recallAsync(notes) {
-  if (!isRecord(notes) || typeof own(notes, 'complete') !== 'boolean' || !Array.isArray(own(notes, 'found')))
-    fail('corrupt storage')
-  const answers = new Map()
-  for (const item of notes.found) {
+function readFoundTuples(found) {
+  if (!Array.isArray(found)) fail('corrupt storage')
+  for (let i = 0; i < found.length; i++) {
+    const item = own(found, i)
     if (!Array.isArray(item) || item.length !== 3) fail('corrupt storage')
-    const [id, seq, step] = item
+    const [id, seq, step] = [own(item, 0), own(item, 1), own(item, 2)]
     if (!isKey(id) || !isSeq(seq) || !isCode(step)) fail('corrupt storage')
+  }
+}
+function recallAsync(notes) {
+  if (!isRecord(notes) || !exactKeys(notes, ASYNC_INDEX_KEYS) || typeof own(notes, 'complete') !== 'boolean')
+    fail('corrupt storage')
+  const found = own(notes, 'found')
+  readFoundTuples(found)
+  const answers = new Map()
+  for (let i = 0; i < found.length; i++) {
+    const [id, seq, step] = own(found, i)
     answers.set(id, {seq: seq + 0, step})
   }
   return {complete: notes.complete, answers}
+}
+function readLast(value, expectedBatch) {
+  if (!isRecord(value) || !exactKeys(value, LAST_RECORD_KEYS)) fail('corrupt storage')
+  const batch = own(value, 'batch')
+  const digest = own(value, 'digest')
+  const result = own(value, 'result')
+  if (batch !== expectedBatch || typeof digest !== 'string' || !HEX64.test(digest)) fail('corrupt storage')
+  if (!isRecord(result) || !exactKeys(result, LAST_RESULT_KEYS)) fail('corrupt storage')
+  if (!isRecord(own(result, 'report')) || !isRecord(own(result, 'identity'))) fail('corrupt storage')
+  return value
+}
+function readJournalBody(body) {
+  if (!isRecord(body) || !exactKeys(body, JOURNAL_BODY_KEYS)) fail('corrupt storage')
+  const content = own(body, 'content')
+  const limits = own(body, 'limits')
+  const index = own(body, 'index')
+  if (!isRecord(content) || !exactKeys(content, CONTENT_KEYS)) fail('corrupt storage')
+  const events = own(content, 'events')
+  const missing = own(content, 'missing')
+  const maxChecks = own(content, 'maxChecks')
+  if (!Array.isArray(events) || !Array.isArray(missing) || !isSeq(maxChecks) || maxChecks < 1 || maxChecks > LIMITS.maxChecks)
+    fail('corrupt storage')
+  for (let i = 0; i < events.length; i++) {
+    const item = own(events, i)
+    if (!Array.isArray(item) || item.length !== 3) fail('corrupt storage')
+    if (!isSeq(own(item, 0)) || !isKey(own(item, 1)) || !isCode(own(item, 2))) fail('corrupt storage')
+  }
+  for (let i = 0; i < missing.length; i++) {
+    const range = own(missing, i)
+    if (!Array.isArray(range) || range.length !== 2) fail('corrupt storage')
+    const [start, end] = [own(range, 0), own(range, 1)]
+    if (!isSeq(start) || !isSeq(end) || start > end) fail('corrupt storage')
+  }
+  if (!isRecord(limits) || !exactKeys(limits, LIMITS_KEYS)) fail('corrupt storage')
+  const maxIdentityEntries = own(limits, 'maxIdentityEntries')
+  const maxRanges = own(limits, 'maxRanges')
+  if (!validLimit(maxIdentityEntries) || !isSeq(maxRanges) || maxRanges < 1 || maxRanges > LIMITS.maxRanges)
+    fail('corrupt storage')
+  if (index !== null) {
+    if (!isRecord(index)) fail('corrupt storage')
+    if (own(index, 'mode') === 'async') {
+      if (!exactKeys(index, ASYNC_INDEX_KEYS)) fail('corrupt storage')
+    } else {
+      if (!exactKeys(index, SYNC_INDEX_KEYS) || typeof own(index, 'complete') !== 'boolean') fail('corrupt storage')
+      readFoundTuples(own(index, 'found'))
+    }
+  }
+  return {content, limits, index}
 }
 function serializeAsyncNotes(complete, answers) {
   const found = []
@@ -1541,15 +1609,21 @@ function openFlow(options) {
     const journal = isRecord(loaded) ? own(loaded, 'journal') : undefined
     if ((text !== null && typeof text !== 'string') || !Array.isArray(journal)) fail('storage failure')
     if (text !== null) {
-      const {batch: number, body} = unseal(CHECKPOINT, text)
-      if (!isRecord(body) || !(own(body, 'last') === null || isRecord(own(body, 'last')))) fail('corrupt storage')
+      const {batch: number, policy: checkpointPolicy, body} = unseal(CHECKPOINT, text)
+      if (!isRecord(body)) fail('corrupt storage')
+      const hasUncommitted = own(body, 'uncommitted') !== undefined
+      if (hasUncommitted ? !onlyKeys(body, CHECKPOINT_CARRIED_KEYS) || own(body, 'snapshot') === undefined ||
+          own(body, 'last') === undefined || own(body, 'confirmedIndexed') === undefined
+        : !exactKeys(body, CHECKPOINT_KEYS)) fail('corrupt storage')
       resumeInspect(body.snapshot, [], policy)
+      if (checkpointPolicy !== digest) fail('corrupt storage')
+      const checkedLast = readLast(own(body, 'last'), number)
       const carried = readUncommitted(own(body, 'uncommitted'))
       const snapshotIndexed = isRecord(own(body.snapshot, 'identity')) ? own(body.snapshot.identity, 'indexed') : null
       const meta = readCarriedMeta(body, carried.length > 0, snapshotIndexed, own(body.snapshot, 'lastSeq'))
       snapshot = deepFreeze(body.snapshot)
       batch = number
-      last = deepFreeze(body.last)
+      last = deepFreeze(checkedLast)
       confirmedAnchor = meta.anchor
       requiresComplete = meta.requiresComplete
       if (carried.length > 0) queueCommit(carried)
@@ -1567,7 +1641,7 @@ function openFlow(options) {
         continue
       }
       if (record.batch !== batch + 1) fail('corrupt storage') // a hole, or two writers
-      const {content, limits, index} = record.body
+      const {content, limits, index} = readJournalBody(record.body)
       const contentDigest = sha256(JSON.stringify(content))
       if (isRecord(index) && own(index, 'mode') === 'async') {
         const recalled = recallAsync(index)
