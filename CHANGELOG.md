@@ -1,6 +1,44 @@
 # Changelog
 
-## 0.5.0 (unreleased)
+## 0.6.1 (unreleased)
+
+Fixed:
+
+- `analyzeFlow` (`measureRework`): use every known time bound (`unit.end` on end-only and unpaired end events, `unit.start` on open start events, and point `at` timestamps) so proven overlaps are treated as parallel work, not rework; count unstarted pieces (`endedAt` alone, unpaired `phase: 'end'`), timed repeats after an earlier missing range (where a lost interval event of the same step could overlap in time), straddling/preceding gaps, and repeats in an incomplete window (`complete: false`, including untimed logs) as `possible` rather than certain rework; compute `betweenProven` in O(1) via a prefix sum so many distinct repeating steps stay linear (FL-10).
+- `analyzeFlow` (`moves`, `measureHandoffs`, `measureSkipped`, `correlate`): mark transitions, handoffs, and skipped steps touching an unpaired `phase: 'end'` activity as uncertain when an earlier missing range or incomplete window could hold its start, and leave those transitions out of correlations (FL-10).
+- `analyzeFlow` (`measureTime`): compute `overlap` incrementally while scanning intervals so safe-integer precision is preserved when total work exceeds `Number.MAX_SAFE_INTEGER` (FL-10).
+- `openFlow` & `createMemoryStore` rollback and state-digest CAS: add SHA-256 state digests (`digest` and `expectedDigest`, hashing `[snapshot, contentDigest, report, identity]`) to `FlowStoreWriteContext` on `append` and `checkpoint`; rebuild and verify the committed state digest from `store.load` (checkpoint + journal up to `last.batch`) before answering `replayed: true` (refusing rolled-back or diverged retries and stale checkpoints across checkpoints, multi-batch rollbacks, and histories ending in the same snapshot with different reports, including `maxIdentityEntries: 0` with no index, sync index, or async index, with `ERR_CONCURRENT_WRITE`); enforce `(expectedBatch, expectedDigest)` CAS on `createMemoryStore.append`, non-regression below `checkpointBatch` on both two-argument and context `createMemoryStore.checkpoint` (matching 0.6.0 while preserving two-argument restore into an empty store), and missing-row + stored-digest verification with a sealed-content fallback for pre-0.6.1 rows without digests (FL-09/FL-13).
+- `openFlow.checkpoint`: a flow that was opened without its `asyncIdentityIndex` carries index entries that were never confirmed. It now writes them only while the records they came from are still stored, and else refuses with `ERR_CONCURRENT_WRITE`. Before, a flow that was used again after a rollback could put the IDs of the lost history into the index, and an old sign-off that was delivered again counted as new (FL-13).
+- `openFlow.append`: validate event `id` and `step` before calling `JSON.stringify` or matching `last.digest`, so invalid events carrying `toJSON`, boxed primitives, BigInt, or cycles always fail with `ERR_INVALID_STREAM` (while keeping 0.5.0 error precedence on sync/no-index paths) rather than returning `replayed: true` or `ERR_INVALID_INPUT` (FL-09/FL-13).
+- `openFlow` recovery: verify the checkpoint header policy digest against the compiled policy, enforce exact allowed keys and a valid `last` record matching the checkpoint batch, and validate sealed journal record bodies (`content`, `limits`, `index`) before dereferencing so damaged records always fail with `ERR_CORRUPT_STORAGE` (FL-09/FL-13).
+- `openFlow` recovery with `asyncIdentityIndex`: coalesce pending journal and carried commits into one deduplicated, sequence-ordered `commit` call during recovery instead of one RPC per uncheckpointed batch (FL-13).
+- `createFileStore.load`: validate the length prefix before the end-of-file newline repair branch so malformed prefixes such as `"0 "` or `"05 abcde"` fail with `ERR_CORRUPT_STORAGE` without modifying the journal file (FL-09).
+- FL-11 demo: generate unique step names across repeated clicks of "Use the proposed rule"; support paired `phase: 'start'|'end'` activities in time lanes without `NaN%` styles; map `ERR_RANGE_LIMIT` to the missing-ranges error message in file open (FL-11).
+
+Documented and tested:
+
+- Specified the full `FlowStoreWriteContext` `(batch, expectedBatch, digest, expectedDigest)` CAS contract for both `append` and `checkpoint` across README, MIGRATION, ARCHITECTURE, `index.d.ts`, and the transactional recipe store test (covering rolled-back retry H1, stale append H2, stale checkpoint H3 through the later `submit`/`execute` step, the pre-0.6.1 `NULL`-digest upgrade path, mixed 0.6.0/0.6.1 writers, rollback to 0.6.0, lasting `NULL`-tip consequences of a stale write, and how to repair a locked stream).
+- Added deterministic tests covering policy digest, recorded `limits`, `curBatch < last.batch`, journal holes, pre-checkpoint journal records, `stateDigest` coverage of `[snapshot, contentDigest, report, identity]`, `checkpointStateDigest`, two-argument `createMemoryStore.checkpoint` below `lastBatch`, and reopened checkpoint `expectedDigest` (verified 23/23 durable mutants in `src/durable.js` and 5/5 rework mutants in `src/process.js` killed by `tests/durable.test.js`, `tests/async-identity.test.js`, and `tests/process.test.js` excluding slow crash/long-run tests).
+- Warned in README that late-arriving `require` or `before` events must not be appended under that step name after an explicit reset (record under a step outside the rules, or follow with another explicit reset), and tested late `signoff`, `approve`, and `change` events both before and after a reset.
+- Extended the `analyzeFlow` completion oracle to interval events (recorded at start, end, and arbitrary order) and mixed interval/phase/partial-timing forms, added deterministic tests for incomplete untimed rework and all `hiddenOverlap` guards, added two-argument `createMemoryStore` restore tests, added a 0.6 -> 0.5.0 rollback guide, and added open-per-action small-batch benchmarks.
+
+## 0.6.0 (unreleased)
+
+Added:
+
+- Optional asynchronous exact identity index (`asyncIdentityIndex`) for `openFlow`, with batched `getMany` and `commit`, `indexTimeoutMs`, cancellation `signal`, `createMemoryAsyncIdentityIndex`, and `ERR_CONCURRENT_WRITE` for compare-and-set / conditional-put multi-writer conflicts (FL-13).
+- Compare-and-set batch context (`{batch, expectedBatch}`) passed to `FlowStore.append` and `FlowStore.checkpoint` and enforced by `createMemoryStore` (FL-13).
+- `scripts/browser-check.mjs` and the `browsers` workflow drive the demo in Chromium, Firefox and WebKit. Repository only, not packed (FL-11).
+
+Fixed:
+
+- FL-11 demo accessibility: restored keyboard focus after editing, repairing, undoing, resolving a replay conflict, loading a sample, opening a file from the empty or failure panel, and resizing; replaced the visually-hidden file input tab stop with a native button; hid decorative header/footer SVG icons from assistive technology; added `type="button"` on tabs, landmark label on `#summary`, `aria-describedby` for reset boundaries and unavailable edit action, and keyboard-scrollable region labels for raw data and comparison tables (FL-11 review).
+- FL-11 demo: a change of the window size keeps focus and opened data; long names without a space no longer widen the page; another proposed rule, the timestamp switch and "Start again" are announced; the list no longer offers a file that was closed.
+- FL-11 demo: the row of tabs is no longer a Tab stop of its own in Firefox, which adds every box that scrolls.
+
+Unchanged: `discover`, `inspect`, `inspectWindow`, `normalizeRanges`, `encodeReport`, `encodedLength`, `createSnapshot`, `resumeInspect`, `policyDigest`, `analyzeFlow`, `comparePolicies`, `rollbackTo`, synchronous `identityIndex`, `createFileStore`, and the CLI.
+
+## 0.5.0
 
 Fixed:
 

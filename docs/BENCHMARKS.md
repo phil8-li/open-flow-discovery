@@ -2,6 +2,48 @@
 
 All inputs are synthetic. Times are single runs without warm-up, on a machine that also ran other work, so read them as orders of magnitude. Bytes and counts are deterministic.
 
+## Open per action with small batches (1 to 3 events)
+
+A host that calls `openFlow` on every user action with 1 to 3 events per batch replays every uncheckpointed journal record on open, checking the snapshot's identity window on each record. Measured on macOS arm64, Node.js 24.22.3, 2026-12-24 (`node scripts/bench.mjs <scenario>`, Mulberry32 `seed: 14001`, in-memory store and index):
+
+| Scenario | Events / actions | Settings | Total time | `openFlow` p50 / p95 | `append` p50 / p95 | Avg action (1st / 2nd half) | Max snapshot | Peak RSS |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `open-per-action-600-defaults-sync` | 600 / 298 | `checkpointEvery: 64`, `maxIdentityEntries: 1024`, sync index | 21,851 ms | 46.03 / 217.95 ms | 0.56 / 9.50 ms | 44.96 / 100.92 ms | 13,914 B | 134 MiB |
+| `open-per-action-20k-tuned-sync` | 20,000 / 10,015 | `checkpointEvery: 1`, `maxIdentityEntries: 0`, sync index | 33,814 ms | 0.15 / 3.82 ms | 0.26 / 8.49 ms | 3.78 / 2.93 ms | 807 B | 230 MiB |
+| `open-per-action-20k-tuned-async` | 20,000 / 10,015 | `checkpointEvery: 1`, `maxIdentityEntries: 0`, async index | 29,186 ms | 0.14 / 1.00 ms | 0.26 / 2.80 ms | 3.60 / 2.21 ms | 729 B | 228 MiB |
+
+With default bounds (`checkpointEvery: 64`, `maxIdentityEntries: 1024`), median open cost is ~300x higher because each open re-evaluates up to 63 journal records against a 1,024-entry identity window. For an open-per-action host, pair an identity index with `maxIdentityEntries: 0` and `checkpointEvery: 1` (or a small number): latency stays flat across 20,000 events and snapshot size stays under 1 KB.
+
+## FL-13 asynchronous remote identity index
+
+10,000 events with random non-monotonic string IDs across 100 batches of 100 events, `maxIdentityEntries: 0`, `checkpointEvery: 16`, Mulberry32 (`seed: 13001`). Three trials per scenario on macOS arm64, Node.js 22.23.5, 2026-12-23 (bare Node baseline: 51 MiB peak RSS; raw JSONL in `evidence/fl-13/bench-r1-fixes.jsonl`).
+
+1. **Zero-delay local overhead** (`node --expose-gc scripts/bench.mjs async-identity-index-local`, no simulated RPC delay):
+
+| Metric | Trial 1 | Trial 2 | Trial 3 |
+| --- | --- | --- | --- |
+| Events / batches (batch size) | 10,000 / 100 (100) | 10,000 / 100 (100) | 10,000 / 100 (100) |
+| `getMany` / `commit` calls (calls per batch) | 100 / 100 (2) | 100 / 100 (2) | 100 / 100 (2) |
+| Checks (unknown) | 2,500 (0) | 2,500 (0) | 2,500 (0) |
+| Total wall time | 41 ms | 42 ms | 41 ms |
+| Batch latency p50 / p95 / max | 0.3 / 0.7 / 3.3 ms | 0.3 / 0.8 / 3.3 ms | 0.3 / 0.8 / 3.2 ms |
+| Peak heap / peak RSS | 12.2 / 65 MiB | 12.2 / 65 MiB | 12.1 / 65 MiB |
+| Final snapshot | 763 bytes | 763 bytes | 763 bytes |
+
+2. **Simulated remote delay** (`node --expose-gc scripts/bench.mjs async-identity-index-remote`, 2–6 ms base latency + 5 % tail spike of 10–16 ms per RPC):
+
+| Metric | Trial 1 | Trial 2 | Trial 3 |
+| --- | --- | --- | --- |
+| Events / batches (batch size) | 10,000 / 100 (100) | 10,000 / 100 (100) | 10,000 / 100 (100) |
+| `getMany` / `commit` calls (calls per batch) | 100 / 100 (2) | 100 / 100 (2) | 100 / 100 (2) |
+| Checks (unknown) | 2,500 (0) | 2,500 (0) | 2,500 (0) |
+| Total wall time | 1,107 ms | 1,126 ms | 1,155 ms |
+| Batch latency p50 / p95 / max | 10.5 / 18.3 / 25.1 ms | 10.9 / 18.5 / 25.2 ms | 10.9 / 20.0 / 24.9 ms |
+| Peak heap / peak RSS | 11.5 / 63 MiB | 11.5 / 64 MiB | 11.5 / 64 MiB |
+| Final snapshot | 763 bytes | 763 bytes | 763 bytes |
+
+Batched RPCs hold steady at exactly 2 calls per batch (one `getMany` and one `commit`), verifying every random ID with zero `unknown` checks and a 763-byte snapshot. Tail latency under zero delay can exceed 1 ms on a loaded machine (measured p50 0.3 ms, p95 0.7–0.8 ms, max 3.2–3.3 ms here; higher under concurrent load).
+
 ## FL-08 design experiment
 
 Two designs bound a snapshot. Both are prototyped in [experiments/fl-08-prototypes.mjs](https://github.com/phil8-li/open-flow-discovery/blob/main/experiments/fl-08-prototypes.mjs) (repository only, not packed). Run it with `node experiments/fl-08-prototypes.mjs`. Linux x64, Node.js 22.23.2, 2026-12-23.

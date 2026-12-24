@@ -9,7 +9,8 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {
-  comparePolicies, createSnapshot, encodeReport, encodedLength, inspect, inspectWindow, openFlow, resumeInspect,
+  comparePolicies, createMemoryAsyncIdentityIndex, createMemoryStore, createSnapshot, encodeReport, encodedLength,
+  inspect, inspectWindow, openFlow, resumeInspect,
 } from '../index.js'
 import {createFileStore} from '../file-store.js'
 import {runCli} from '../src/cli-core.js'
@@ -49,6 +50,89 @@ const time = run => {
   const started = process.hrtime.bigint()
   const value = run()
   return {value, ms: Math.round(Number(process.hrtime.bigint() - started) / 1e5) / 10}
+}
+
+const percentile = (sorted, p) => sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * p) - 1)]
+
+function mulberry32(seed) {
+  let state = seed >>> 0
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let t = Math.imul(state ^ (state >>> 15), 1 | state)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+// FL-13: batched async identity index over a simulated remote link (or zero-delay local overhead).
+async function asyncIndexRemote({seed = 13001, batches = 100, batchSize = 100, checkpointEvery = 16, simulateDelay = true} = {}) {
+  const rand = mulberry32(seed)
+  const store = createMemoryStore()
+  const backing = createMemoryAsyncIdentityIndex()
+  let getManyCalls = 0
+  let commitCalls = 0
+  const rpcDelay = () => {
+    const r = rand()
+    // Base 2..6 ms plus 5 % tail spike of 10..16 ms so p50 and p95 separate cleanly.
+    const ms = r > 0.95 ? 10 + Math.floor(rand() * 7) : 2 + Math.floor(rand() * 5)
+    return new Promise(resolve => setTimeout(resolve, ms))
+  }
+  const remote = {
+    async getMany(stream, ids) {
+      getManyCalls++
+      if (simulateDelay) await rpcDelay()
+      return backing.getMany(stream, ids)
+    },
+    async commit(stream, entries) {
+      commitCalls++
+      if (simulateDelay) await rpcDelay()
+      return backing.commit(stream, entries)
+    },
+  }
+  const flow = await openFlow({policy, store, asyncIdentityIndex: remote, checkpointEvery, maxIdentityEntries: 0})
+  const latencies = []
+  let checks = 0
+  let unknown = 0
+  let peakHeap = 0
+  const started = process.hrtime.bigint()
+  let seq = 0
+  for (let b = 0; b < batches; b++) {
+    const list = []
+    for (let i = 0; i < batchSize; i++) {
+      // Non-monotonic random-like string IDs that defeat the max-id horizon without an index.
+      const tag = Math.floor(rand() * 0xffffff).toString(16).padStart(6, '0')
+      list.push({id: `r-${tag}-${seq}`, stream: 'bench', step: CYCLE[seq % 4], seq})
+      seq++
+    }
+    const t0 = process.hrtime.bigint()
+    const {report} = await flow.append(list)
+    const elapsed = Number(process.hrtime.bigint() - t0) / 1e6
+    latencies.push(elapsed)
+    checks += report.checks.length
+    for (const c of report.checks) if (c.status === 'unknown') unknown++
+    const heap = process.memoryUsage().heapUsed
+    if (heap > peakHeap) peakHeap = heap
+  }
+  const totalMs = Math.round(Number(process.hrtime.bigint() - started) / 1e6)
+  const sorted = [...latencies].sort((a, b) => a - b)
+  const round1 = n => Math.round(n * 10) / 10
+  return {
+    seed,
+    events: batches * batchSize,
+    batches,
+    batchSize,
+    getManyCalls,
+    commitCalls,
+    callsPerBatch: round1((getManyCalls + commitCalls) / batches),
+    checks,
+    unknown,
+    ms: totalMs,
+    p50Ms: round1(percentile(sorted, 0.5)),
+    p95Ms: round1(percentile(sorted, 0.95)),
+    maxMs: round1(sorted[sorted.length - 1]),
+    peakHeapMiB: round1(peakHeap / 1048576),
+    finalSnapshotBytes: encodedLength(flow.snapshot),
+  }
 }
 
 // FL-09: one stream through openFlow and the file store. Events are made per batch and dropped, so
@@ -101,7 +185,79 @@ async function durable(total, {batch = 1000, gapEvery = 11, crashEvery = 0, boun
   }
 }
 
+// FL-09/FL-13: host that opens the flow per user action with small batches of 1 to 3 events.
+async function openPerAction({eventsTotal = 20000, checkpointEvery = 1, maxIdentityEntries = 0, mode = 'sync', seed = 14001} = {}) {
+  const rand = mulberry32(seed)
+  const store = createMemoryStore()
+  const syncRecords = new Map()
+  const syncIndex = {
+    get: (stream, id) => syncRecords.get(`${stream} ${typeof id} ${id}`),
+    set: (stream, id, record) => { syncRecords.set(`${stream} ${typeof id} ${id}`, record) },
+  }
+  const asyncIndex = createMemoryAsyncIdentityIndex()
+  const indexOpts = mode === 'async' ? {asyncIdentityIndex: asyncIndex} : mode === 'sync' ? {identityIndex: syncIndex} : {}
+  const openMs = []
+  const appendMs = []
+  let seq = 0
+  let actions = 0
+  let maxSnapshotBytes = 0
+  const started = process.hrtime.bigint()
+  while (seq < eventsTotal) {
+    const size = Math.min(eventsTotal - seq, 1 + Math.floor(rand() * 3))
+    const list = []
+    for (let i = 0; i < size; i++) {
+      list.push({id: `e-${seq}`, stream: 'bench', step: CYCLE[seq % 4], seq})
+      seq++
+    }
+    const t0 = process.hrtime.bigint()
+    const flow = await openFlow({policy, store, checkpointEvery, maxIdentityEntries, ...indexOpts})
+    const t1 = process.hrtime.bigint()
+    await flow.append(list)
+    const t2 = process.hrtime.bigint()
+    openMs.push(Number(t1 - t0) / 1e6)
+    appendMs.push(Number(t2 - t1) / 1e6)
+    actions++
+    if (actions % 100 === 0 || seq >= eventsTotal) maxSnapshotBytes = Math.max(maxSnapshotBytes, encodedLength(flow.snapshot))
+  }
+  const totalMs = Math.round(Number(process.hrtime.bigint() - started) / 1e6)
+  const round2 = n => Math.round(n * 100) / 100
+  const sortedOpen = [...openMs].sort((a, b) => a - b)
+  const sortedAppend = [...appendMs].sort((a, b) => a - b)
+  const half = Math.floor(actions / 2)
+  const avg = arr => arr.reduce((a, b) => a + b, 0) / arr.length
+  return {
+    events: eventsTotal,
+    actions,
+    mode,
+    checkpointEvery,
+    maxIdentityEntries,
+    totalMs,
+    openP50Ms: round2(percentile(sortedOpen, 0.5)),
+    openP95Ms: round2(percentile(sortedOpen, 0.95)),
+    appendP50Ms: round2(percentile(sortedAppend, 0.5)),
+    appendP95Ms: round2(percentile(sortedAppend, 0.95)),
+    firstHalfAvgActionMs: round2(avg(openMs.slice(0, half)) + avg(appendMs.slice(0, half))),
+    secondHalfAvgActionMs: round2(avg(openMs.slice(half)) + avg(appendMs.slice(half))),
+    maxSnapshotBytes,
+  }
+}
+
 const scenarios = {
+  'open-per-action-20k-tuned-sync'() {
+    return openPerAction({eventsTotal: 20000, checkpointEvery: 1, maxIdentityEntries: 0, mode: 'sync'})
+  },
+  'open-per-action-20k-tuned-async'() {
+    return openPerAction({eventsTotal: 20000, checkpointEvery: 1, maxIdentityEntries: 0, mode: 'async'})
+  },
+  'open-per-action-600-defaults-sync'() {
+    return openPerAction({eventsTotal: 600, checkpointEvery: 64, maxIdentityEntries: 1024, mode: 'sync'})
+  },
+  'async-identity-index-remote'() {
+    return asyncIndexRemote({simulateDelay: true})
+  },
+  'async-identity-index-local'() {
+    return asyncIndexRemote({simulateDelay: false})
+  },
   'durable-1m-events'() {
     return durable(1000000, {bounds: {maxRanges: 256}})
   },

@@ -9,7 +9,7 @@
 //   {at}                                     a point in time: it shows neither work nor waiting
 import {fail, guard} from './errors.js'
 import {codeList, deepFreeze, isCode, isKey, isObject, isSeq, normalize, onlyKeys, own} from './input.js'
-import {latestWithin, parseRanges} from './ranges.js'
+import {anyAfter, latestWithin, parseRanges} from './ranges.js'
 
 const OPTION_KEYS = new Set(['scope', 'complete', 'expected', 'missing', 'maxWitnesses'])
 const TIMING = ['startedAt', 'endedAt', 'phase', 'at', 'work']
@@ -48,7 +48,8 @@ function unitsOf(trace, notes) {
   for (const event of trace) {
     const note = notes.get(event.id)
     const unit = {ref: {id: event.id, seq: event.seq}, step: event.step, seq: event.seq, last: event.seq,
-      actor: note.actor, start: note.startedAt, end: note.endedAt, point: note.phase === undefined && note.at !== undefined}
+      actor: note.actor, start: note.startedAt, end: note.endedAt, point: note.phase === undefined && note.at !== undefined,
+      pointAt: note.phase === undefined ? note.at : undefined, unpairedEnd: false}
     if (note.phase !== undefined) {
       const key = JSON.stringify([event.step, note.work])
       if (note.phase === 'end') {
@@ -65,6 +66,7 @@ function unitsOf(trace, notes) {
           continue
         }
         unit.end = note.at
+        unit.unpairedEnd = true
       } else {
         if (open.has(key)) fail('invalid timing') // the same work started twice
         unit.start = note.at
@@ -105,12 +107,17 @@ export function analyzeFlow(events, options) {
     for (const event of trace) if (latestWithin(ranges, event.seq, event.seq)) fail('event inside missing range')
     const {units, tally} = unitsOf(trace, notes)
     const hides = (low, high) => !complete || latestWithin(ranges, low + 1, high - 1) !== null
-    const moves = units.slice(1).map((to, i) => ({from: units[i], to, uncertain: hides(units[i].seq, to.seq)}))
+    for (const unit of units) unit.uncertainStart = unit.unpairedEnd && hides(-1, unit.seq)
+    const moves = units.slice(1).map((to, i) => ({
+      from: units[i],
+      to,
+      uncertain: hides(units[i].seq, to.seq) || units[i].uncertainStart || to.uncertainStart,
+    }))
     const some = list => list.slice(0, maxWitnesses)
     const pair = ({from, to}) => ({from: from.ref, to: to.ref})
 
     const handoffs = measureHandoffs(moves, some, pair)
-    const rework = measureRework(units, moves, hides, some)
+    const rework = measureRework(units, moves, hides, seq => !complete || anyAfter(ranges, seq), some)
     const time = measureTime(units, tally, complete, ranges, some)
     const {hypotheses, abstained} = correlate(moves, rework.returns, time.waits, some, pair)
     return deepFreeze({
@@ -185,7 +192,8 @@ function measureSkipped(units, expected, hides, limit) {
     if (to === undefined) continue
     if (to > index) of++
     if (to > index + 1) {
-      const uncertain = hides(previous === null ? -1 : previous.seq, unit.seq)
+      const uncertain = hides(previous === null ? -1 : previous.seq, unit.seq) ||
+        (previous !== null && previous.uncertainStart) || unit.uncertainStart
       passed.add(index + 1, to)
       if (uncertain) doubtful.add(index + 1, to)
       for (let i = open(index + 1); i < to; i = open(i + 1)) {
@@ -209,27 +217,41 @@ function measureSkipped(units, expected, hides, limit) {
 
 // Rework: a step is done again after another step came in between. A step that starts again while any
 // earlier piece of it is still open, by sequence or by time, is parallel work. When an earlier piece
-// has no end, or across a gap, it is only possible.
+// has no end, the later piece has no start, or across a gap, it is only possible.
 const BETWEEN = 8
-function measureRework(units, moves, hides, some) {
+function measureRework(units, moves, hides, hidesAfter, some) {
   const known = new Map() // per step: the latest activity, and how far the earlier ones reach
+  const lastUnpairedEnd = new Map() // per step: highest unit index of an unpaired end event
+  const provenPrefix = new Int32Array(units.length + 1)
+  units.forEach((unit, i) => {
+    if (unit.unpairedEnd) lastUnpairedEnd.set(unit.step, i)
+    provenPrefix[i + 1] = provenPrefix[i] + (unit.unpairedEnd ? 0 : 1)
+  })
   const steps = new Map()
   const returns = new Set()
   let possible = 0
   units.forEach((unit, i) => {
     const before = known.get(unit.step)
-    known.set(unit.step, {at: i, last: Math.max(before?.last ?? -1, unit.last), end: Math.max(before?.end ?? -1, unit.timed ? unit.end : -1),
+    known.set(unit.step, {at: i, last: Math.max(before?.last ?? -1, unit.last), end: Math.max(before?.end ?? -1, unit.end ?? -1),
       open: unit.open || before?.open === true})
-    if (before === undefined || before.last > unit.seq || (unit.timed && before.end > unit.start)) return
+    const earliest = unit.start ?? unit.pointAt ?? unit.end
+    if (before === undefined || before.last > unit.seq || (earliest !== undefined && before.end > earliest)) return
     const {at} = before
     const earlier = units[at]
-    if (before.open) possible++
-    else if (at < i - 1) {
-      returns.add(unit)
-      if (!steps.has(unit.step)) steps.set(unit.step, [])
-      steps.get(unit.step).push({first: earlier.ref, again: unit.ref, activitiesBetween: i - at - 1,
-        between: [...new Set(units.slice(at + 1, Math.min(i, at + 1 + BETWEEN)).map(u => u.step))]})
-    } else if (hides(earlier.seq, unit.seq)) possible++
+    const unstarted = unit.uncertainStart || (unit.start === undefined && (unit.end !== undefined || before.end >= 0))
+    const hiddenOverlap =
+      (hides(-1, unit.seq) && (earliest !== undefined || (lastUnpairedEnd.get(unit.step) ?? -1) > i || hidesAfter(unit.seq))) ||
+      (at < i - 1 && hides(units[i - 1].seq, unit.seq))
+    if (at < i - 1) {
+      const betweenProven = !hides(-1, earlier.seq) || provenPrefix[i] - provenPrefix[at + 1] > 0
+      if (before.open || unstarted || hiddenOverlap || !betweenProven) possible++
+      else {
+        returns.add(unit)
+        if (!steps.has(unit.step)) steps.set(unit.step, [])
+        steps.get(unit.step).push({first: earlier.ref, again: unit.ref, activitiesBetween: i - at - 1,
+          between: [...new Set(units.slice(at + 1, Math.min(i, at + 1 + BETWEEN)).map(u => u.step))]})
+      }
+    } else if (before.open || hides(earlier.seq, unit.seq)) possible++
   })
   return {returns, result: {status: 'measured', reason: null, total: returns.size, of: moves.length, possible,
     steps: [...steps].map(([step, cycles]) => ({step, count: cycles.length, witnesses: some(cycles)}))}}
@@ -249,17 +271,20 @@ function measureTime(units, tally, complete, ranges, some) {
   }
   const idle = []
   let active = 0
-  let work = 0
+  let overlap = 0
   let from = timed[0].start
   let latest = timed[0] // the interval that ends last so far
-  for (const unit of timed) {
+  for (let i = 1; i < timed.length; i++) {
+    const unit = timed[i]
     if (unit.start > latest.end) {
       active += latest.end - from
       idle.push({after: latest, before: unit, ms: unit.start - latest.end})
       from = unit.start
       latest = unit
-    } else if (unit.end > latest.end) latest = unit
-    work += unit.end - unit.start
+    } else {
+      overlap += Math.min(unit.end, latest.end) - unit.start
+      if (unit.end > latest.end) latest = unit
+    }
   }
   active += latest.end - from
   const total = idle.reduce((n, period) => n + period.ms, 0)
@@ -267,7 +292,7 @@ function measureTime(units, tally, complete, ranges, some) {
   return {waits: unseen === null ? idle : [], result: {
     status: unseen === null ? 'measured' : 'partial',
     reason: null, active, waiting: unseen === null ? total : null, waitingReason: unseen, unattributed: unseen === null ? 0 : total,
-    elapsed: latest.end - timed[0].start, overlap: work - active, of: denominators,
+    elapsed: latest.end - timed[0].start, overlap, of: denominators,
     idle: some([...idle].sort((a, b) => b.ms - a.ms)).map(({after, before, ms}) => ({after: after.endRef ?? after.ref, before: before.ref, ms}))}}
 }
 

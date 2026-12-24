@@ -1,11 +1,13 @@
 // Strict NodeNext consumer of the packed package. Copied into a clean temporary project by
 // scripts/consumer-check.mjs and type-checked there with tsc -p tsconfig.json (no emit).
 import {
-  FlowError, LIMITS, SNAPSHOT_VERSION, analyzeFlow, comparePolicies, createMemoryStore, createSnapshot, discover,
-  encodeReport, encodedLength, inspect, inspectWindow, normalizeRanges, openFlow, policyDigest, resumeInspect, rollbackTo,
+  FlowError, LIMITS, SNAPSHOT_VERSION, analyzeFlow, comparePolicies, createMemoryAsyncIdentityIndex, createMemoryStore,
+  createSnapshot, discover, encodeReport, encodedLength, inspect, inspectWindow, normalizeRanges, openFlow, policyDigest,
+  resumeInspect, rollbackTo,
 } from 'open-flow-discovery'
 import type {
-  ActivityEvent, AppendResult, Check, DurableFlow, Event, FlowAnalysis, FlowErrorCode, FlowStore, IdentityIndex, IdentityRecord, Key,
+  ActivityEvent, AppendOptions, AppendResult, AsyncIdentityAnswer, AsyncIdentityIndex, CancelSignal, Check, DurableFlow,
+  Event, FlowAnalysis, FlowErrorCode, FlowStore, FlowStoreWriteContext, IdentityEntry, IdentityIndex, IdentityRecord, Key,
   PolicyComparison, Report, Resumed, Rollback, SeqRange, Snapshot, SnapshotV1,
   WindowCheck, WindowPolicy, WindowReport,
 } from 'open-flow-discovery'
@@ -75,6 +77,38 @@ const run = async (store: FlowStore): Promise<string> => {
   return `${saved.batch} ${saved.replayed} ${flow.last?.report.checks.length ?? 0} ${flow.recovered.replayed} ${flow.snapshot.lastSeq}`
 }
 
+// FL-13: optional asynchronous batched identity index with timeout, signal and CAS context.
+const asyncIndex: AsyncIdentityIndex = createMemoryAsyncIdentityIndex()
+const casStore: FlowStore = {
+  load: async () => ({checkpoint: null, journal: []}),
+  append: async (_s: string, _r: string, ctx?: FlowStoreWriteContext) =>
+    (ctx && (ctx.expectedBatch < 0 || (ctx.expectedDigest === undefined && ctx.digest === '')) ? {conflict: true} : undefined),
+  checkpoint: async (_s: string, _t: string, ctx?: FlowStoreWriteContext) =>
+    (ctx && ctx.digest === '' ? {conflict: true} : undefined),
+}
+const manualContext: FlowStoreWriteContext = {batch: 1, expectedBatch: 0}
+void manualContext
+const cancelSignal: CancelSignal = {
+  aborted: false,
+  addEventListener: () => {},
+  removeEventListener: () => {},
+}
+const runAsync = async (): Promise<readonly AsyncIdentityAnswer[]> => {
+  const flow: DurableFlow = await openFlow({
+    policy,
+    store: casStore,
+    asyncIdentityIndex: asyncIndex,
+    indexTimeoutMs: 500,
+    signal: cancelSignal,
+  })
+  const appendOpts: AppendOptions = {missing, signal: cancelSignal}
+  await flow.append(events, appendOpts)
+  const entry: IdentityEntry = {id: 1, seq: 1, step: 'review'}
+  await asyncIndex.commit('build-7', [entry])
+  return asyncIndex.getMany('build-7', [1])
+}
+const concurrentCode: FlowErrorCode = 'ERR_CONCURRENT_WRITE'
+
 // FL-10: three timing forms, null where the events cannot answer.
 const activities: ActivityEvent[] = [
   {id: 1, stream: 'build-7', step: 'review', seq: 1, actor: 'ana', startedAt: 0, endedAt: 5},
@@ -121,6 +155,10 @@ const unpaired: ActivityEvent = {id: 1, stream: 's', step: 'a', seq: 1, phase: '
 const half: FlowStore = {load: () => ({checkpoint: null, journal: []}), append: () => {}}
 // @ts-expect-error snapshot bounds are not batch options
 inspectWindow(events, policy, {maxIdentityEntries: 1})
+// @ts-expect-error cannot pass both identityIndex and asyncIdentityIndex
+openFlow({policy, store: hostStore, identityIndex: index, asyncIdentityIndex: asyncIndex})
+// @ts-expect-error AsyncIdentityIndex requires both getMany and commit
+openFlow({policy, store: hostStore, asyncIdentityIndex: {getMany: async () => []}})
 
 void [first, kinds, hidden, status, pending, version, constant, digest, text, size, ceiling, schemaVersion, wrong, v3,
-  doubted, lost, migrate, stores, run, waiting, labels, flipped, replayFrom, same, unpaired, half,   unversionedDigest]
+  doubted, lost, migrate, stores, run, runAsync, concurrentCode, waiting, labels, flipped, replayFrom, same, unpaired, half, unversionedDigest]

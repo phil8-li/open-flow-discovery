@@ -16,7 +16,7 @@ Install the tarball in an empty ESM project. Copy the package-name import exampl
 
 ## Test inventory
 
-`npm test` runs `node --test index.test.js "tests/*.test.js"`: 125 tests.
+`npm test` runs `node --test index.test.js "tests/*.test.js"`: 176 tests.
 
 | File | Tests | Scope |
 | --- | --- | --- |
@@ -25,10 +25,11 @@ Install the tarball in an empty ESM project. Copy the package-name import exampl
 | `tests/output.test.js` | 15 | FL-06 bounded output and the CLI. |
 | `tests/identity.test.js` | 21 | FL-08 replay identity, host index, v1 migration, range compaction, corrupted v2 snapshots. |
 | `tests/snapshot.test.js` | 16 | FL-07 snapshots and resume, snapshot validation order, error precedence against the batch. |
-| `tests/durable.test.js` | 14 | FL-09 crash points, delivery retries, damaged storage, the file store with real process kills, long runs. |
-| `tests/process.test.js` | 11 | FL-10 hand-computed example, abstention, uncertainty, hypotheses. |
+| `tests/durable.test.js` | 28 | FL-09 crash points, delivery retries, damaged storage and sealed header/body validation, file store invalid length prefixes and real process kills, append id/step validation before digest, write context state digests (`[snapshot, contentDigest, report, identity]`) and checkpoint CAS, two-argument `createMemoryStore` restore, non-regression and below-`lastBatch` guard, missing-row and pre-0.6.1 content-fallback checkpoint guards, batch-only context CAS, outer-transaction rollback H1/H2/H3 through later `submit`/`execute`, `confirmLastInStore` full committed-state verification across checkpoints, content digests, policy digests, recorded limits, `curBatch < last.batch`, holes, pre-checkpoint records, and same-snapshot report/identity collisions, reopened checkpoint `expectedDigest`, transactional recipe store and pre-0.6.1 `NULL`-digest upgrade (plus mixed 0.6.0/0.6.1 writers), late-arriving `signoff`/`approve`/`change` before and after reset, pre-check equivalence, plain/sync two-writer CAS, long runs. |
+| `tests/async-identity.test.js` | 29 | FL-13 batched `getMany`/`commit`, ordering, pre-commit anchor verification and coalesced recovery commit, strict answer validation (including non-anchor and batch-1 missing answers), detached index hole guard, deterministic conflicts, full FL-09 crash matrix across store and index writes, timeouts/signals (`<= 2^31 - 1`), two-writer CAS + conditional put (`{conflict: true}`), detached checkpoint preservation of uncommitted entries, confirmed anchors and `requiresComplete` across multiple reopens, emptied/replaced index sync/async parity, witness-free `complete: true` and prefilled witness bridges, detached append after failed async commit reattach, attach/detach sync differential (including non-rule steps), 0.5.0 error precedence, late attach without `complete` and held backfill, sealed corrupt uncommitted metadata rejection, `stateDigest` report/identity coverage with `maxIdentityEntries: 0`, batch parity, replay story. |
+| `tests/process.test.js` | 16 | FL-10 hand-computed example, abstention, uncertainty, hypotheses, partial-timing rework bounds, unpaired-end handoff/skipped uncertainty, lost-interval rework guard, incomplete untimed rework, `hiddenOverlap` and `betweenProven` safety guards, phase-pair/interval/mixed completion oracles, safe-integer overlap precision. |
 | `tests/policies.test.js` | 4 | FL-12 comparison and rollback. |
-| `tests/browser.test.js` | 5 | FL-11 and FL-12: module graph, SHA-256, demo bundle, demo files, demo server. |
+| `tests/browser.test.js` | 5 | FL-11 and FL-12/13: module graph, SHA-256, demo bundle (including async identity index), demo files, demo server. |
 | `tests/hardening.test.js` | 9 | Compatibility with 0.3.0, immutability, prototype safety (fields and array holes), `-0`, error trust boundary. |
 
 Fixtures: 16 positive cases with hand-computed reports and exit codes (`fixtures/positive/`), 14 negative cases with their error message (`fixtures/negative/`), and 2 golden snapshots in versions 1 and 2, whose digests were computed independently with `shasum -a 256` (`fixtures/snapshots/`). All are synthetic. Fixtures and tests are not packed.
@@ -70,9 +71,61 @@ Fixtures `positive/03` (the story), `positive/04` (late review) and `positive/07
 - Reject wrong snapshot versions, wrong policy versions and digests, cross-stream snapshots, stale events and ranges, and malformed snapshots. An exact replay of a retained event is a no-op.
 - No error message, stack or serialized error contains caller identifiers or source text.
 
+## Results for 0.6.1
+
+Run on 2026-12-24, macOS arm64, on clean-clone gate for Node.js 24 (`npm test`, `node example.mjs`, `node scripts/build-demo.mjs --check`, `npm pack`, `node scripts/consumer-check.mjs --typescript 5.8.3`, clean tree; Node 22.12.0 and 22 were run on the earlier 0.6.1 head, not re-run on this fix-3 head):
+
+- `npm test`: 176 tests, 176 pass.
+- `node example.mjs`: runs.
+- `node scripts/build-demo.mjs --check`: demo bundle current (`demo/vendor/open-flow-discovery.js`: 107,031 bytes).
+- `node scripts/consumer-check.mjs --typescript 5.8.3`: verified by the clean-clone Node 24 gate (40 packed files, relative links, README smoke, CLI, schemas, browser & file-store entries, strict NodeNext typecheck with `exactOptionalPropertyTypes`).
+- `scripts/browser-check.mjs`: passed on the prior 0.6.1 head in headless Chromium 138.0.7204.15 (39 passed, 0 failed; 110 axe states, 0 violations) and headless WebKit 18.5 (39 passed, 0 failed; 110 axe states, 0 violations); Firefox does not start on this macOS computer (`firefox-1487`, launch timeout). Not re-run on fix-3 (no `demo/` UI changes; `demo/vendor/open-flow-discovery.js` rebuilt from `browser.js`).
+- Independent completion oracles: 0 rework and 0 handoff violations across 60,000 phase-pair rounds (`03-analyze-completions.mjs`), 180,000 single-interval rounds across start/end/arbitrary recording orders (`05-analyze-min.mjs`), and 60,000 mixed interval + phase-pair + partial-timing + `complete: false` rounds (`03-analyze.mjs`, 59,284 non-empty streams).
+- Independent host attack & digest oracles: 1,500 random rollback-collision rounds with reused ids (`08-collision-more.mjs`) gave 0 `otherReport` and 0 `falseObserved`; 100 random healthy-retry rounds (`05-healthy-retry.mjs`, 1,107 retries across memory/nullable/file stores and none/sync/async/async-detach modes) gave 0 `refused`, 0 `different`, and 0 `stateMoved`; `09-min-red-tests.mjs` (3/3) passed.
+- Mutation checks: 28 of 28 killed (23/23 durable mutants in `src/durable.js` killed by `tests/durable.test.js` and `tests/async-identity.test.js`, and 5/5 rework mutants in `src/process.js` killed by `tests/process.test.js`, excluding slow crash and long-run tests).
+
+## Results for 0.6.0
+
+Run on 2026-12-23, macOS arm64, on clean-clone gates for Node.js 22.12.0, 22 and 24 (`npm ci`, `npm test`, `node example.mjs`, `node scripts/build-demo.mjs --check`, `npm pack`, `node scripts/consumer-check.mjs --typescript 5.8.3`, clean tree):
+
+- `npm test`: 152 tests, 152 pass.
+- `node example.mjs`: runs.
+- `node scripts/build-demo.mjs --check`: demo bundle current.
+- `node scripts/consumer-check.mjs --typescript 5.8.3`: passed (40 packed files, relative links, README smoke, CLI, schemas, browser & file-store entries, strict NodeNext typecheck with `exactOptionalPropertyTypes`).
+- `node --expose-gc scripts/bench.mjs async-identity-index-local` (Node.js 22.23.5): 3 trials, 2 calls per batch, 0 `unknown` checks, p50 0.3 ms, p95 0.7–0.8 ms, max 3.2–3.3 ms, peak heap 12.1–12.2 MiB, peak RSS 65 MiB, snapshot 763 bytes.
+- `node --expose-gc scripts/bench.mjs async-identity-index-remote` (Node.js 22.23.5): 3 trials, 2 calls per batch, 0 `unknown` checks, p50 10.5–10.9 ms, p95 18.3–20.0 ms, max 24.9–25.2 ms, peak heap 11.5 MiB, peak RSS 63–64 MiB, snapshot 763 bytes.
+
+### Demo in browsers
+
+`scripts/browser-check.mjs` drives the demo through `demo/serve.mjs`. It is checkout tooling, not packed, and not part of `npm test`. Playwright and axe-core stay outside the repository:
+
+~~~sh
+npm install --prefix /tmp/browsers playwright@1.53.0 axe-core@4.10.3
+(cd /tmp/browsers && npx playwright install chromium webkit)
+node scripts/browser-check.mjs --playwright /tmp/browsers --browsers chromium,webkit --shots /tmp/shots --out /tmp/browser-check.json
+~~~
+
+Exit code 1 means that a check failed, 2 wrong usage. [The browsers workflow](https://github.com/phil8-li/open-flow-discovery/blob/main/.github/workflows/browsers.yml) runs the same command on ubuntu-24.04, one job for each of Chromium, Firefox and WebKit.
+
+Run on 2026-12-23, macOS arm64, Playwright 1.53.0, axe-core 4.10.3-canary.344c65b (the build that the npm mirror of this computer had; the workflow uses 4.10.3), headless Chromium 138.0.7204.15 and headless WebKit 18.5: 39 checks passed and 0 failed in each browser, with 110 axe states in each browser and 0 violations (WCAG 2.0 to 2.2 A and AA, best practice).
+
+- Axe: every sample in every tab at 1280 px and at 320 px, and 15 more screens (after an edit, a rule in use and taken back, single timestamps, power off, recovered, an opened file, an invalid file and others), each in light and dark.
+- Keyboard: every kind of control that appears on an audited screen is reached with Tab and arrow keys and operated. Each stop has a focus ring of at least 2 px and is on the screen. In WebKit on macOS the key is Option+Tab.
+- Focus and announcements after each action that draws the page again, and after a valid file and six kinds of invalid file, from the header, the empty panel and the failure panel.
+- Every colored result has its words; the uncertain results of the sample with missing events are compared with the expected words on each tab.
+- No sideways scrolling at 390 and 320 px, also with long unbroken names from a file. No page error, no console error, and no request to another address, also none that the content policy stopped. The page works from disk.
+
+An announcement here means that text appeared in a live region that is in the page and not hidden. No screen reader was used. Axe marks some colors as "incomplete" when it cannot measure them; the output file lists them.
+
+Run on 2026-12-23, GitHub Actions, ubuntu-24.04, axe-core 4.10.3, run 51384813497: Chromium 138.0.7204.15, Firefox 139.0 and WebKit 18.5 each passed 39 of 39 checks, with 110 axe states and 0 violations. The first Linux run found a defect that only Firefox shows: the row of tabs was a Tab stop of its own, because it scrolls. The same check now also runs at 320 px.
+
+Not tested: Firefox on macOS and Windows. It does not start on the macOS computer used here (`firefox-1487`, launch timeout). Native Safari, assistive technology (VoiceOver, NVDA, JAWS), a real phone, browser zoom and forced colors were not tested.
+
+**Untested environments.** Baseline 0.5.0 passed GitHub Actions CI on `ubuntu-latest` on 2026-12-23 (`9efe062`). Version 0.6.0 was verified locally on macOS arm64. Windows was not tested. For browsers, see above.
+
 ## Results for 0.5.0
 
-Run on 2026-12-23, Linux x64, npm 10.9.8 and 11:
+Run on 2026-12-23, Linux x64, npm 10.9.8 and 11 (GitHub Actions push workflow passed on `ubuntu-latest` at `9efe062` on 2026-12-23):
 
 - `npm test`: 125 tests, 125 pass, on Node.js 22.12.0, 22.23.2 and 24.23.0, in 10 to 16 s.
 - `node example.mjs`: runs, with the FL-08 lines at the end.
@@ -80,19 +133,6 @@ Run on 2026-12-23, Linux x64, npm 10.9.8 and 11:
 - `npm pack --dry-run`: 40 files.
 - Mutation check: 33 hand-made changes to the logic of FL-08, FL-09, FL-10 and FL-12, one at a time. Six survived at first and led to new tests; now all are caught.
 - Three rounds of independent review with separate oracles: see the [handoff](HANDOFF.md#review-findings-for-fl-08).
-
-**Untested environments.** CI has not run for these branches. Windows and macOS were not run for 0.5.0. Firefox and Safari were not run.
-
-### Demo
-
-Driven with Playwright in headless Chromium 1255, outside the repository, from disk and through `demo/serve.mjs`:
-
-- Every sample, tab and state (empty, loading, failure, partial, success, recovery) in light and dark at 1280 px and in light at 390 px. axe-core with the WCAG 2.2 AA and best-practice rules found no violation. No horizontal overflow, no console error, no network request.
-- Simulate an edit, repair, undo. Arrow keys, Home and End on the timeline and the tabs. Focus moves to the selected event.
-- A rule put in use and rolled back. A crash before and after a save, then recovery to the same result.
-- Files: the repository example, invalid JSON, wrong shape, invalid rules, invalid ranges, markup as step names (shown as text), 12,000 events (the first 200 are drawn).
-
-Not checked: a screen reader, a real phone, zoom above 100 %.
 
 ## Results for 0.4.0
 

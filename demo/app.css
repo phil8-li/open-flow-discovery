@@ -10,6 +10,7 @@ body {
   background: var(--canvas);
   color: var(--foreground);
   font: 400 var(--type-body-sm-size)/var(--type-body-sm-leading) var(--font-sans);
+  overflow-wrap: anywhere; /* names from an opened file can be long, without a space */
 }
 h1, h2, h3, p, ul, ol, dl, dd { margin: 0; padding: 0; }
 ul, ol { list-style: none; }
@@ -21,7 +22,7 @@ button, select, input { font: inherit; color: inherit; }
 .sprite { position: absolute; }
 .muted { color: var(--muted-foreground); }
 .visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-:focus-visible, .visually-hidden:focus-visible + .button, label:has(+ .visually-hidden:focus-visible) {
+:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
@@ -84,7 +85,7 @@ footer { display: flex; align-items: center; justify-content: space-between; gap
 .unsure { color: var(--warning-text); }
 .none { color: var(--muted-foreground); }
 
-.tabs { display: flex; gap: 4px; margin: 20px 0 16px; border-bottom: 1px solid var(--border); overflow-x: auto; }
+.tabs { display: flex; gap: 4px; margin: 20px 0 16px; border-bottom: 1px solid var(--border); overflow: auto hidden; } /* tabindex -1 in the page: Firefox puts a box that scrolls in the Tab order */
 .tabs button { padding: 8px 12px 10px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: none; color: var(--muted-foreground); font-weight: 550; white-space: nowrap; cursor: pointer; border-radius: 6px 6px 0 0; }
 .tabs button:hover { color: var(--foreground); }
 .tabs button[aria-selected="true"] { color: var(--foreground); border-bottom-color: var(--foreground); }
@@ -147,7 +148,7 @@ pre { margin: 8px 0 0; padding: 12px; max-height: 300px; overflow: auto; border-
 
 /* Tables and figures */
 .table-wrap { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; }
+table { width: 100%; border-collapse: collapse; overflow-wrap: break-word; } /* scrolls instead of splitting its words */
 th, td { padding: 9px 12px 9px 0; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
 th { font-size: 12px; line-height: 16px; font-weight: 600; color: var(--muted-foreground); }
 tr:last-child td { border-bottom: 0; }

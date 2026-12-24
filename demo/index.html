@@ -55,19 +55,19 @@
     <div class="source">
       <label for="sample">History</label>
       <select id="sample"></select>
-      <label class="button quiet" for="file"><svg class="icon"><use href="#icon-folder-open"/></svg>Open a file</label>
-      <input id="file" type="file" accept="application/json,.json" class="visually-hidden">
+      <button id="open-file" class="button quiet" type="button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-folder-open"/></svg>Open a file</button>
+      <input id="file" type="file" accept="application/json,.json" hidden>
     </div>
   </header>
 
   <main id="main" tabindex="-1">
-    <section id="summary" class="summary" aria-live="polite" aria-atomic="true"></section>
+    <section id="summary" class="summary" aria-label="Result summary" aria-live="polite" aria-atomic="true"></section>
 
-    <div class="tabs" role="tablist" aria-label="Views">
-      <button role="tab" id="tab-timeline" aria-controls="view-timeline" aria-selected="true">Timeline</button>
-      <button role="tab" id="tab-rules" aria-controls="view-rules" aria-selected="false" tabindex="-1">Rule change</button>
-      <button role="tab" id="tab-time" aria-controls="view-time" aria-selected="false" tabindex="-1">Waiting and rework</button>
-      <button role="tab" id="tab-recovery" aria-controls="view-recovery" aria-selected="false" tabindex="-1">Recovery</button>
+    <div class="tabs" role="tablist" aria-label="Views" tabindex="-1">
+      <button type="button" role="tab" id="tab-timeline" aria-controls="view-timeline" aria-selected="true">Timeline</button>
+      <button type="button" role="tab" id="tab-rules" aria-controls="view-rules" aria-selected="false" tabindex="-1">Rule change</button>
+      <button type="button" role="tab" id="tab-time" aria-controls="view-time" aria-selected="false" tabindex="-1">Waiting and rework</button>
+      <button type="button" role="tab" id="tab-recovery" aria-controls="view-recovery" aria-selected="false" tabindex="-1">Recovery</button>
     </div>
 
     <section role="tabpanel" id="view-timeline" aria-labelledby="tab-timeline"></section>
@@ -78,7 +78,7 @@
 
   <footer>
     <p>Everything runs in this page. No data leaves your computer. The samples are made up.</p>
-    <button id="theme" class="button quiet" type="button"><svg class="icon"><use href="#icon-system-appearance"/></svg><span>Dark appearance</span></button>
+    <button id="theme" class="button quiet" type="button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-system-appearance"/></svg><span>Dark appearance</span></button>
   </footer>
 
   <noscript><p class="noscript">This page needs JavaScript to replay a history.</p></noscript>

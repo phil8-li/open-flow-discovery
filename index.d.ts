@@ -235,28 +235,130 @@ export function createSnapshot(policy: WindowPolicy, options?: SnapshotBounds): 
 export function resumeInspect(snapshot: Snapshot | SnapshotV1, events: readonly Event[], policy: WindowPolicy, options?: ResumeOptions): Resumed
 export function policyDigest(policy: WindowPolicy): string
 
-// ---- FL-09 durable recovery ------------------------------------------------------------------
+// ---- FL-09 durable recovery & FL-13 asynchronous identity index ------------------------------
+
+/** Minimal AbortSignal shape so declarations need neither DOM nor @types/node. */
+export type CancelSignal = {
+  readonly aborted: boolean
+  addEventListener(type: 'abort', listener: () => void, options?: {once?: boolean}): void
+  removeEventListener(type: 'abort', listener: () => void): void
+}
 
 /**
- * Host storage for one or more streams. Methods may return promises. One writer per stream.
- * append: after a crash the record is there whole or not at all. checkpoint: replace the text
- * atomically, then drop the journal; a crash between the two is safe.
+ * Batch context passed to FlowStore writes (FL-13 / 0.6.1).
+ * `openFlow` always supplies all four fields (`digest` and `expectedDigest` are optional in the
+ * type only for backwards compatibility with callers constructing contexts manually).
+ * - In `append`: `batch` is `lastBatch + 1`, `expectedBatch` is `lastBatch`, `digest` is the
+ *   SHA-256 hex digest of `[snapshot, contentDigest, report, identity]` at `batch`, and `expectedDigest` is the `digest` of
+ *   `expectedBatch` (`null` when `expectedBatch` is 0). Store `digest` with the journal record and
+ *   compare-and-set on both `(expectedBatch, expectedDigest)` so a stale writer after a rollback
+ *   cannot append onto another writer's history at the same batch number. When upgrading streams
+ *   written before 0.6.1 whose stored tip digest is NULL (`lastBatch > 0`), compare by
+ *   `expectedBatch` only for that write and store `digest` on the new row (never keep flows across
+ *   transactions while 0.6.0 writers or NULL tips remain; see docs/MIGRATION.md).
+ * - In `checkpoint`: `batch` is the batch being checkpointed, `digest` is the state digest at
+ *   `batch`, and `expectedBatch` / `expectedDigest` are the previous checkpoint batch and digest
+ *   known to this DurableFlow instance (not `lastBatch` / `lastDigest`). Do not compare
+ *   `expectedBatch` with `lastBatch`; refuse when `batch` is below the stored checkpoint or above
+ *   the last stored batch, when `batch > storedCheckpointBatch` has no journal row, OR when the
+ *   stored digest at `batch` (in the journal row for `batch`, or the stored checkpoint when `batch`
+ *   equals the stored checkpoint batch) is non-NULL and differs from `digest`. When the stored
+ *   digest at `batch` is NULL (pre-0.6.1 row/checkpoint), accept by batch number and store `digest`
+ *   as the new checkpoint digest.
+ */
+export type FlowStoreWriteContext = Readonly<{
+  batch: number
+  expectedBatch: number
+  digest?: string | undefined
+  expectedDigest?: string | null | undefined
+}>
+export type WriteOutcome = void | Readonly<{conflict?: boolean | undefined}>
+
+/**
+ * Host storage for one or more streams. Methods may return promises.
+ * Without a compare-and-set store, use one writer per stream (`createFileStore` is single-writer
+ * and ignores `context`).
+ * append: after a crash the record is there whole or not at all; for multi-writer and rollback
+ * safety, store context.digest with the row, compare-and-set on both context.expectedBatch and
+ * context.expectedDigest (falling back to expectedBatch alone when upgrading a pre-0.6.1 row or
+ * checkpoint whose stored digest is NULL), and reject with ERR_CONCURRENT_WRITE (or return {conflict: true}).
+ * checkpoint: never regress below the stored checkpoint; verify context.batch is between the stored
+ * checkpoint and last stored batch, that a journal row exists when context.batch > stored checkpoint,
+ * and that context.digest matches the stored digest at context.batch when non-NULL; replace the
+ * checkpoint text and stored checkpoint digest atomically, then drop journal records at or below
+ * context.batch while keeping newer journal records. Do not compare context.expectedBatch with the
+ * last stored batch.
  */
 export type FlowStore = {
   load(stream: string): StoredFlow | Promise<StoredFlow>
-  append(stream: string, record: string): void | Promise<void>
-  checkpoint(stream: string, text: string): void | Promise<void>
+  append(stream: string, record: string, context?: FlowStoreWriteContext): WriteOutcome | Promise<WriteOutcome>
+  checkpoint(stream: string, text: string, context?: FlowStoreWriteContext): WriteOutcome | Promise<WriteOutcome>
 }
 /** A plain object. A missing checkpoint with an empty journal is a new stream: a store must not lose one silently. */
 export type StoredFlow = {checkpoint: string | null; journal: readonly string[]}
+
+/** One accepted event entry committed to an identity index. */
+export type IdentityEntry = Readonly<{id: Key; seq: number; step: string}>
+/** One answer returned by AsyncIdentityIndex.getMany: record is null when the id is absent. */
+export type AsyncIdentityAnswer = Readonly<{id: Key; record: Readonly<IdentityRecord> | null}>
+/** Per-call cancellation context passed to AsyncIdentityIndex methods when a timeout or signal is active. */
+export type AsyncIdentityCallOptions = Readonly<{signal?: CancelSignal | undefined}>
+
+/**
+ * Optional asynchronous exact identity index for openFlow (FL-13). Methods may return promises.
+ * getMany: called once per batch (and at most once on openFlow recovery before committing pending
+ * entries to verify earlier confirmed anchors); must answer for every requested id exactly once, in any order.
+ * Missing, extra, duplicated or malformed answers fail with ERR_IDENTITY_INDEX and record nothing.
+ * commit: called after the journal append (and coalesced into one idempotent call on recovery); must apply
+ * entries atomically with conditional put (exact match is a no-op; conflict rejects with
+ * ERR_CONCURRENT_WRITE or returns {conflict: true} without mutating).
+ */
+export type AsyncIdentityIndex = {
+  getMany(
+    stream: string,
+    ids: readonly Key[],
+    options?: AsyncIdentityCallOptions,
+  ): readonly AsyncIdentityAnswer[] | Promise<readonly AsyncIdentityAnswer[]>
+  commit(
+    stream: string,
+    entries: readonly IdentityEntry[],
+    options?: AsyncIdentityCallOptions,
+  ): WriteOutcome | Promise<WriteOutcome>
+  /**
+   * true (an own property) attests that the index already holds, for every id accepted in the
+   * stream so far, the first event with that id, and no event that was rejected.
+   * When used to bridge a stream that already forgot events, keep passing `complete: true` on
+   * reopens until a checkpoint has been written with the index attached; before that checkpoint,
+   * recovery fails closed with ERR_IDENTITY_INDEX without it when no pre-existing witness exists.
+   */
+  complete?: boolean | undefined
+}
 
 export type OpenFlowOptions = SnapshotBounds & {
   policy: WindowPolicy
   store: FlowStore
   /** Write a checkpoint after this many journal records. Default 64. */
   checkpointEvery?: number | undefined
-  /** Used for new batches. Recovery uses the answers that were recorded, so it may change. */
-  identityIndex?: IdentityIndex | undefined
+  /** Positive integer timeout in milliseconds (1 to 2147483647, i.e. 2^31 - 1) for each asyncIdentityIndex call (FL-13). */
+  indexTimeoutMs?: number | undefined
+  /** Optional cancellation signal for openFlow recovery calls to asyncIdentityIndex (FL-13). */
+  signal?: CancelSignal | undefined
+} & (
+  | {
+    /** Used for new batches. Recovery uses the answers that were recorded, so it may change. */
+    identityIndex?: IdentityIndex | undefined
+    asyncIdentityIndex?: undefined
+  }
+  | {
+    identityIndex?: undefined
+    /** Asynchronous batched identity index for remote hosts (FL-13). Cannot be combined with identityIndex. */
+    asyncIdentityIndex?: AsyncIdentityIndex | undefined
+  }
+)
+
+export type AppendOptions = WindowOptions & {
+  /** Optional cancellation signal for this append's asyncIdentityIndex calls (FL-13). */
+  signal?: CancelSignal | undefined
 }
 
 /** `replayed`: this batch was already recorded; the report is the one it gave then. */
@@ -277,20 +379,32 @@ export type DurableFlow = Readonly<{
   /**
    * Evaluate a batch and return once it is durable. Await each call before the next, so that only one
    * batch can be in doubt after a crash. The same batch again (the same events in any order, with or
-   * without exact duplicates, ranges and limit) returns the same report; a different batch with the same events gives no checks for
-   * them. After 'storage failure' the flow refuses further calls: open it again, then repeat the batch.
+   * without exact duplicates, ranges and limit) rebuilds and verifies the committed state digest from
+   * the store up to `last.batch` before returning `replayed: true` (refusing a history whose
+   * state or answer differs with ERR_CONCURRENT_WRITE); a different batch
+   * with the same events gives no checks for them. After a write failure ('storage failure',
+   * 'identity index' on commit, or 'concurrent write'), the flow refuses further calls: open it
+   * again, then repeat the batch. If a host runs the store inside an outer transaction that rolls
+   * back after append resolved, this DurableFlow instance is stale: discard it, call openFlow
+   * again, then repeat the batch (reusing a stale instance against a store without digest CAS can
+   * lose a reset and yield a false 'observed').
    */
-  append(events: readonly Event[], options?: WindowOptions): Promise<AppendResult>
-  /** Write a checkpoint now. Does nothing when there is nothing new. */
+  append(events: readonly Event[], options?: AppendOptions): Promise<AppendResult>
+  /** Write a checkpoint now. Does nothing when there is nothing new. Never call on a flow whose outer transaction rolled back. */
   checkpoint(): Promise<void>
 }>
 
 export function openFlow(options: OpenFlowOptions): Promise<DurableFlow>
-/** In memory only: for tests, demos and as a reference for the contract. */
+/** In memory only: for tests, demos and as a reference for the FlowStore CAS contract. */
 export function createMemoryStore(): Readonly<{
   load(stream: string): Promise<StoredFlow>
-  append(stream: string, record: string): Promise<void>
-  checkpoint(stream: string, text: string): Promise<void>
+  append(stream: string, record: string, context?: FlowStoreWriteContext): Promise<void>
+  checkpoint(stream: string, text: string, context?: FlowStoreWriteContext): Promise<void>
+}>
+/** In memory only: for tests and as a reference for the AsyncIdentityIndex conditional-put contract (FL-13). */
+export function createMemoryAsyncIdentityIndex(): Readonly<{
+  getMany(stream: string, ids: readonly Key[]): Promise<readonly AsyncIdentityAnswer[]>
+  commit(stream: string, entries: readonly IdentityEntry[]): Promise<void>
 }>
 
 // ---- FL-10 process diagnostics ---------------------------------------------------------------
@@ -445,7 +559,7 @@ export type FlowErrorCode =
   | 'ERR_INVALID_SNAPSHOT' | 'ERR_SNAPSHOT_VERSION' | 'ERR_SNAPSHOT_STREAM' | 'ERR_POLICY_VERSION'
   | 'ERR_POLICY_DIGEST' | 'ERR_STALE_EVENT' | 'ERR_STALE_RANGE'
   | 'ERR_EXPIRED_EVENT' | 'ERR_IDENTITY_INDEX' | 'ERR_STORAGE' | 'ERR_CORRUPT_STORAGE'
-  | 'ERR_INVALID_TIMING' | 'ERR_POLICY_SCOPE' | 'ERR_NO_COMPATIBLE_SNAPSHOT'
+  | 'ERR_INVALID_TIMING' | 'ERR_POLICY_SCOPE' | 'ERR_NO_COMPATIBLE_SNAPSHOT' | 'ERR_CONCURRENT_WRITE'
 
 /** Every failure. The message is a fixed phrase and never contains caller input. */
 export class FlowError extends Error {

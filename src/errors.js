@@ -31,6 +31,7 @@ const CODES = new Map([
   ['invalid timing', 'ERR_INVALID_TIMING'],
   ['policy scope mismatch', 'ERR_POLICY_SCOPE'],
   ['no compatible snapshot', 'ERR_NO_COMPATIBLE_SNAPSHOT'],
+  ['concurrent write', 'ERR_CONCURRENT_WRITE'],
 ])
 
 export class FlowError extends Error {
