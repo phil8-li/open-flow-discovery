@@ -267,17 +267,20 @@ function measureTime(units, tally, complete, ranges, some) {
   }
   const idle = []
   let active = 0
-  let work = 0
+  let overlap = 0
   let from = timed[0].start
   let latest = timed[0] // the interval that ends last so far
-  for (const unit of timed) {
+  for (let i = 1; i < timed.length; i++) {
+    const unit = timed[i]
     if (unit.start > latest.end) {
       active += latest.end - from
       idle.push({after: latest, before: unit, ms: unit.start - latest.end})
       from = unit.start
       latest = unit
-    } else if (unit.end > latest.end) latest = unit
-    work += unit.end - unit.start
+    } else {
+      overlap += Math.min(unit.end, latest.end) - unit.start
+      if (unit.end > latest.end) latest = unit
+    }
   }
   active += latest.end - from
   const total = idle.reduce((n, period) => n + period.ms, 0)
@@ -285,7 +288,7 @@ function measureTime(units, tally, complete, ranges, some) {
   return {waits: unseen === null ? idle : [], result: {
     status: unseen === null ? 'measured' : 'partial',
     reason: null, active, waiting: unseen === null ? total : null, waitingReason: unseen, unattributed: unseen === null ? 0 : total,
-    elapsed: latest.end - timed[0].start, overlap: work - active, of: denominators,
+    elapsed: latest.end - timed[0].start, overlap, of: denominators,
     idle: some([...idle].sort((a, b) => b.ms - a.ms)).map(({after, before, ms}) => ({after: after.endRef ?? after.ref, before: before.ref, ms}))}}
 }
 
