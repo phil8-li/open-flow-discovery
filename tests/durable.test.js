@@ -630,6 +630,50 @@ test('host recipe: transactional SQL-like store rollback, late-arriving events a
   const real = await runInTx(lateAndReset)
   assert.deepEqual(plain(real.report.checks), plain(preCheck.checks.slice(-3)))
   assert.deepEqual(real.report.checks.map(c => c.status), ['observed', 'observed', 'observed'])
+
+  // H2 & H3 on the recipe store: rolled-back approve must NOT allow stale append or stale checkpoint
+  // to overwrite committed change; later execute after a clean reopen must be gap (never observed).
+  const h3Db = {checkpoint: null, checkpointBatch: 0, checkpointDigest: null, journal: []}
+  let active = h3Db
+  const liveStore = {
+    load: () => makeTxStore(active).load(),
+    append: (s, r, c) => makeTxStore(active).append(s, r, c),
+    checkpoint: (s, t, c) => makeTxStore(active).checkpoint(s, t, c),
+  }
+  const f3 = await openFlow({policy: wsPolicy, store: liveStore, checkpointEvery: 10})
+  await f3.append([ev(1, 'change', 0), ev(2, 'signoff', 1), ev(3, 'submit', 2)])
+  const tx3 = {
+    checkpoint: h3Db.checkpoint,
+    checkpointBatch: h3Db.checkpointBatch,
+    checkpointDigest: h3Db.checkpointDigest,
+    journal: [...h3Db.journal],
+  }
+  active = tx3
+  await f3.append([ev(4, 'approve', 3)])
+  active = h3Db // rollback
+  const w3 = await openFlow({policy: wsPolicy, store: liveStore, checkpointEvery: 10})
+  await w3.append([ev(5, 'change', 3)])
+  // Stale checkpoint (H3) must be refused.
+  await assert.rejects(f3.checkpoint(), {code: 'ERR_CONCURRENT_WRITE'})
+  // Stale append (H2) on a fresh rolled-back object must also be refused.
+  const f2 = await openFlow({policy: wsPolicy, store: liveStore, checkpointEvery: 10})
+  const tx2 = {
+    checkpoint: h3Db.checkpoint,
+    checkpointBatch: h3Db.checkpointBatch,
+    checkpointDigest: h3Db.checkpointDigest,
+    journal: [...h3Db.journal],
+  }
+  active = tx2
+  await f2.append([ev(8, 'signoff', 4), ev(9, 'submit', 5), ev(10, 'approve', 6)])
+  active = h3Db // rollback
+  const w2 = await openFlow({policy: wsPolicy, store: liveStore, checkpointEvery: 10})
+  await w2.append([ev(11, 'change', 4)])
+  await assert.rejects(f2.append([ev(12, 'execute', 7)]), {code: 'ERR_CONCURRENT_WRITE'})
+  // Clean reopen sees committed change@4 and later execute is gap.
+  const g3 = await openFlow({policy: wsPolicy, store: liveStore, checkpointEvery: 10})
+  assert.deepEqual(plain(g3.snapshot.last), {id: 11, step: 'change', seq: 4})
+  const exec3 = await g3.append([ev(12, 'execute', 7)])
+  assert.deepEqual(exec3.report.checks.map(c => c.status), ['gap'])
 })
 
 test('two concurrent writers without async index: one wins, loser gets ERR_CONCURRENT_WRITE and can reopen', async () => {
