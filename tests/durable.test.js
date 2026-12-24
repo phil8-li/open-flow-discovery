@@ -1568,4 +1568,40 @@ test('confirmLastInStore, openFlow and createMemoryStore remaining guards: polic
     assert.equal(cpCtxs[1].expectedBatch, 1)
     assert.equal(cpCtxs[1].expectedDigest, cpCtxs[0].digest)
   }
+
+  // 8. stateDigest must still cover snapshot: identical contentDigest, report, and identity at batch 3
+  // with different snapshot rule state (signoff vs recheck at batch 2) must refuse retry and next submit.
+  {
+    const makeTx = () => {
+      const base = createMemoryStore()
+      let buf = null
+      return {
+        begin() { buf = [] },
+        rollback() { buf = null },
+        load: async s => {
+          const l = await base.load(s)
+          return buf ? {checkpoint: l.checkpoint, journal: [...l.journal, ...buf]} : l
+        },
+        append: (s, r, c) => (buf ? void buf.push(r) : base.append(s, r, c)),
+        checkpoint: (s, t, c) => (buf ? undefined : base.checkpoint(s, t, c)),
+      }
+    }
+    const s = makeTx()
+    const fRetry = await openFlow({policy: wsPolicy, store: s})
+    await fRetry.append([ev(1, 'change', 0)])
+    const fNext = await openFlow({policy: wsPolicy, store: s})
+    for (const f of [fRetry, fNext]) {
+      s.begin()
+      await f.append([ev(2, 'signoff', 1)])
+      await f.append([ev(3, 'note', 2)])
+      s.rollback()
+    }
+    const w = await openFlow({policy: wsPolicy, store: s})
+    await w.append([ev(2, 'recheck', 1)])
+    const committed = await w.append([ev(3, 'note', 2)])
+    assert.deepEqual(plain(committed.report), plain(fRetry.last.report))
+    assert.deepEqual(plain(committed.identity), plain(fRetry.last.identity))
+    await assert.rejects(fRetry.append([ev(3, 'note', 2)]), {code: 'ERR_CONCURRENT_WRITE'})
+    await assert.rejects(fNext.append([ev(4, 'submit', 3)]), {code: 'ERR_CONCURRENT_WRITE'})
+  }
 })
