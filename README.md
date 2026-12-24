@@ -18,7 +18,7 @@ node example.mjs
 npm pack
 ~~~
 
-Install the resulting tarball in a separate ESM project with npm install /absolute/path/to/open-flow-discovery-0.6.0.tgz. Import using the package name. No npm registry availability is implied. In the repository, `node scripts/consumer-check.mjs --tsc <path to tsc>` does this in a temporary project, then runs the example below, the CLI and a strict TypeScript check from there.
+Install the resulting tarball in a separate ESM project with npm install /absolute/path/to/open-flow-discovery-0.6.1.tgz. Import using the package name. No npm registry availability is implied. In the repository, `node scripts/consumer-check.mjs --tsc <path to tsc>` does this in a temporary project, then runs the example below, the CLI and a strict TypeScript check from there.
 
 ~~~js
 import {inspect, inspectWindow, createSnapshot, resumeInspect, encodeReport} from 'open-flow-discovery'
@@ -92,7 +92,13 @@ if (flow.last) save(flow.last)                       // the last report, in case
 const {batch, report} = await flow.append(events)    // returns once the batch is on disk
 ~~~
 
-Await each `append`, repeat a batch until it returns, and store reports under their `batch` number. The same batch again gives the same report. The same batch means the same events, the same `missing` ranges and the same `maxChecks`: with another limit it is a new batch, and its events, already known, give no checks. After `ERR_STORAGE`, call `openFlow` again first.
+Await each `append`, repeat a batch until it returns, and store reports under their `batch` number. The same batch again gives the same report. The same batch means the same events, the same `missing` ranges and the same `maxChecks`: with another limit it is a new batch, and its events, already known, give no checks. After `ERR_STORAGE` or `ERR_CONCURRENT_WRITE`, call `openFlow` again first.
+
+**Transactional stores and rollbacks.** If your `FlowStore` writes inside an outer database transaction and that transaction rolls back after `append` resolved, discard the `DurableFlow` instance: its in-memory state holds the rolled-back batch. Call `openFlow` again against the committed store and repeat the batch. In `store.append`, compare-and-set on `context.expectedBatch` (the last recorded batch). In `store.checkpoint`, `context.expectedBatch` is the flow's previous checkpoint batch, not the last batch: refuse only when `context.batch` is below the stored checkpoint or above the last stored batch, and keep journal records above `context.batch`.
+
+**Opening per user action (small batches).** A host that calls `openFlow` for each action with batches of 1 to 3 events replays every uncheckpointed journal record on open. Pass an identity index with `maxIdentityEntries: 0` and a low `checkpointEvery` (such as `1`) to keep open time flat ([benchmarks](docs/BENCHMARKS.md#open-per-action-with-small-batches-1-to-3-events)).
+
+**Late-arriving events after a gap.** Sequence numbers already declared in `missing` cannot be filled retroactively (`ERR_EVENT_IN_MISSING_RANGE` / `ERR_STALE_EVENT`). Append late-arriving feed events as new events at sequence numbers above `lastSeq`; after a gap between a reset and a trigger, append an explicit reset and fresh confirmations to restore `observed` for the new cycle. To pre-check a proposed action before writing, call `inspectWindow` on your stored event list plus the proposed event and declared missing ranges.
 
 ### Where the time goes
 

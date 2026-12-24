@@ -13,7 +13,7 @@ See [requirements](REQUIREMENTS.md) for acceptance details and tests.
 | FL-10, process diagnostics | merged, 0.5.0 |
 | FL-11, replay demo | merged, 0.5.0; accessibility review fixes on `feat/fl-13-async-identity-index` |
 | FL-12, policy versions and browser entry | merged, 0.5.0 |
-| FL-13, asynchronous identity index | implemented, 0.6.0, branch `feat/fl-13-async-identity-index` |
+| FL-13, asynchronous identity index | implemented, 0.6.0, branch `feat/fl-13-async-identity-index`; host-review fixes in 0.6.1 on `feat/dr-flow-discovery` |
 
 Keep milestones independently reviewable. A release requires a clean packed consumer, test matrix, upstream license review and human approval. A later milestone must not silently change the previous contract.
 

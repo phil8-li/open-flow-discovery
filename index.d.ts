@@ -244,7 +244,16 @@ export type CancelSignal = {
   removeEventListener(type: 'abort', listener: () => void): void
 }
 
-/** Batch context passed to FlowStore writes for compare-and-set concurrency control (FL-13). */
+/**
+ * Batch context passed to FlowStore writes (FL-13).
+ * - In `append`: `batch` is the next batch number (`lastBatch + 1`) and `expectedBatch` is the
+ *   last recorded batch (`lastBatch`). Compare-and-set on `expectedBatch`.
+ * - In `checkpoint`: `batch` is the batch being checkpointed and `expectedBatch` is the previous
+ *   checkpoint batch known to this DurableFlow instance (not `lastBatch`). Do not compare
+ *   `expectedBatch` with `lastBatch` or reject because another process wrote an earlier checkpoint;
+ *   refuse only when `batch` is below the stored checkpoint or above the last stored batch (or
+ *   disagrees with the stored batch record).
+ */
 export type FlowStoreWriteContext = Readonly<{batch: number; expectedBatch: number}>
 export type WriteOutcome = void | Readonly<{conflict?: boolean | undefined}>
 
@@ -255,7 +264,9 @@ export type WriteOutcome = void | Readonly<{conflict?: boolean | undefined}>
  * append: after a crash the record is there whole or not at all; for multi-writer safety,
  * compare-and-set on context.expectedBatch and reject with ERR_CONCURRENT_WRITE (or return {conflict: true}).
  * checkpoint: replace the text atomically, then drop journal records at or below context.batch;
- * never regress the checkpoint or drop newer records.
+ * never regress the checkpoint below the stored checkpoint, never accept a checkpoint above the
+ * last stored batch, and never drop newer journal records. Do not compare context.expectedBatch
+ * with the last stored batch.
  */
 export type FlowStore = {
   load(stream: string): StoredFlow | Promise<StoredFlow>
@@ -277,7 +288,7 @@ export type AsyncIdentityCallOptions = Readonly<{signal?: CancelSignal | undefin
  * getMany: called once per batch (and at most once on openFlow recovery before committing pending
  * entries to verify earlier confirmed anchors); must answer for every requested id exactly once, in any order.
  * Missing, extra, duplicated or malformed answers fail with ERR_IDENTITY_INDEX and record nothing.
- * commit: called after the journal append (and replayed idempotently on recovery); must apply
+ * commit: called after the journal append (and coalesced into one idempotent call on recovery); must apply
  * entries atomically with conditional put (exact match is a no-op; conflict rejects with
  * ERR_CONCURRENT_WRITE or returns {conflict: true} without mutating).
  */
@@ -349,10 +360,12 @@ export type DurableFlow = Readonly<{
    * batch can be in doubt after a crash. The same batch again (the same events in any order, with or
    * without exact duplicates, ranges and limit) returns the same report; a different batch with the same events gives no checks for
    * them. After a write failure ('storage failure', 'identity index' on commit, or 'concurrent write'),
-   * the flow refuses further calls: open it again, then repeat the batch.
+   * the flow refuses further calls: open it again, then repeat the batch. If a host runs the store
+   * inside an outer transaction that rolls back after append resolved, this DurableFlow instance is
+   * invalid: discard it, call openFlow again, then repeat the batch.
    */
   append(events: readonly Event[], options?: AppendOptions): Promise<AppendResult>
-  /** Write a checkpoint now. Does nothing when there is nothing new. */
+  /** Write a checkpoint now. Does nothing when there is nothing new. Never call on a flow whose outer transaction rolled back. */
   checkpoint(): Promise<void>
 }>
 

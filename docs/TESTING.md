@@ -16,7 +16,7 @@ Install the tarball in an empty ESM project. Copy the package-name import exampl
 
 ## Test inventory
 
-`npm test` runs `node --test index.test.js "tests/*.test.js"`: 152 tests.
+`npm test` runs `node --test index.test.js "tests/*.test.js"`: 162 tests.
 
 | File | Tests | Scope |
 | --- | --- | --- |
@@ -25,9 +25,9 @@ Install the tarball in an empty ESM project. Copy the package-name import exampl
 | `tests/output.test.js` | 15 | FL-06 bounded output and the CLI. |
 | `tests/identity.test.js` | 21 | FL-08 replay identity, host index, v1 migration, range compaction, corrupted v2 snapshots. |
 | `tests/snapshot.test.js` | 16 | FL-07 snapshots and resume, snapshot validation order, error precedence against the batch. |
-| `tests/durable.test.js` | 14 | FL-09 crash points, delivery retries, damaged storage, the file store with real process kills, long runs. |
-| `tests/async-identity.test.js` | 27 | FL-13 batched `getMany`/`commit`, ordering and pre-commit anchor verification, strict answer validation, deterministic conflicts, full FL-09 crash matrix across store and index writes, timeouts/signals (`<= 2^31 - 1`), two-writer CAS + conditional put (`{conflict: true}`), detached checkpoint preservation of uncommitted entries, confirmed anchors and `requiresComplete` across multiple reopens, emptied/replaced index sync/async parity, witness-free `complete: true` and prefilled witness bridges, detached append after failed async commit reattach, attach/detach sync differential (including non-rule steps), 0.5.0 error precedence, late attach without `complete` and held backfill, sealed corrupt uncommitted metadata rejection, batch parity, replay story. |
-| `tests/process.test.js` | 11 | FL-10 hand-computed example, abstention, uncertainty, hypotheses. |
+| `tests/durable.test.js` | 20 | FL-09 crash points, delivery retries, damaged storage and sealed header/body validation, file store invalid length prefixes and real process kills, append id/step validation before digest, write context and checkpoint CAS, transactional rollback and late-arrival/pre-check recipes, plain/sync two-writer CAS, long runs. |
+| `tests/async-identity.test.js` | 28 | FL-13 batched `getMany`/`commit`, ordering, pre-commit anchor verification and coalesced recovery commit, strict answer validation (including non-anchor and batch-1 missing answers), detached index hole guard, deterministic conflicts, full FL-09 crash matrix across store and index writes, timeouts/signals (`<= 2^31 - 1`), two-writer CAS + conditional put (`{conflict: true}`), detached checkpoint preservation of uncommitted entries, confirmed anchors and `requiresComplete` across multiple reopens, emptied/replaced index sync/async parity, witness-free `complete: true` and prefilled witness bridges, detached append after failed async commit reattach, attach/detach sync differential (including non-rule steps), 0.5.0 error precedence, late attach without `complete` and held backfill, sealed corrupt uncommitted metadata rejection, batch parity, replay story. |
+| `tests/process.test.js` | 14 | FL-10 hand-computed example, abstention, uncertainty, hypotheses, partial-timing rework bounds, unpaired-end handoff/skipped uncertainty and completion oracle, safe-integer overlap precision. |
 | `tests/policies.test.js` | 4 | FL-12 comparison and rollback. |
 | `tests/browser.test.js` | 5 | FL-11 and FL-12/13: module graph, SHA-256, demo bundle (including async identity index), demo files, demo server. |
 | `tests/hardening.test.js` | 9 | Compatibility with 0.3.0, immutability, prototype safety (fields and array holes), `-0`, error trust boundary. |
@@ -70,6 +70,19 @@ Fixtures `positive/03` (the story), `positive/04` (late review) and `positive/07
 - A replayed id never makes a check `observed`, at any split, window size or id scheme. Damaged or foreign storage is refused.
 - Reject wrong snapshot versions, wrong policy versions and digests, cross-stream snapshots, stale events and ranges, and malformed snapshots. An exact replay of a retained event is a no-op.
 - No error message, stack or serialized error contains caller identifiers or source text.
+
+## Results for 0.6.1
+
+Run on 2026-12-24, macOS arm64, on clean-clone gates for Node.js 22.12.0, 22 and 24 (`npm test`, `node example.mjs`, `node scripts/build-demo.mjs --check`, `npm pack`, `node scripts/consumer-check.mjs --typescript 5.8.3`, clean tree):
+
+- `npm test`: 162 tests, 162 pass.
+- `node example.mjs`: runs.
+- `node scripts/build-demo.mjs --check`: demo bundle current.
+- `node scripts/consumer-check.mjs --typescript 5.8.3`: passed (40 packed files, relative links, README smoke, CLI, schemas, browser & file-store entries, strict NodeNext typecheck with `exactOptionalPropertyTypes`).
+- `scripts/browser-check.mjs`: passed in headless Chromium 138.0.7204.15 (39 passed, 0 failed; 110 axe states, 0 violations) and headless WebKit 18.5 (39 passed, 0 failed; 110 axe states, 0 violations). Firefox does not start on this macOS computer (`firefox-1487`, launch timeout) and was not run for 0.6.1.
+- Independent completion oracle (`03-analyze-completions.mjs`, 60,000 rounds): 0 rework violations, 0 handoff violations, 0 active/elapsed/waiting violations.
+- Independent host oracle (replay resurrection, outer tx rollback, two writers, missing ranges + late arrivals, pre-check equivalence, policy compare/rollback): all passed.
+- Rollback test (`0.6.1` -> `0.5.0`): verified clean rollback after checkpointing with healthy async index attached.
 
 ## Results for 0.6.0
 

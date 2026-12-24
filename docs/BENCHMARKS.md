@@ -2,6 +2,18 @@
 
 All inputs are synthetic. Times are single runs without warm-up, on a machine that also ran other work, so read them as orders of magnitude. Bytes and counts are deterministic.
 
+## Open per action with small batches (1 to 3 events)
+
+A host that calls `openFlow` on every user action with 1 to 3 events per batch replays every uncheckpointed journal record on open, checking the snapshot's identity window on each record. Measured on macOS arm64, Node.js 24.22.3, 2026-12-24 (`node scripts/bench.mjs <scenario>`, Mulberry32 `seed: 14001`, in-memory store and index):
+
+| Scenario | Events / actions | Settings | Total time | `openFlow` p50 / p95 | `append` p50 / p95 | Avg action (1st / 2nd half) | Max snapshot | Peak RSS |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `open-per-action-600-defaults-sync` | 600 / 298 | `checkpointEvery: 64`, `maxIdentityEntries: 1024`, sync index | 21,851 ms | 46.03 / 217.95 ms | 0.56 / 9.50 ms | 44.96 / 100.92 ms | 13,914 B | 134 MiB |
+| `open-per-action-20k-tuned-sync` | 20,000 / 10,015 | `checkpointEvery: 1`, `maxIdentityEntries: 0`, sync index | 33,814 ms | 0.15 / 3.82 ms | 0.26 / 8.49 ms | 3.78 / 2.93 ms | 807 B | 230 MiB |
+| `open-per-action-20k-tuned-async` | 20,000 / 10,015 | `checkpointEvery: 1`, `maxIdentityEntries: 0`, async index | 29,186 ms | 0.14 / 1.00 ms | 0.26 / 2.80 ms | 3.60 / 2.21 ms | 729 B | 228 MiB |
+
+With default bounds (`checkpointEvery: 64`, `maxIdentityEntries: 1024`), median open cost is ~300x higher because each open re-evaluates up to 63 journal records against a 1,024-entry identity window. For an open-per-action host, pair an identity index with `maxIdentityEntries: 0` and `checkpointEvery: 1` (or a small number): latency stays flat across 20,000 events and snapshot size stays under 1 KB.
+
 ## FL-13 asynchronous remote identity index
 
 10,000 events with random non-monotonic string IDs across 100 batches of 100 events, `maxIdentityEntries: 0`, `checkpointEvery: 16`, Mulberry32 (`seed: 13001`). Three trials per scenario on macOS arm64, Node.js 22.23.5, 2026-12-23 (bare Node baseline: 51 MiB peak RSS; raw JSONL in `evidence/fl-13/bench-r1-fixes.jsonl`).

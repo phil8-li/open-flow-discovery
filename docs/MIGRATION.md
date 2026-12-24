@@ -1,5 +1,22 @@
 # Migration
 
+## From 0.6.0 to 0.6.1
+
+- **`analyzeFlow` certainty fixes with partial timing and unpaired end events**:
+  - Proven time overlaps with partial bounds (open `startedAt` or `phase: 'start'`, end-only `endedAt` or unpaired `phase: 'end'`, or point `at` inside an earlier piece's known end) are now treated as parallel work (`rework.total` decreases where 0.6.0 invented rework).
+  - Unstarted later pieces (`endedAt` alone, unpaired `phase: 'end'`, or missing ranges straddling an activity or hiding an intervening start) now count under `rework.possible` instead of `rework.total`, `rework.steps`, and `handoff-rework`.
+  - Transitions, handoffs, and skipped steps touching an unpaired `phase: 'end'` activity when an earlier missing range or incomplete window could hold its start are now marked `uncertain` and left out of correlations.
+  - `time.overlap` is computed incrementally so large safe-integer timestamps no longer lose precision when total work exceeds `Number.MAX_SAFE_INTEGER`.
+  - **Rollback note**: `analyzeFlow` is stateless. If a downstream report compared totals against 0.5.0/0.6.0 output on logs with partial timing or unpaired end events, expect lower certain counts and higher `possible`/`uncertain` counts; reverting to 0.6.0 restores the old numbers, though those numbers over-claimed certainty where the data could not support it.
+- **`FlowStore` write context and rollback rules**:
+  - `FlowStoreWriteContext.expectedBatch` means the last recorded batch in `store.append` (`batch - 1`) and the flow object's previous checkpoint batch in `store.checkpoint` (not `lastBatch`). Stores must compare `expectedBatch` in `append`, and in `checkpoint` refuse only when `context.batch < storedCheckpointBatch || context.batch > storedLastBatch` (while keeping journal records with `batch > context.batch`). `createMemoryStore().checkpoint` now enforces `checkpointBatch <= batch <= lastBatch` and rejects a checkpoint whose `last.digest` disagrees with the stored journal record at `batch` (`ERR_CONCURRENT_WRITE`).
+  - If an outer host transaction rolls back after `flow.append` resolved inside it, discard the `DurableFlow` instance, call `openFlow` again, and repeat the batch.
+- **`openFlow` input, storage, and recovery hardening**:
+  - `openFlow.append` validates event `id` and `step` before digesting or matching `last.digest`: invalid events carrying `toJSON`, boxed primitives, BigInt, or cycles now fail with `ERR_INVALID_STREAM` instead of matching `replayed: true` or failing with `ERR_INVALID_INPUT` (sync/no-index paths keep 0.5.0 error precedence).
+  - `openFlow` recovery verifies the checkpoint header policy digest, exact checkpoint keys, a valid `last` record matching the checkpoint batch, and journal body structure (`ERR_CORRUPT_STORAGE` on mismatch). `createFileStore.load` rejects invalid length prefixes such as `"0 "` or `"05 abcde"` with `ERR_CORRUPT_STORAGE` without modifying the journal file.
+  - `openFlow` recovery with `asyncIdentityIndex` coalesces pending journal and carried entries into one deduplicated, sequence-ordered `commit` call instead of one `commit` per uncheckpointed batch.
+  - **Updated test assertion**: in `tests/async-identity.test.js`, test `FL-13: strict order is getMany once -> decide -> journal -> commit -> checkpoint; recovery skips getMany` (line 188) changed from `assert.deepEqual(trace2, ['getMany:1', 'commit:1', 'commit:1'])` (2 uncheckpointed batches) to `assert.deepEqual(trace2, ['getMany:1', 'commit:4'])` (3 uncheckpointed batches coalesced into one `commit` call).
+
 ## From 0.5 to 0.6
 
 All synchronous APIs (`discover`, `inspect`, `inspectWindow`, `normalizeRanges`, `encodeReport`, `encodedLength`, `createSnapshot`, `resumeInspect`, `policyDigest`, `analyzeFlow`, `comparePolicies`, `rollbackTo`), synchronous `identityIndex`, snapshot version 2, `createFileStore` and the CLI are byte-identical to 0.5.0.
@@ -9,6 +26,16 @@ All synchronous APIs (`discover`, `inspect`, `inspectWindow`, `normalizeRanges`,
 - **New error code**: `ERR_CONCURRENT_WRITE` (`concurrent write`) when a store CAS or conditional-put index rejects a losing concurrent writer. The losing `DurableFlow` instance stops and must be reopened with `openFlow`.
 - **Journal compatibility**: existing 0.5 journal and checkpoint records replay unchanged. Batches written with `asyncIdentityIndex` record `index.mode: "async"` so recovery replays journaled batches using their recorded answers without re-querying batch ids. Before recovery writes pending journal or carried entries to `asyncIdentityIndex`, it verifies earlier confirmed anchors in one `getMany` call and fails with `ERR_IDENTITY_INDEX` if the index was emptied or replaced. When a `complete: true` attestation bridges a forgotten history with no pre-existing journal witness, recovery requires `complete: true` on reopens until a checkpoint has been written with `asyncIdentityIndex` attached. If a host reopens detached and writes a checkpoint while async batches have unconfirmed commits, the checkpoint carries those uncommitted entries together with `confirmedIndexed` (the last confirmed anchor, or `null`) and `requiresComplete` (when applicable) across subsequent detached checkpoints and replays them on the next `openFlow` with `asyncIdentityIndex`.
 - **Updated test assertion (FL13-R2-01)**: in `tests/async-identity.test.js`, test `FL-13: strict order is getMany once -> decide -> journal -> commit -> checkpoint; recovery skips getMany`, line 161 changed from `assert.deepEqual(trace, ['load', 'commit:1'])` to `assert.deepEqual(trace, ['load', 'getMany:1', 'commit:1'])` because recovery now verifies the checkpoint's confirmed anchor in one `getMany` before committing pending journal entries (while still never re-querying recorded batch answers).
+
+### Rollback to 0.5.0
+
+A store with uncheckpointed `asyncIdentityIndex` journal records fails to open in 0.5.0 with `ERR_IDENTITY_INDEX`. A checkpoint carrying `uncommitted` entries (from a detached reopen after a failed async commit) is accepted by 0.5.0 and loses its `uncommitted` list at 0.5.0's next checkpoint, which later causes 0.6 with a healthy async index to fail with `ERR_IDENTITY_INDEX`. Neither case produces a false `observed` result.
+
+To roll back cleanly from 0.6.x to 0.5.0:
+
+1. While still on 0.6.x, open the flow with the healthy `asyncIdentityIndex` attached and call `await flow.checkpoint()` so the journal is empty and no `uncommitted` metadata remains in the checkpoint.
+2. Verify `store.load(stream)` has `journal.length === 0`.
+3. Open the store on 0.5.0 (or restore a backup taken before upgrading to 0.6.x).
 
 ## From 0.4 to 0.5
 

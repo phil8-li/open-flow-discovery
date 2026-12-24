@@ -1,6 +1,6 @@
 # Open Flow Discovery — engineering handoff
 
-**State:** version 0.6.0 on review branch `feat/fl-13-async-identity-index` (branched from `main` at `9efe062`, where 0.5.0 passed GitHub Actions CI on `ubuntu-latest` on 2026-12-23). FL-13 and the FL-11 demo accessibility fixes are not merged, tagged or released. Human review is required. No production readiness claim. Read [requirements](REQUIREMENTS.md), [architecture](ARCHITECTURE.md), [testing](TESTING.md) and [roadmap](ROADMAP.md).
+**State:** version 0.6.1 on review branch `feat/dr-flow-discovery` (stacked on 0.6.0 `cecc1d4` and `main` `9efe062`, where 0.5.0 passed GitHub Actions CI on `ubuntu-latest` on 2026-12-23). Not merged, tagged or released. Human review is required. No production readiness claim. Read [requirements](REQUIREMENTS.md), [architecture](ARCHITECTURE.md), [testing](TESTING.md) and [roadmap](ROADMAP.md).
 
 **Reproduce first:** clone the [repository](https://github.com/phil8-li/open-flow-discovery), run `npm test` and `node example.mjs`, then open `demo/index.html` and choose "Simulate an edit". Inspect [index.js](../index.js), [the types](../index.d.ts), [the core scan](../src/engine.js) and the [tests](https://github.com/phil8-li/open-flow-discovery/blob/main/tests). Compare with this scenario:
 
@@ -104,11 +104,22 @@ The demo review was only a set of outputs. `scripts/browser-check.mjs` now repea
 | FL11-B5 | "Start again" on the recovery tab was silent | It is announced |
 | FL11-B6 | After going back to a sample, the list still offered "Your file", which did nothing | The entry is removed with the file |
 
+## Host-review fixes (0.6.1)
+
+Two independent reviews attacked 0.6.0 (`cecc1d4`) from the view of a host keeping the flow store in its own SQL transaction, with completion oracles, hostile inputs, mutation checks, and browser audits. All confirmed findings were fixed with regression tests, oracle checks, benchmarks, and docs:
+
+| Area | Fix |
+| --- | --- |
+| `analyzeFlow` rework, handoffs, skipped steps, overlap (FL-10) | Used every known time bound (`start`, `at`, `end`) to detect parallel work; marked unstarted pieces (`endedAt` alone, unpaired `phase: 'end'`, straddling/hidden overlaps) as `possible` instead of certain rework; marked transitions, handoffs and skipped steps touching unpaired end events with earlier missing events as `uncertain` and excluded them from correlations; accumulated `overlap` incrementally for safe-integer precision. Verified 0 rework and 0 handoff violations across 60,000 completion-oracle rounds. |
+| `openFlow` input, sealed storage & recovery (FL-09/FL-13) | Validated event `id` and `step` before digesting or matching `last.digest` (preserving 0.5.0 sync/no-index error precedence); validated checkpoint header policy digest, exact keys, `last` record, and journal body structure (`ERR_CORRUPT_STORAGE`); coalesced pending recovery `asyncIdentityIndex.commit` calls into one deduplicated, sequence-ordered call; validated `createFileStore.load` length prefixes before end-of-file newline repair without mutating corrupt files. |
+| `FlowStore` contract, rollback & regression coverage (FL-09/FL-13) | Documented both meanings of `FlowStoreWriteContext.expectedBatch` (`append` vs `checkpoint`) and outer-transaction rollback invalidation; enforced `checkpointBatch <= batch <= lastBatch` and matching journal digest in `createMemoryStore.checkpoint`; added tested transactional store, late-arriving events, pre-check equivalence, plain/sync two-writer CAS, detached async index hole, and non-anchor missing `getMany` answer tests; added 0.6 -> 0.5.0 rollback guide and open-per-action small-batch benchmarks. |
+| Replay demo (FL-11) | Generated unique step names across repeated "Use the proposed rule" clicks; rendered paired `phase: 'start'|'end'` activities in time lanes without `NaN%`; mapped `ERR_RANGE_LIMIT` to the missing-ranges error message. Verified 39/39 checks and 110 axe states (0 violations) in headless Chromium 138 and WebKit 18.5. |
+
 ## Residual risks
 
 The full list is in the [architecture](ARCHITECTURE.md#residual-risks). In short:
 
-1. Baseline 0.5.0 passed GitHub Actions CI on `ubuntu-latest` (Node.js 22.12.0, 22, 24) on 2026-12-23. Version 0.6.0 was verified locally on macOS arm64 with Node.js 22.12.0, 22, 24 and headless Chromium 138 and WebKit 18.5 (`scripts/browser-check.mjs`). Firefox does not start on that Mac; Chromium, Firefox 139 and WebKit passed on Linux in `browsers.yml`. Windows, native Safari and assistive technology were not tested.
+1. Baseline 0.5.0 passed GitHub Actions CI on `ubuntu-latest` (Node.js 22.12.0, 22, 24) on 2026-12-23. Version 0.6.1 was verified locally on macOS arm64 with Node.js 22.12.0, 22 and 24 clean-clone gates and headless Chromium 138 and WebKit 18.5 (`scripts/browser-check.mjs`). Firefox does not start on this Mac; Chromium, Firefox 139 and WebKit passed on Linux for 0.6.0 in `browsers.yml`. Windows, native Safari and assistive technology were not tested.
 2. With random ids, more than 1,024 events and no index, later checks are `unknown`.
 3. An index that loses records makes their ids look new. Only the loss of the latest known event is noticed.
 4. The crash tests do not cover storage that loses confirmed data.

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.6.1 (unreleased)
+
+Fixed:
+
+- `analyzeFlow` (`measureRework`): use every known time bound (`unit.end` on end-only and unpaired end events, `unit.start` on open start events, and point `at` timestamps) so proven overlaps are treated as parallel work, not rework; count unstarted pieces (`endedAt` alone, unpaired `phase: 'end'`, or missing ranges straddling the activity / hiding an intervening start) as `possible` rather than certain rework (FL-10).
+- `analyzeFlow` (`moves`, `measureHandoffs`, `measureSkipped`, `correlate`): mark transitions, handoffs, and skipped steps touching an unpaired `phase: 'end'` activity as uncertain when an earlier missing range or incomplete window could hold its start, and leave those transitions out of correlations (FL-10).
+- `analyzeFlow` (`measureTime`): compute `overlap` incrementally while scanning intervals so safe-integer precision is preserved when total work exceeds `Number.MAX_SAFE_INTEGER` (FL-10).
+- `openFlow.append`: validate event `id` and `step` before calling `JSON.stringify` or matching `last.digest`, so invalid events carrying `toJSON`, boxed primitives, BigInt, or cycles always fail with `ERR_INVALID_STREAM` (while keeping 0.5.0 error precedence on sync/no-index paths) rather than returning `replayed: true` or `ERR_INVALID_INPUT` (FL-09/FL-13).
+- `openFlow` recovery: verify the checkpoint header policy digest against the compiled policy, enforce exact allowed keys and a valid `last` record matching the checkpoint batch, and validate sealed journal record bodies (`content`, `limits`, `index`) before dereferencing so damaged records always fail with `ERR_CORRUPT_STORAGE` (FL-09/FL-13).
+- `openFlow` recovery with `asyncIdentityIndex`: coalesce pending journal and carried commits into one deduplicated, sequence-ordered `commit` call during recovery instead of one RPC per uncheckpointed batch (FL-13).
+- `createFileStore.load`: validate the length prefix before the end-of-file newline repair branch so malformed prefixes such as `"0 "` or `"05 abcde"` fail with `ERR_CORRUPT_STORAGE` without modifying the journal file (FL-09).
+- `createMemoryStore.checkpoint`: refuse checkpoints above `lastBatch` or whose `last.digest` disagrees with the stored journal record at that batch with `ERR_CONCURRENT_WRITE` (FL-09/FL-13).
+- FL-11 demo: generate unique step names across repeated clicks of "Use the proposed rule"; support paired `phase: 'start'|'end'` activities in time lanes without `NaN%` styles; map `ERR_RANGE_LIMIT` to the missing-ranges error message in file open (FL-11).
+
+Documented and tested:
+
+- Clarified `FlowStoreWriteContext` meanings for `append` vs `checkpoint`, documented outer-transaction rollback invalidation and late-arriving event recipes, added tested transactional SQL-like store and two-writer plain/sync CAS tests, added missing regression tests for detached async index holes and non-anchor missing `getMany` answers, added a 0.6 -> 0.5.0 rollback guide, and added open-per-action small-batch benchmarks.
+
 ## 0.6.0 (unreleased)
 
 Added:

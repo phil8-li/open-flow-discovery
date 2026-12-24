@@ -185,7 +185,73 @@ async function durable(total, {batch = 1000, gapEvery = 11, crashEvery = 0, boun
   }
 }
 
+// FL-09/FL-13: host that opens the flow per user action with small batches of 1 to 3 events.
+async function openPerAction({eventsTotal = 20000, checkpointEvery = 1, maxIdentityEntries = 0, mode = 'sync', seed = 14001} = {}) {
+  const rand = mulberry32(seed)
+  const store = createMemoryStore()
+  const syncRecords = new Map()
+  const syncIndex = {
+    get: (stream, id) => syncRecords.get(`${stream} ${typeof id} ${id}`),
+    set: (stream, id, record) => { syncRecords.set(`${stream} ${typeof id} ${id}`, record) },
+  }
+  const asyncIndex = createMemoryAsyncIdentityIndex()
+  const indexOpts = mode === 'async' ? {asyncIdentityIndex: asyncIndex} : mode === 'sync' ? {identityIndex: syncIndex} : {}
+  const openMs = []
+  const appendMs = []
+  let seq = 0
+  let actions = 0
+  let maxSnapshotBytes = 0
+  const started = process.hrtime.bigint()
+  while (seq < eventsTotal) {
+    const size = Math.min(eventsTotal - seq, 1 + Math.floor(rand() * 3))
+    const list = []
+    for (let i = 0; i < size; i++) {
+      list.push({id: `e-${seq}`, stream: 'bench', step: CYCLE[seq % 4], seq})
+      seq++
+    }
+    const t0 = process.hrtime.bigint()
+    const flow = await openFlow({policy, store, checkpointEvery, maxIdentityEntries, ...indexOpts})
+    const t1 = process.hrtime.bigint()
+    await flow.append(list)
+    const t2 = process.hrtime.bigint()
+    openMs.push(Number(t1 - t0) / 1e6)
+    appendMs.push(Number(t2 - t1) / 1e6)
+    actions++
+    if (actions % 100 === 0 || seq >= eventsTotal) maxSnapshotBytes = Math.max(maxSnapshotBytes, encodedLength(flow.snapshot))
+  }
+  const totalMs = Math.round(Number(process.hrtime.bigint() - started) / 1e6)
+  const round2 = n => Math.round(n * 100) / 100
+  const sortedOpen = [...openMs].sort((a, b) => a - b)
+  const sortedAppend = [...appendMs].sort((a, b) => a - b)
+  const half = Math.floor(actions / 2)
+  const avg = arr => arr.reduce((a, b) => a + b, 0) / arr.length
+  return {
+    events: eventsTotal,
+    actions,
+    mode,
+    checkpointEvery,
+    maxIdentityEntries,
+    totalMs,
+    openP50Ms: round2(percentile(sortedOpen, 0.5)),
+    openP95Ms: round2(percentile(sortedOpen, 0.95)),
+    appendP50Ms: round2(percentile(sortedAppend, 0.5)),
+    appendP95Ms: round2(percentile(sortedAppend, 0.95)),
+    firstHalfAvgActionMs: round2(avg(openMs.slice(0, half)) + avg(appendMs.slice(0, half))),
+    secondHalfAvgActionMs: round2(avg(openMs.slice(half)) + avg(appendMs.slice(half))),
+    maxSnapshotBytes,
+  }
+}
+
 const scenarios = {
+  'open-per-action-20k-tuned-sync'() {
+    return openPerAction({eventsTotal: 20000, checkpointEvery: 1, maxIdentityEntries: 0, mode: 'sync'})
+  },
+  'open-per-action-20k-tuned-async'() {
+    return openPerAction({eventsTotal: 20000, checkpointEvery: 1, maxIdentityEntries: 0, mode: 'async'})
+  },
+  'open-per-action-600-defaults-sync'() {
+    return openPerAction({eventsTotal: 600, checkpointEvery: 64, maxIdentityEntries: 1024, mode: 'sync'})
+  },
   'async-identity-index-remote'() {
     return asyncIndexRemote({simulateDelay: true})
   },
