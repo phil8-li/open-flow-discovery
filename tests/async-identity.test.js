@@ -1795,3 +1795,93 @@ test('FL-13: stateDigest covers report and identity with asyncIdentityIndex and 
     }
   }
 })
+
+// A host store with one row for each batch, inside a transaction that can roll back. It follows the digest contract of the README.
+function transactionalStore() {
+  let db = {checkpoint: null, batch: 0, digest: null, rows: []}
+  let before = null
+  const tip = () => db.rows.at(-1) ?? {batch: db.batch, digest: db.digest}
+  return {
+    begin() { before = {...db, rows: [...db.rows]} },
+    rollback() { db = before },
+    load: () => ({checkpoint: db.checkpoint, journal: db.rows.map(row => row.text)}),
+    append(_stream, text, {batch, expectedBatch, digest, expectedDigest}) {
+      if (expectedBatch !== tip().batch || expectedDigest !== tip().digest) return {conflict: true}
+      db.rows = [...db.rows, {batch, digest, text}]
+    },
+    checkpoint(_stream, text, {batch, digest}) {
+      const stored = db.rows.find(row => row.batch === batch)?.digest ?? (batch === db.batch ? db.digest : undefined)
+      if (stored !== digest) return {conflict: true}
+      db = {checkpoint: text, batch, digest, rows: db.rows.filter(row => row.batch > batch)}
+    },
+  }
+}
+
+test('FL-13: a stale flow without its index never stores index entries of a rolled-back history', async () => {
+  const store = transactionalStore()
+  const known = new Map()
+  let down = false
+  const index = {
+    getMany: async (_stream, ids) => ids.map(id => ({id, record: known.get(id) ?? null})),
+    commit: async (_stream, entries) => {
+      if (down) throw new Error('the index is down')
+      for (const {id, seq, step} of entries) known.set(id, {seq, step})
+    },
+  }
+  const open = withIndex => openFlow({policy: gate, store, maxIdentityEntries: 0, ...(withIndex ? {asyncIdentityIndex: index} : {})})
+  // The batch is stored, and its commit to the index fails.
+  const storedWithoutIndex = async id => {
+    down = false
+    const flow = await open(true)
+    down = true
+    await assert.rejects(flow.append([ev(id, 'review', 1), ev(5, 'note', 2)]), {code: 'ERR_IDENTITY_INDEX'})
+  }
+  // Both histories end in the same state: a new review, and then an edit that ends it.
+  const last = [ev(8, 'review', 3), ev(9, 'edit', 4), ev(10, 'note', 5)]
+
+  await (await open(true)).append([ev(1, 'edit', 0)])
+  store.begin()
+  await storedWithoutIndex(2)
+  const stale = await open(false)
+  await stale.append(last)
+  store.rollback()
+  await storedWithoutIndex(3)
+  await (await open(false)).append(last)
+
+  await assert.rejects(stale.checkpoint(), {code: 'ERR_CONCURRENT_WRITE'})
+  down = false
+  // ID 3 was used at place 1. With the entries of the lost history it would count as a new review.
+  await assert.rejects((await open(true)).append([ev(3, 'review', 6)]), {code: 'ERR_CONFLICTING_REPLAY'})
+})
+
+test('FL-13: a flow without its index still writes its own entries with a checkpoint, more than once', async () => {
+  const store = transactionalStore()
+  const index = createMemoryAsyncIdentityIndex()
+  const open = withIndex => openFlow({policy: gate, store, maxIdentityEntries: 0, ...(withIndex ? {asyncIdentityIndex: index} : {})})
+  const flow = await open(true)
+  await flow.append([ev(1, 'edit', 0), ev(2, 'review', 1)])
+  const detached = await open(false)
+  for (const id of [3, 4, 5]) {
+    await detached.append([ev(id, 'note', id)])
+    await detached.checkpoint()
+  }
+  await assert.rejects((await open(true)).append([ev(2, 'review', 6)]), {code: 'ERR_CONFLICTING_REPLAY'})
+})
+
+test('FL-09: the state digest covers what is known about identity', async () => {
+  const store = transactionalStore()
+  const open = () => openFlow({policy: gate, store, maxIdentityEntries: 0})
+  const last = [ev(40, 'note', 3), ev(60, 'note', 4), ev(70, 'note', 5)]
+  const stale = await open()
+  await stale.append([ev(1, 'edit', 0)])
+  store.begin()
+  await stale.append([ev(50, 'note', 1), ev(5, 'note', 2)])
+  const lost = await stale.append(last)
+  store.rollback()
+  const other = await open()
+  await other.append([ev(3, 'note', 1), ev(5, 'note', 2)])
+  const stored = await other.append(last)
+  assert.deepEqual([stale.snapshot, lost.report], [other.snapshot, stored.report], 'only the identity differs')
+  assert.notDeepEqual(lost.identity, stored.identity)
+  await assert.rejects(stale.append(last), {code: 'ERR_CONCURRENT_WRITE'})
+})
