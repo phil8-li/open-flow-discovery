@@ -500,7 +500,12 @@
     const base = state.policy
     const edit = change => ({...base, version: typeof base.version === 'number' ? base.version + 1 : 'proposed', rules: base.rules.map(change)})
     const known = new Set(base.rules.flatMap(rule => [...rule.require, rule.before, rule.reset]))
-    const extra = known.has('legal check') ? 'second review' : 'legal check'
+    let extra = ['legal check', 'second review', 'audit check'].find(name => !known.has(name))
+    if (extra === undefined) {
+      let n = 1
+      while (known.has(`extra check ${n}`)) n++
+      extra = `extra check ${n}`
+    }
     return [
       {name: `Also require a ${extra}`, policy: edit(rule => ({...rule, require: [...rule.require, extra]}))},
       base.rules.some(r => r.reset) && {name: 'Do not start over after a change', policy: edit(({reset, ...rule}) => rule)},
@@ -511,6 +516,7 @@
     const view = $('view-rules')
     if (state.phase !== 'ready' || !result.report || !state.events.length) return view.replaceChildren(unavailable('A rule change can be tried when there is a history without errors.'))
     const options = proposals()
+    if (!options.length) return view.replaceChildren(unavailable('No rule change can be proposed for this history.'))
     const proposal = options[Math.min(state.proposal, options.length - 1)]
     const diff = flow.comparePolicies(state.events, state.policy, proposal.policy, {missing: state.missing})
     const lines = (rule, other, tag) => {
@@ -627,17 +633,38 @@
   }
 
   function lanes(events, time) {
-    const timed = events.filter(e => e.startedAt !== undefined && e.endedAt !== undefined)
+    const timed = []
+    const open = new Map()
+    for (const e of [...events].sort((a, b) => a.seq - b.seq)) {
+      if (e.startedAt !== undefined && e.endedAt !== undefined) {
+        timed.push({event: e, actor: e.actor ?? 'Unnamed', start: e.startedAt, end: e.endedAt})
+      } else if (e.phase === 'start' && e.at !== undefined && e.work !== undefined) {
+        open.set(JSON.stringify([e.step, e.work]), e)
+      } else if (e.phase === 'end' && e.at !== undefined && e.work !== undefined) {
+        const key = JSON.stringify([e.step, e.work])
+        const started = open.get(key)
+        if (started !== undefined) {
+          open.delete(key)
+          timed.push({event: started, actor: started.actor ?? e.actor ?? 'Unnamed', start: started.at, end: e.at})
+        }
+      }
+    }
     if (!timed.length || !time.elapsed) return null
-    const from = Math.min(...timed.map(e => e.startedAt))
+    const from = Math.min(...timed.map(t => t.start))
     const place = (start, end) => ({left: `${(start - from) / time.elapsed * 100}%`, width: `${(end - start) / time.elapsed * 100}%`})
-    const actors = [...new Set(timed.map(e => e.actor ?? 'Unnamed'))].slice(0, 12)
-    const last = timed.reduce((a, b) => (b.endedAt > a.endedAt ? b : a))
-    return h('div', {class: 'lanes', role: 'img', 'aria-label': `Work by ${list(actors)} from ${timeOf(timed[0])}. ${duration(time.active)} active, ${time.waiting === null ? 'waiting unknown' : `${duration(time.waiting)} waiting`}.`},
-      actors.flatMap(actor => [h('span', {}, actor), h('div', {class: 'lane'}, timed.filter(e => (e.actor ?? 'Unnamed') === actor).map(e => h('span', {class: 'bar', title: nameOf(e), style: place(e.startedAt, e.endedAt)})))]),
-      h('span', {}, 'Nobody'), h('div', {class: 'lane'}, time.idle.map(({after, before, ms}) => h('span', {class: 'idle', title: `${duration(ms)}, ${time.waiting === null ? 'cannot tell' : 'waiting'}`,
-        style: place(byId(after.id).endedAt, byId(before.id).startedAt)}, ms / time.elapsed > 0.11 ? h('span', {}, `${duration(ms)}${time.waiting === null ? '?' : ''}`) : null))),
-      h('span'), h('div', {class: 'axis'}, h('span', {}, timeOf(timed[0])), h('span', {}, timeOf({startedAt: last.endedAt}))))
+    const actors = [...new Set(timed.map(t => t.actor))].slice(0, 12)
+    const first = timed.reduce((a, b) => (b.start < a.start ? b : a))
+    const last = timed.reduce((a, b) => (b.end > a.end ? b : a))
+    const endOf = ref => { const e = byId(ref.id); return e?.endedAt ?? e?.at }
+    const startOf = ref => { const e = byId(ref.id); return e?.startedAt ?? e?.at }
+    return h('div', {class: 'lanes', role: 'img', 'aria-label': `Work by ${list(actors)} from ${timeOf({startedAt: first.start})}. ${duration(time.active)} active, ${time.waiting === null ? 'waiting unknown' : `${duration(time.waiting)} waiting`}.`},
+      actors.flatMap(actor => [h('span', {}, actor), h('div', {class: 'lane'}, timed.filter(t => t.actor === actor).map(t => h('span', {class: 'bar', title: nameOf(t.event), style: place(t.start, t.end)})))]),
+      h('span', {}, 'Nobody'), h('div', {class: 'lane'}, time.idle.map(({after, before, ms}) => {
+        const a = endOf(after), b = startOf(before)
+        return a === undefined || b === undefined ? null : h('span', {class: 'idle', title: `${duration(ms)}, ${time.waiting === null ? 'cannot tell' : 'waiting'}`,
+          style: place(a, b)}, ms / time.elapsed > 0.11 ? h('span', {}, `${duration(ms)}${time.waiting === null ? '?' : ''}`) : null)
+      })),
+      h('span'), h('div', {class: 'axis'}, h('span', {}, timeOf({startedAt: first.start})), h('span', {}, timeOf({startedAt: last.end}))))
   }
 
   // ---- Recovery -------------------------------------------------------------------------------
@@ -794,7 +821,7 @@
       evaluate()
       if (result.error && !state.events.every(e => typeof e.step === 'string' && Number.isSafeInteger(e.seq))) refuse('Some events have no step or no position in the order.')
     } catch (error) {
-      refuse(error instanceof SyntaxError ? 'It is not valid JSON.' : error?.code === 'ERR_INVALID_RANGE' ? 'The list of missing ranges is not valid.' : 'Its rules are not valid.')
+      refuse(error instanceof SyntaxError ? 'It is not valid JSON.' : (error?.code === 'ERR_INVALID_RANGE' || error?.code === 'ERR_RANGE_LIMIT') ? 'The list of missing ranges is not valid.' : 'Its rules are not valid.')
     } finally {
       render()
       const lost = opener && opener !== document.body && !opener.isConnected
