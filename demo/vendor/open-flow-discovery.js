@@ -1814,7 +1814,8 @@ function unitsOf(trace, notes) {
   for (const event of trace) {
     const note = notes.get(event.id)
     const unit = {ref: {id: event.id, seq: event.seq}, step: event.step, seq: event.seq, last: event.seq,
-      actor: note.actor, start: note.startedAt, end: note.endedAt, point: note.phase === undefined && note.at !== undefined}
+      actor: note.actor, start: note.startedAt, end: note.endedAt, point: note.phase === undefined && note.at !== undefined,
+      pointAt: note.phase === undefined ? note.at : undefined, unpairedEnd: false}
     if (note.phase !== undefined) {
       const key = JSON.stringify([event.step, note.work])
       if (note.phase === 'end') {
@@ -1830,6 +1831,7 @@ function unitsOf(trace, notes) {
           continue
         }
         unit.end = note.at
+        unit.unpairedEnd = true
       } else {
         if (open.has(key)) fail('invalid timing') // the same work started twice
         unit.start = note.at
@@ -1868,6 +1870,7 @@ function analyzeFlow(events, options) {
     for (const event of trace) if (latestWithin(ranges, event.seq, event.seq)) fail('event inside missing range')
     const {units, tally} = unitsOf(trace, notes)
     const hides = (low, high) => !complete || latestWithin(ranges, low + 1, high - 1) !== null
+    for (const unit of units) unit.uncertainStart = unit.unpairedEnd && hides(-1, unit.seq)
     const moves = units.slice(1).map((to, i) => ({from: units[i], to, uncertain: hides(units[i].seq, to.seq)}))
     const some = list => list.slice(0, maxWitnesses)
     const pair = ({from, to}) => ({from: from.ref, to: to.ref})
@@ -1969,18 +1972,24 @@ function measureRework(units, moves, hides, some) {
   let possible = 0
   units.forEach((unit, i) => {
     const before = known.get(unit.step)
-    known.set(unit.step, {at: i, last: Math.max(before?.last ?? -1, unit.last), end: Math.max(before?.end ?? -1, unit.timed ? unit.end : -1),
+    known.set(unit.step, {at: i, last: Math.max(before?.last ?? -1, unit.last), end: Math.max(before?.end ?? -1, unit.end ?? -1),
       open: unit.open || before?.open === true})
-    if (before === undefined || before.last > unit.seq || (unit.timed && before.end > unit.start)) return
+    const earliest = unit.start ?? unit.pointAt ?? unit.end
+    if (before === undefined || before.last > unit.seq || (earliest !== undefined && before.end > earliest)) return
     const {at} = before
     const earlier = units[at]
-    if (before.open) possible++
-    else if (at < i - 1) {
-      returns.add(unit)
-      if (!steps.has(unit.step)) steps.set(unit.step, [])
-      steps.get(unit.step).push({first: earlier.ref, again: unit.ref, activitiesBetween: i - at - 1,
-        between: [...new Set(units.slice(at + 1, Math.min(i, at + 1 + BETWEEN)).map(u => u.step))]})
-    } else if (hides(earlier.seq, unit.seq)) possible++
+    const unstarted = unit.uncertainStart || (unit.start === undefined && (unit.end !== undefined || before.end >= 0))
+    if (at < i - 1) {
+      const earlierCouldHavePredecessor = hides(-1, earlier.seq)
+      const betweenProven = units.slice(at + 1, i).some(u => !(u.unpairedEnd && earlierCouldHavePredecessor))
+      if (before.open || unstarted || !betweenProven) possible++
+      else {
+        returns.add(unit)
+        if (!steps.has(unit.step)) steps.set(unit.step, [])
+        steps.get(unit.step).push({first: earlier.ref, again: unit.ref, activitiesBetween: i - at - 1,
+          between: [...new Set(units.slice(at + 1, Math.min(i, at + 1 + BETWEEN)).map(u => u.step))]})
+      }
+    } else if (before.open || hides(earlier.seq, unit.seq)) possible++
   })
   return {returns, result: {status: 'measured', reason: null, total: returns.size, of: moves.length, possible,
     steps: [...steps].map(([step, cycles]) => ({step, count: cycles.length, witnesses: some(cycles)}))}}
