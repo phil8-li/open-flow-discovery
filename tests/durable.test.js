@@ -863,3 +863,101 @@ test('outer transaction rollback: stale flow object never causes false observed 
     assert.equal(exec.report.checks.at(-1).status, 'gap')
   }
 })
+
+test('host recipe: late signoff, approve and change events before and after an explicit reset', async () => {
+  const wsPolicy = {
+    scope: 'ws',
+    complete: true,
+    rules: [
+      {id: 'submit', before: 'submit', require: ['signoff'], reset: 'change'},
+      {id: 'approve', before: 'approve', require: ['submit'], reset: 'change'},
+      {id: 'execute', before: 'execute', require: ['approve'], reset: 'change'},
+    ],
+  }
+  const ev = (id, step, seq) => ({id, stream: 'ws', step, seq})
+  const startWithGap = async () => {
+    const flow = await openFlow({policy: wsPolicy, store: createMemoryStore()})
+    await flow.append([ev(1, 'change', 0)])
+    await flow.append([ev(4, 'note', 3)], {missing: [[1, 2]]})
+    return flow
+  }
+
+  // 1. Late signoff BEFORE explicit reset: gap keeps cycle unknown; reset clears it.
+  {
+    const f = await startWithGap()
+    const u = await f.append([ev(2, 'signoff', 4), ev(5, 'submit', 5)])
+    assert.deepEqual(u.report.checks.map(c => c.status), ['unknown'])
+    const gap = await f.append([ev(6, 'change', 6), ev(7, 'submit', 7)])
+    assert.deepEqual(gap.report.checks.map(c => c.status), ['gap'])
+    const ok = await f.append([ev(8, 'signoff', 8), ev(9, 'submit', 9)])
+    assert.deepEqual(ok.report.checks.map(c => c.status), ['observed'])
+  }
+
+  // 2. Late approve BEFORE explicit reset: gap keeps approve and execute unknown; reset clears it.
+  {
+    const f = await startWithGap()
+    const u = await f.append([ev(2, 'approve', 4), ev(5, 'execute', 5)])
+    assert.deepEqual(u.report.checks.map(c => [c.rule, c.status]), [['approve', 'unknown'], ['execute', 'unknown']])
+    const gap = await f.append([ev(6, 'change', 6), ev(7, 'execute', 7)])
+    assert.deepEqual(gap.report.checks.map(c => [c.rule, c.status]), [['execute', 'gap']])
+    const ok = await f.append([ev(8, 'signoff', 8), ev(9, 'submit', 9), ev(10, 'approve', 10), ev(11, 'execute', 11)])
+    assert.deepEqual(ok.report.checks.map(c => c.status), ['observed', 'observed', 'observed'])
+  }
+
+  // 3. Late change BEFORE explicit reset: acts as a reset requiring fresh confirmations.
+  {
+    const f = await startWithGap()
+    const gap = await f.append([ev(2, 'change', 4), ev(5, 'submit', 5)])
+    assert.deepEqual(gap.report.checks.map(c => c.status), ['gap'])
+    const ok = await f.append([ev(6, 'signoff', 6), ev(7, 'submit', 7)])
+    assert.deepEqual(ok.report.checks.map(c => c.status), ['observed'])
+  }
+
+  // 4. Late signoff AFTER explicit reset: record outside rules (A) or follow with another reset (B).
+  {
+    const fA = await startWithGap()
+    await fA.append([ev(7, 'change', 4)])
+    const gapA = await fA.append([ev(2, 'late-signoff', 5), ev(8, 'submit', 6)])
+    assert.deepEqual(gapA.report.checks.map(c => c.status), ['gap'])
+    const okA = await fA.append([ev(9, 'signoff', 7), ev(10, 'submit', 8)])
+    assert.deepEqual(okA.report.checks.map(c => c.status), ['observed'])
+
+    const fB = await startWithGap()
+    await fB.append([ev(7, 'change', 4)])
+    const gapB = await fB.append([ev(2, 'signoff', 5), ev(8, 'change', 6), ev(9, 'submit', 7)])
+    assert.deepEqual(gapB.report.checks.map(c => c.status), ['gap'])
+    const okB = await fB.append([ev(10, 'signoff', 8), ev(11, 'submit', 9)])
+    assert.deepEqual(okB.report.checks.map(c => c.status), ['observed'])
+  }
+
+  // 5. Late approve AFTER explicit reset: record outside rules (A) or follow with another reset (B).
+  {
+    const fA = await startWithGap()
+    await fA.append([ev(7, 'change', 4), ev(8, 'signoff', 5), ev(9, 'submit', 6)])
+    const gapA = await fA.append([ev(2, 'late-approve', 7), ev(10, 'execute', 8)])
+    assert.deepEqual(gapA.report.checks.map(c => c.status), ['gap'])
+    const okA = await fA.append([ev(11, 'approve', 9), ev(12, 'execute', 10)])
+    assert.deepEqual(okA.report.checks.map(c => c.status), ['observed', 'observed'])
+
+    const fB = await startWithGap()
+    await fB.append([ev(7, 'change', 4), ev(8, 'signoff', 5), ev(9, 'submit', 6)])
+    const gapB = await fB.append([ev(2, 'approve', 7), ev(10, 'change', 8), ev(11, 'execute', 9)])
+    assert.equal(gapB.report.checks.at(-1).rule, 'execute')
+    assert.equal(gapB.report.checks.at(-1).status, 'gap')
+    const okB = await fB.append([ev(12, 'signoff', 10), ev(13, 'submit', 11), ev(14, 'approve', 12), ev(15, 'execute', 13)])
+    assert.deepEqual(okB.report.checks.map(c => c.status), ['observed', 'observed', 'observed'])
+  }
+
+  // 6. Late change AFTER explicit reset: outside rules preserves the newer cycle; under 'change' resets it.
+  {
+    const fA = await startWithGap()
+    await fA.append([ev(7, 'change', 4), ev(8, 'signoff', 5), ev(9, 'submit', 6), ev(10, 'approve', 7)])
+    const okA = await fA.append([ev(2, 'late-change', 8), ev(11, 'execute', 9)])
+    assert.deepEqual(okA.report.checks.map(c => c.status), ['observed'])
+
+    const fB = await startWithGap()
+    await fB.append([ev(7, 'change', 4), ev(8, 'signoff', 5), ev(9, 'submit', 6), ev(10, 'approve', 7)])
+    const gapB = await fB.append([ev(2, 'change', 8), ev(11, 'execute', 9)])
+    assert.deepEqual(gapB.report.checks.map(c => c.status), ['gap'])
+  }
+})
