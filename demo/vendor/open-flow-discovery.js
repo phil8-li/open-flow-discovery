@@ -1843,10 +1843,17 @@ function createMemoryStore() {
       const state = of(stream)
       const number = isRecord(context) ? own(context, 'batch') : batchOf(text)
       if (typeof number === 'number') {
-        if (number < state.checkpointBatch) fail('concurrent write')
+        if (number < state.checkpointBatch || number > state.lastBatch) fail('concurrent write')
+        const match = state.journal.find(line => batchOf(line) === number)
+        if (match !== undefined && SEALED.test(match) && SEALED.test(text)) {
+          const jBody = unseal(JOURNAL, match).body
+          const cBody = unseal(CHECKPOINT, text).body
+          if (isRecord(jBody) && isRecord(cBody) && isRecord(own(cBody, 'last')) &&
+              own(cBody.last, 'digest') !== sha256(JSON.stringify(own(jBody, 'content'))))
+            fail('concurrent write')
+        }
         state.checkpoint = text
         state.checkpointBatch = number
-        if (number > state.lastBatch) state.lastBatch = number
         state.journal = state.journal.filter(line => {
           const n = batchOf(line)
           return n !== null && n > number
