@@ -482,3 +482,20 @@ test('openFlow rejects sealed checkpoints and journal records with malformed hea
     await assert.rejects(openState({checkpoint: null, journal: [line]}), {code: 'ERR_CORRUPT_STORAGE'})
   }
 })
+
+test('file store rejects invalid length prefixes without mutating the journal file', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'ofd-prefix-'))
+  try {
+    const stream = 's'
+    const journalPath = join(directory, `${sha256(stream)}.journal`)
+    for (const content of ['0 ', '05 abcde', 'abc']) {
+      writeFileSync(journalPath, content, 'utf8')
+      const store = createFileStore(directory)
+      await assert.rejects(store.load(stream), {code: 'ERR_CORRUPT_STORAGE'}, JSON.stringify(content))
+      await store.close()
+      assert.equal(readFileSync(journalPath, 'utf8'), content, `must not mutate ${JSON.stringify(content)}`)
+    }
+  } finally {
+    rmSync(directory, {recursive: true, force: true})
+  }
+})
