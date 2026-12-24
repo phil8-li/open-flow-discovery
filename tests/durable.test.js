@@ -577,21 +577,33 @@ const makeRecipeStore = tx => ({
   load: () => ({checkpoint: tx.checkpoint, journal: tx.journal.map(r => r.record)}),
   append(_, record, ctx) {
     const tip = recipeLastState(tx)
-    if (ctx && (ctx.expectedBatch !== tip.batch || ctx.expectedDigest !== tip.digest)) return {conflict: true}
-    tx.journal.push({batch: ctx.batch, digest: ctx.digest, record})
+    if (ctx) {
+      if (ctx.expectedBatch !== tip.batch) return {conflict: true}
+      // Pre-0.6.1 rows/checkpoints carry NULL digest; compare by batch number only for that one
+      // transition step, and when a 0.6.0 writer omits expectedDigest during a rolling upgrade.
+      const pre061Tip = tip.batch > 0 && tip.digest === null
+      if (!pre061Tip && ctx.expectedDigest !== undefined && ctx.expectedDigest !== tip.digest)
+        return {conflict: true}
+    }
+    const batch = ctx ? ctx.batch : Number(record.split(' ')[1])
+    tx.journal.push({batch, digest: ctx?.digest ?? null, record})
   },
   checkpoint(_, text, ctx) {
     const tip = recipeLastState(tx)
+    const batch = ctx ? ctx.batch : Number(text.split(' ')[1])
+    if (batch < tx.checkpointBatch) return {conflict: true}
     if (ctx) {
-      if (ctx.batch < tx.checkpointBatch || ctx.batch > tip.batch) return {conflict: true}
+      if (ctx.batch > tip.batch) return {conflict: true}
       const row = tx.journal.find(r => r.batch === ctx.batch)
-      const storedDigest = row ? row.digest : (ctx.batch === tx.checkpointBatch ? tx.checkpointDigest : undefined)
-      if (storedDigest === undefined || storedDigest !== ctx.digest) return {conflict: true}
+      if (ctx.batch > tx.checkpointBatch && !row) return {conflict: true}
+      const storedDigest = row ? row.digest : tx.checkpointDigest
+      if (storedDigest !== null && ctx.digest !== undefined && storedDigest !== ctx.digest)
+        return {conflict: true}
     }
     tx.checkpoint = text
-    tx.checkpointBatch = ctx.batch
-    tx.checkpointDigest = ctx.digest
-    tx.journal = tx.journal.filter(r => r.batch > ctx.batch)
+    tx.checkpointBatch = batch
+    tx.checkpointDigest = ctx?.digest ?? null
+    tx.journal = tx.journal.filter(r => r.batch > batch)
   },
 })
 
