@@ -49,6 +49,7 @@ const INVALID = {
   'no events': [json({policy: POLICY}), /It has no list of “events” or no “policy”\./],
   'wrong rules': [json({events: [], policy: {...POLICY, rules: 1}}), /Its rules are not valid\./],
   'wrong range': [json({events: [], policy: POLICY, missing: [[3, 1]]}), /The list of missing ranges is not valid\./],
+  'too many ranges': [json({events: [], policy: POLICY, missing: Array.from({length: 10001}, (_, i) => [i * 2, i * 2])}), /The list of missing ranges is not valid\./],
   'event without a step': [json({events: [{id: 1, stream: 'd', seq: 1}], policy: POLICY}), /Some events have no step or no position in the order\./],
   'more than 1 MB': [json(`"${'x'.repeat(1100000)}"`), /It is larger than 1 MB\./],
 }
@@ -423,6 +424,11 @@ async function run(name) {
     await lands(page, 'use', 'Return to version 1')
     await says(page, /^Continued from the state that version 1 had saved/)
     await audit(page, 'approved/rule taken back')
+    // Using the proposed rule repeatedly must always propose a fresh step name without crashing.
+    for (let step = 2; step <= 5; step++) {
+      await use(page, '#use')
+      await says(page, new RegExp(`^Version ${step} is in use\\.`))
+    }
     return menus.has('proposal') ? 'chosen by the script, not with a key' : 'chosen with a key'
   })
 
@@ -438,6 +444,26 @@ async function run(name) {
     await says(page, /Work and waiting/)
     await use(page, page.locator('#view-time .link').first())
     await until(page, 'focus should be on an event', () => document.activeElement.dataset.key !== undefined || document.activeElement.id)
+    // Paired start/end activities render valid work and idle lane percentages without NaN.
+    const paired = json({
+      policy: POLICY,
+      events: [
+        {id: 1, stream: 'd', step: 'review', seq: 1, actor: 'Ana', phase: 'start', at: 0, work: 'w1'},
+        {id: 2, stream: 'd', step: 'review', seq: 2, actor: 'Ana', phase: 'end', at: 60000, work: 'w1'},
+        {id: 3, stream: 'd', step: 'publish', seq: 3, actor: 'Ben', phase: 'start', at: 180000, work: 'w2'},
+        {id: 4, stream: 'd', step: 'publish', seq: 4, actor: 'Ben', phase: 'end', at: 240000, work: 'w2'},
+      ],
+    })
+    await give(page, '#open-file', paired)
+    await toView(page, 'time')
+    const laneStyles = await page.$$eval('#view-time .lanes .bar, #view-time .lanes .idle', nodes =>
+      nodes.map(n => ({cls: n.className, left: n.style.left, width: n.style.width})))
+    assert.equal(laneStyles.filter(x => x.cls === 'bar').length, 2)
+    assert.equal(laneStyles.filter(x => x.cls === 'idle').length, 1)
+    for (const item of laneStyles) {
+      assert.match(item.left, /^\d+(\.\d+)?%$/, `valid left style: ${JSON.stringify(item)}`)
+      assert.match(item.width, /^\d+(\.\d+)?%$/, `valid width style: ${JSON.stringify(item)}`)
+    }
   })
 
   await check('recovery: every crash and restart keeps focus and is announced', async () => {
