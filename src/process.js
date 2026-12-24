@@ -235,7 +235,8 @@ function measureRework(units, moves, hides, hidesAfter, some) {
     const {at} = before
     const earlier = units[at]
     const unstarted = unit.uncertainStart || (unit.start === undefined && (unit.end !== undefined || before.end >= 0))
-    const hiddenOverlap = (hides(-1, unit.seq) && ((lastUnpairedEnd.get(unit.step) ?? -1) > i || hidesAfter(unit.seq))) ||
+    const hiddenOverlap =
+      (hides(-1, unit.seq) && (earliest !== undefined || (lastUnpairedEnd.get(unit.step) ?? -1) > i || hidesAfter(unit.seq))) ||
       (at < i - 1 && hides(units[i - 1].seq, unit.seq))
     if (at < i - 1) {
       const earlierCouldHavePredecessor = hides(-1, earlier.seq)
