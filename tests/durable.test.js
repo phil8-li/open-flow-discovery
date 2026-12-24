@@ -6,8 +6,9 @@ import {appendFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {createMemoryAsyncIdentityIndex, createMemoryStore, createSnapshot, inspectWindow, openFlow, resumeInspect} from '../index.js'
+import {createMemoryAsyncIdentityIndex, createMemoryStore, createSnapshot, inspectWindow, openFlow, policyDigest, resumeInspect} from '../index.js'
 import {createFileStore} from '../file-store.js'
+import {sha256} from '../src/sha256.js'
 import {crashStore} from './support/crash-store.js'
 import {batches, makeBatches, policy} from './support/durable-input.js'
 
@@ -434,4 +435,50 @@ test('append validates event id and step before digesting or matching last batch
     flow.append([{id: 1, stream: 's', step: 'review', seq: 2}, {id: 1n, stream: 's', step: 'test', seq: 3}]),
     {code: 'ERR_CONFLICTING_REPLAY'},
   )
+})
+
+test('openFlow rejects sealed checkpoints and journal records with malformed headers, keys, last, or bodies', async () => {
+  const digest = policyDigest(policy)
+  const otherDigest = 'sha256:' + '0'.repeat(64)
+  const sealRecord = (tag, batch, pol, body) => {
+    const text = JSON.stringify(body)
+    return `${tag} ${batch} ${pol} ${sha256(`${tag} ${batch} ${pol} ${text}`)} ${text}`
+  }
+  const resumed = resumeInspect(createSnapshot(policy), [{id: 1, stream: 's', step: 'test', seq: 1}], policy)
+  const goodLast = {batch: 1, digest: 'a'.repeat(64), result: {report: resumed.report, identity: resumed.identity}}
+  const openState = state => openFlow({policy, store: {load: () => state, append() {}, checkpoint() {}}})
+
+  // Checkpoint header policy mismatch, malformed last, null last at batch >= 1, and extra keys.
+  const badCheckpoints = [
+    sealRecord('ofd-checkpoint-1', 1, otherDigest, {snapshot: resumed.snapshot, last: goodLast}),
+    sealRecord('ofd-checkpoint-1', 1, digest, {snapshot: resumed.snapshot, last: {}}),
+    sealRecord('ofd-checkpoint-1', 1, digest, {snapshot: resumed.snapshot, last: null}),
+    sealRecord('ofd-checkpoint-1', 1, digest, {snapshot: resumed.snapshot, last: {...goodLast, batch: 2}}),
+    sealRecord('ofd-checkpoint-1', 1, digest, {snapshot: resumed.snapshot, last: {...goodLast, digest: 'not-hex'}}),
+    sealRecord('ofd-checkpoint-1', 1, digest, {snapshot: resumed.snapshot, last: {...goodLast, result: {}}}),
+    sealRecord('ofd-checkpoint-1', 1, digest, {snapshot: resumed.snapshot, last: goodLast, extra: 1}),
+  ]
+  for (const checkpoint of badCheckpoints) {
+    await assert.rejects(openState({checkpoint, journal: []}), {code: 'ERR_CORRUPT_STORAGE'})
+  }
+
+  // Sealed journal records with malformed bodies must fail with ERR_CORRUPT_STORAGE (never ERR_INVALID_INPUT).
+  const goodContent = {events: [[1, 1, 'test']], missing: [], maxChecks: 100}
+  const goodLimits = {maxIdentityEntries: 1024, maxRanges: 10000}
+  const badJournals = [
+    null,
+    {},
+    {content: null, limits: goodLimits, index: null},
+    {content: goodContent, limits: null, index: null},
+    {content: goodContent, limits: {}, index: null},
+    {content: goodContent, limits: goodLimits, index: 'bad'},
+    {content: goodContent, limits: goodLimits, index: {complete: true, found: 'bad'}},
+    {content: goodContent, limits: goodLimits, index: {complete: true, found: [[1, 'bad', 'test']]}},
+    {content: {...goodContent, extra: 1}, limits: goodLimits, index: null},
+    {content: goodContent, limits: goodLimits, index: null, extra: 1},
+  ]
+  for (const body of badJournals) {
+    const line = sealRecord('ofd-journal-1', 1, digest, body)
+    await assert.rejects(openState({checkpoint: null, journal: [line]}), {code: 'ERR_CORRUPT_STORAGE'})
+  }
 })
