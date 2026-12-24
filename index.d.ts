@@ -249,12 +249,13 @@ export type CancelSignal = {
  * `openFlow` always supplies all four fields (`digest` and `expectedDigest` are optional in the
  * type only for backwards compatibility with callers constructing contexts manually).
  * - In `append`: `batch` is `lastBatch + 1`, `expectedBatch` is `lastBatch`, `digest` is the
- *   SHA-256 hex digest of the state at `batch`, and `expectedDigest` is the `digest` of
+ *   SHA-256 hex digest of `[snapshot, contentDigest, report, identity]` at `batch`, and `expectedDigest` is the `digest` of
  *   `expectedBatch` (`null` when `expectedBatch` is 0). Store `digest` with the journal record and
  *   compare-and-set on both `(expectedBatch, expectedDigest)` so a stale writer after a rollback
  *   cannot append onto another writer's history at the same batch number. When upgrading streams
  *   written before 0.6.1 whose stored tip digest is NULL (`lastBatch > 0`), compare by
- *   `expectedBatch` only for that one write and store `digest` on the new row (see docs/MIGRATION.md).
+ *   `expectedBatch` only for that write and store `digest` on the new row (never keep flows across
+ *   transactions while 0.6.0 writers or NULL tips remain; see docs/MIGRATION.md).
  * - In `checkpoint`: `batch` is the batch being checkpointed, `digest` is the state digest at
  *   `batch`, and `expectedBatch` / `expectedDigest` are the previous checkpoint batch and digest
  *   known to this DurableFlow instance (not `lastBatch` / `lastDigest`). Do not compare
