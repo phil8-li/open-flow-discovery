@@ -66,12 +66,13 @@ export function createFileStore(directory) {
           await handle.sync()
           break
         }
+        if (space < 0 || !/^[1-9][0-9]*$/.test(digits)) throw new FlowError('corrupt storage')
         // A whole record that lost only its newline was written: keep it, and end the line.
         if (end === bytes.length) {
           const handle = await journalOf(stream)
           await handle.appendFile('\n')
           await handle.datasync()
-        } else if (!/^[1-9][0-9]*$/.test(digits) || bytes[end] !== 10) throw new FlowError('corrupt storage')
+        } else if (bytes[end] !== 10) throw new FlowError('corrupt storage')
         journal.push(bytes.toString('utf8', start, end))
         at = end + 1
       }
