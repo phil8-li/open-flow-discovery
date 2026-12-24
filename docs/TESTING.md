@@ -16,7 +16,7 @@ Install the tarball in an empty ESM project. Copy the package-name import exampl
 
 ## Test inventory
 
-`npm test` runs `node --test index.test.js "tests/*.test.js"`: 167 tests.
+`npm test` runs `node --test index.test.js "tests/*.test.js"`: 170 tests.
 
 | File | Tests | Scope |
 | --- | --- | --- |
@@ -25,7 +25,7 @@ Install the tarball in an empty ESM project. Copy the package-name import exampl
 | `tests/output.test.js` | 15 | FL-06 bounded output and the CLI. |
 | `tests/identity.test.js` | 21 | FL-08 replay identity, host index, v1 migration, range compaction, corrupted v2 snapshots. |
 | `tests/snapshot.test.js` | 16 | FL-07 snapshots and resume, snapshot validation order, error precedence against the batch. |
-| `tests/durable.test.js` | 23 | FL-09 crash points, delivery retries, damaged storage and sealed header/body validation, file store invalid length prefixes and real process kills, append id/step validation before digest, write context state digests and checkpoint CAS, two-argument `createMemoryStore` restore, outer-transaction rollback H1/H2/H3 through later `submit`/`execute`, transactional recipe store, late-arriving `signoff`/`approve`/`change` before and after reset, pre-check equivalence, plain/sync two-writer CAS, long runs. |
+| `tests/durable.test.js` | 26 | FL-09 crash points, delivery retries, damaged storage and sealed header/body validation, file store invalid length prefixes and real process kills, append id/step validation before digest, write context state digests and checkpoint CAS, two-argument `createMemoryStore` restore and non-regression, missing-row and pre-0.6.1 content-fallback checkpoint guards, batch-only context CAS, outer-transaction rollback H1/H2/H3 through later `submit`/`execute`, `confirmLastInStore` full committed-state verification across checkpoints and content digests, transactional recipe store and pre-0.6.1 `NULL`-digest upgrade (plus mixed 0.6.0/0.6.1 writers), late-arriving `signoff`/`approve`/`change` before and after reset, pre-check equivalence, plain/sync two-writer CAS, long runs. |
 | `tests/async-identity.test.js` | 28 | FL-13 batched `getMany`/`commit`, ordering, pre-commit anchor verification and coalesced recovery commit, strict answer validation (including non-anchor and batch-1 missing answers), detached index hole guard, deterministic conflicts, full FL-09 crash matrix across store and index writes, timeouts/signals (`<= 2^31 - 1`), two-writer CAS + conditional put (`{conflict: true}`), detached checkpoint preservation of uncommitted entries, confirmed anchors and `requiresComplete` across multiple reopens, emptied/replaced index sync/async parity, witness-free `complete: true` and prefilled witness bridges, detached append after failed async commit reattach, attach/detach sync differential (including non-rule steps), 0.5.0 error precedence, late attach without `complete` and held backfill, sealed corrupt uncommitted metadata rejection, batch parity, replay story. |
 | `tests/process.test.js` | 16 | FL-10 hand-computed example, abstention, uncertainty, hypotheses, partial-timing rework bounds, unpaired-end handoff/skipped uncertainty, lost-interval rework guard, incomplete untimed rework, `hiddenOverlap` and `betweenProven` safety guards, phase-pair/interval/mixed completion oracles, safe-integer overlap precision. |
 | `tests/policies.test.js` | 4 | FL-12 comparison and rollback. |
@@ -73,16 +73,16 @@ Fixtures `positive/03` (the story), `positive/04` (late review) and `positive/07
 
 ## Results for 0.6.1
 
-Run on 2026-12-24, macOS arm64, on clean-clone gate for Node.js 24 (`npm test`, `node example.mjs`, `node scripts/build-demo.mjs --check`, `npm pack`, `node scripts/consumer-check.mjs --typescript 5.8.3`, clean tree; Node 22.12.0 and 22 were run on the previous 0.6.1 head, not re-run on this fix-1 head):
+Run on 2026-12-24, macOS arm64, on clean-clone gate for Node.js 24 (`npm test`, `node example.mjs`, `node scripts/build-demo.mjs --check`, `npm pack`, `node scripts/consumer-check.mjs --typescript 5.8.3`, clean tree; Node 22.12.0 and 22 were run on the earlier 0.6.1 head, not re-run on this fix-2 head):
 
-- `npm test`: 167 tests, 167 pass.
+- `npm test`: 170 tests, 170 pass.
 - `node example.mjs`: runs.
-- `node scripts/build-demo.mjs --check`: demo bundle current.
-- `node scripts/consumer-check.mjs --typescript 5.8.3`: passed (40 packed files, relative links, README smoke, CLI, schemas, browser & file-store entries, strict NodeNext typecheck with `exactOptionalPropertyTypes`).
-- `scripts/browser-check.mjs`: passed on the prior 0.6.1 head in headless Chromium 138.0.7204.15 (39 passed, 0 failed; 110 axe states, 0 violations) and headless WebKit 18.5 (39 passed, 0 failed; 110 axe states, 0 violations); Firefox does not start on this macOS computer (`firefox-1487`, launch timeout).
+- `node scripts/build-demo.mjs --check`: demo bundle current (`demo/vendor/open-flow-discovery.js`: 106,703 bytes).
+- `node scripts/consumer-check.mjs --typescript 5.8.3`: verified by the clean-clone Node 24 gate (40 packed files, relative links, README smoke, CLI, schemas, browser & file-store entries, strict NodeNext typecheck with `exactOptionalPropertyTypes`).
+- `scripts/browser-check.mjs`: passed on the prior 0.6.1 head in headless Chromium 138.0.7204.15 (39 passed, 0 failed; 110 axe states, 0 violations) and headless WebKit 18.5 (39 passed, 0 failed; 110 axe states, 0 violations); Firefox does not start on this macOS computer (`firefox-1487`, launch timeout). Not re-run on fix-2 (no `demo/` UI changes; `demo/vendor/open-flow-discovery.js` rebuilt from `browser.js`).
 - Independent completion oracles: 0 rework and 0 handoff violations across 60,000 phase-pair rounds (`03-analyze-completions.mjs`), 180,000 single-interval rounds across start/end/arbitrary recording orders (`05-analyze-min.mjs`), and 60,000 mixed interval + phase-pair + partial-timing + `complete: false` rounds (`03-analyze.mjs`, 59,284 non-empty streams).
-- Independent host attack (`02-host.mjs`, `06-old-copy.mjs`): H1, H2, H3 blocked with `ERR_CONCURRENT_WRITE` on `createMemoryStore` and the transactional recipe store; H1 blocked even on stores without digest CAS; two-argument `createMemoryStore` restore opens cleanly (`batch 3 observed`).
-- Mutation checks on `measureRework` (`earliest !== undefined`, `lastUnpairedEnd`, `hidesAfter`, `at < i - 1 && hides(units[i - 1].seq, unit.seq)`): 4 of 4 killed by `tests/process.test.js`.
+- Independent host attack & digest oracle: 4,500 random host rounds (`04-digest-oracle.mjs`, 24,287 appends, 12,690 stale refusals, 4,300 stale acceptances) gave 0 `refusedHealthy`, 0 `wrongReport`, 0 `staleWrong`, 0 `staleWrongReplayed`, and 0 `falseObserved`; `02-replay-confirm.mjs` (cases A/B/C on digest store and `createMemoryStore`), `10-two-arg-regress.mjs`, and `14-min-red-tests.mjs` (3/3) all pass; `09-old-contracts.mjs` gave 0 diffs across 40,000 synchronous API calls (vs 0.5.0 and 0.6.0) and 28,000 two-argument `createMemoryStore` calls (vs 0.6.0).
+- Mutation checks: 20 of 20 killed (14/14 guards in `src/durable.js` killed by `tests/durable.test.js`; 6/6 guards in `src/process.js` killed by `tests/process.test.js`).
 
 ## Results for 0.6.0
 

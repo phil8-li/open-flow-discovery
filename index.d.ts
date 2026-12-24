@@ -252,14 +252,18 @@ export type CancelSignal = {
  *   SHA-256 hex digest of the state at `batch`, and `expectedDigest` is the `digest` of
  *   `expectedBatch` (`null` when `expectedBatch` is 0). Store `digest` with the journal record and
  *   compare-and-set on both `(expectedBatch, expectedDigest)` so a stale writer after a rollback
- *   cannot append onto another writer's history at the same batch number.
+ *   cannot append onto another writer's history at the same batch number. When upgrading streams
+ *   written before 0.6.1 whose stored tip digest is NULL (`lastBatch > 0`), compare by
+ *   `expectedBatch` only for that one write and store `digest` on the new row (see docs/MIGRATION.md).
  * - In `checkpoint`: `batch` is the batch being checkpointed, `digest` is the state digest at
  *   `batch`, and `expectedBatch` / `expectedDigest` are the previous checkpoint batch and digest
  *   known to this DurableFlow instance (not `lastBatch` / `lastDigest`). Do not compare
  *   `expectedBatch` with `lastBatch`; refuse when `batch` is below the stored checkpoint or above
- *   the last stored batch, OR when the stored digest at `batch` (in the journal row for `batch`,
- *   or the stored checkpoint when `batch` equals the stored checkpoint batch) is missing or differs
- *   from `digest`.
+ *   the last stored batch, when `batch > storedCheckpointBatch` has no journal row, OR when the
+ *   stored digest at `batch` (in the journal row for `batch`, or the stored checkpoint when `batch`
+ *   equals the stored checkpoint batch) is non-NULL and differs from `digest`. When the stored
+ *   digest at `batch` is NULL (pre-0.6.1 row/checkpoint), accept by batch number and store `digest`
+ *   as the new checkpoint digest.
  */
 export type FlowStoreWriteContext = Readonly<{
   batch: number
@@ -275,11 +279,14 @@ export type WriteOutcome = void | Readonly<{conflict?: boolean | undefined}>
  * and ignores `context`).
  * append: after a crash the record is there whole or not at all; for multi-writer and rollback
  * safety, store context.digest with the row, compare-and-set on both context.expectedBatch and
- * context.expectedDigest, and reject with ERR_CONCURRENT_WRITE (or return {conflict: true}).
- * checkpoint: verify context.batch is between the stored checkpoint and last stored batch AND
- * context.digest matches the stored digest at context.batch; replace the checkpoint text and
- * stored checkpoint digest atomically, then drop journal records at or below context.batch while
- * keeping newer journal records. Do not compare context.expectedBatch with the last stored batch.
+ * context.expectedDigest (falling back to expectedBatch alone when upgrading a pre-0.6.1 row or
+ * checkpoint whose stored digest is NULL), and reject with ERR_CONCURRENT_WRITE (or return {conflict: true}).
+ * checkpoint: never regress below the stored checkpoint; verify context.batch is between the stored
+ * checkpoint and last stored batch, that a journal row exists when context.batch > stored checkpoint,
+ * and that context.digest matches the stored digest at context.batch when non-NULL; replace the
+ * checkpoint text and stored checkpoint digest atomically, then drop journal records at or below
+ * context.batch while keeping newer journal records. Do not compare context.expectedBatch with the
+ * last stored batch.
  */
 export type FlowStore = {
   load(stream: string): StoredFlow | Promise<StoredFlow>
@@ -371,8 +378,9 @@ export type DurableFlow = Readonly<{
   /**
    * Evaluate a batch and return once it is durable. Await each call before the next, so that only one
    * batch can be in doubt after a crash. The same batch again (the same events in any order, with or
-   * without exact duplicates, ranges and limit) verifies the committed store before returning
-   * `replayed: true` (refusing a rolled-back batch with ERR_CONCURRENT_WRITE); a different batch
+   * without exact duplicates, ranges and limit) rebuilds and verifies the committed state digest from
+   * the store up to `last.batch` before returning `replayed: true` (refusing a rolled-back or
+   * diverged history with ERR_CONCURRENT_WRITE); a different batch
    * with the same events gives no checks for them. After a write failure ('storage failure',
    * 'identity index' on commit, or 'concurrent write'), the flow refuses further calls: open it
    * again, then repeat the batch. If a host runs the store inside an outer transaction that rolls
