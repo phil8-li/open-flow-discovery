@@ -1,0 +1,504 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Open Flow Discovery — Event Prerequisite Verification &amp; Audit Trail Library</title>
+  <meta name="description" content="Check event prerequisites at each occurrence in JavaScript and Node.js with revision resets, missing-range uncertainty, crash-safe durable recovery, and flow timing diagnostics. Zero dependencies, MIT licensed.">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#fafaf9" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1115" media="(prefers-color-scheme: dark)">
+  <link rel="canonical" href="https://phil8-li.github.io/open-flow-discovery/">
+  <link rel="alternate" type="text/markdown" href="./index.md">
+  <link rel="icon" href="./favicon.ico" sizes="any">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Open Flow Discovery">
+  <meta property="og:title" content="Open Flow Discovery — Event Prerequisite Verification &amp; Audit Trail Library">
+  <meta property="og:description" content="Check event prerequisites at each occurrence in JavaScript and Node.js with revision resets, missing-range uncertainty, crash-safe durable recovery, and flow timing diagnostics. Zero dependencies, MIT licensed.">
+  <meta property="og:url" content="https://phil8-li.github.io/open-flow-discovery/">
+  <meta property="og:image" content="https://phil8-li.github.io/open-flow-discovery/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Sequence rail showing review, publish observed, edit reset, publish gap, missing sequence range 4 to 5, and publish unknown in Open Flow Discovery">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Open Flow Discovery — Event Prerequisite Verification &amp; Audit Trail Library">
+  <meta name="twitter:description" content="Check event prerequisites at each occurrence in JavaScript and Node.js with revision resets, missing-range uncertainty, crash-safe durable recovery, and flow timing diagnostics. Zero dependencies, MIT licensed.">
+  <meta name="twitter:image" content="https://phil8-li.github.io/open-flow-discovery/og.png">
+  <meta name="twitter:image:alt" content="Sequence rail showing review, publish observed, edit reset, publish gap, missing sequence range 4 to 5, and publish unknown in Open Flow Discovery">
+  <script>try{var t=localStorage.getItem('ofd-theme');if(t==='dark'||t==='light')document.documentElement.dataset.theme=t;}catch{}</script>
+  <link rel="stylesheet" href="./styles.css">
+  <!-- AEO:JSONLD:START -->
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Person",
+      "@id": "https://phil8-li.github.io/open-flow-discovery/#author",
+      "name": "Haoyang (Phil) Li",
+      "alternateName": "phil8-li",
+      "url": "https://www.haoyangli.com",
+      "sameAs": [
+        "https://github.com/phil8-li"
+      ]
+    },
+    {
+      "@type": "WebSite",
+      "@id": "https://phil8-li.github.io/open-flow-discovery/#site",
+      "name": "Open Flow Discovery",
+      "url": "https://phil8-li.github.io/open-flow-discovery/",
+      "publisher": {
+        "@id": "https://phil8-li.github.io/open-flow-discovery/#author"
+      },
+      "inLanguage": "en"
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://phil8-li.github.io/open-flow-discovery/#app",
+      "name": "Open Flow Discovery",
+      "url": "https://phil8-li.github.io/open-flow-discovery/",
+      "description": "Check event prerequisites at each occurrence in JavaScript and Node.js with revision resets, missing-range uncertainty, crash-safe durable recovery, and flow timing diagnostics. Zero dependencies, MIT licensed.",
+      "applicationCategory": "DeveloperApplication",
+      "operatingSystem": "Linux, macOS, Web Browser",
+      "softwareVersion": "0.6.1",
+      "author": {
+        "@id": "https://phil8-li.github.io/open-flow-discovery/#author"
+      },
+      "license": "https://github.com/phil8-li/open-flow-discovery/blob/main/LICENSE",
+      "codeRepository": "https://github.com/phil8-li/open-flow-discovery",
+      "image": "https://phil8-li.github.io/open-flow-discovery/og.png"
+    },
+    {
+      "@type": "SoftwareSourceCode",
+      "@id": "https://phil8-li.github.io/open-flow-discovery/#source",
+      "name": "Open Flow Discovery",
+      "url": "https://phil8-li.github.io/open-flow-discovery/",
+      "codeRepository": "https://github.com/phil8-li/open-flow-discovery",
+      "description": "Check event prerequisites at each occurrence in JavaScript and Node.js with revision resets, missing-range uncertainty, crash-safe durable recovery, and flow timing diagnostics. Zero dependencies, MIT licensed.",
+      "author": {
+        "@id": "https://phil8-li.github.io/open-flow-discovery/#author"
+      },
+      "license": "https://github.com/phil8-li/open-flow-discovery/blob/main/LICENSE",
+      "programmingLanguage": [
+        "JavaScript",
+        "TypeScript"
+      ],
+      "runtimePlatform": "Node.js >=22.12.0, ES Modules (Browser)",
+      "version": "0.6.1",
+      "image": "https://phil8-li.github.io/open-flow-discovery/og.png"
+    },
+    {
+      "@type": "WebPage",
+      "@id": "https://phil8-li.github.io/open-flow-discovery/#page",
+      "url": "https://phil8-li.github.io/open-flow-discovery/",
+      "name": "Open Flow Discovery — Event Prerequisite Verification & Audit Trail Library",
+      "description": "Check event prerequisites at each occurrence in JavaScript and Node.js with revision resets, missing-range uncertainty, crash-safe durable recovery, and flow timing diagnostics. Zero dependencies, MIT licensed.",
+      "about": {
+        "@id": "https://phil8-li.github.io/open-flow-discovery/#source"
+      },
+      "mainEntity": {
+        "@id": "https://phil8-li.github.io/open-flow-discovery/#app"
+      },
+      "isPartOf": {
+        "@id": "https://phil8-li.github.io/open-flow-discovery/#site"
+      },
+      "breadcrumb": {
+        "@id": "https://phil8-li.github.io/open-flow-discovery/#breadcrumbs"
+      },
+      "inLanguage": "en",
+      "dateModified": "2026-12-25"
+    },
+    {
+      "@type": "BreadcrumbList",
+      "@id": "https://phil8-li.github.io/open-flow-discovery/#breadcrumbs",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Open Flow Discovery",
+          "item": "https://phil8-li.github.io/open-flow-discovery/"
+        }
+      ]
+    }
+  ]
+}
+  </script>
+  <!-- AEO:JSONLD:END -->
+</head>
+<body>
+  <a class="skip" href="#main">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="./">
+        <svg width="26" height="26" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+          <rect width="64" height="64" rx="14" fill="currentColor" opacity="0.12"/>
+          <line x1="12" y1="32" x2="52" y2="32" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" opacity="0.5"/>
+          <line x1="32" y1="14" x2="32" y2="50" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/>
+          <circle cx="17" cy="32" r="5.5" fill="currentColor"/>
+          <circle cx="47" cy="32" r="5.5" fill="currentColor"/>
+        </svg>
+        Open Flow Discovery
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="./demo/">Interactive replay</a>
+        <a href="#install">Install</a>
+        <a href="#capabilities">Capabilities</a>
+        <a href="#compatibility">Compatibility</a>
+        <a href="./compare/">Compare &amp; FAQ</a>
+        <a href="https://github.com/phil8-li/open-flow-discovery">GitHub</a>
+        <button id="theme-toggle" class="theme-btn" type="button" aria-pressed="false">Dark mode</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <section class="hero">
+      <div class="wrap">
+        <div class="hero-meta">
+          <span>open-flow-discovery v0.6.1</span>
+          <span>MIT License</span>
+          <span>Zero runtime dependencies</span>
+          <span>Author: Haoyang (Phil) Li (phil8-li)</span>
+        </div>
+        <h1>Check which review still counts after an edit</h1>
+        <p class="hero-lede">
+          Open Flow Discovery by Haoyang (Phil) Li (phil8-li) is a zero-dependency, MIT-licensed ESM library and CLI for release engineering, editorial, and compliance event streams. It checks prerequisites at each occurrence, clears earlier approvals on a revision reset, and marks missing sequence ranges explicitly <strong>unknown</strong> instead of guessing.
+        </p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="./demo/">Open Flow Replay</a>
+          <a class="btn btn-secondary" href="./compare/">Compare approaches &amp; FAQ</a>
+          <a class="btn btn-secondary" href="https://github.com/phil8-li/open-flow-discovery">View source on GitHub</a>
+        </div>
+
+        <figure class="rail-figure">
+          <svg viewBox="0 0 920 176" role="img" aria-label="Sequence rail for policy before publish, require review, reset on edit. Sequence 0 review and sequence 1 publish return observed. Sequence 2 edit resets the cycle so sequence 3 publish returns gap. Missing sequences 4 to 5 make sequence 6 publish unknown.">
+            <line x1="48" y1="88" x2="872" y2="88" stroke="var(--line-strong)" stroke-width="3" stroke-linecap="round"/>
+
+            <circle cx="88" cy="88" r="9" fill="var(--ink-muted)"/>
+            <text x="88" y="54" text-anchor="middle" fill="var(--ink-muted)" font-family="var(--font-mono)" font-size="13">seq 0</text>
+            <text x="88" y="128" text-anchor="middle" fill="var(--ink)" font-family="var(--font-mono)" font-size="15" font-weight="700">review</text>
+
+            <circle cx="230" cy="88" r="11" fill="var(--st-ok-ink)"/>
+            <rect x="182" y="34" width="96" height="24" rx="12" fill="var(--st-ok-bg)" stroke="var(--st-ok-line)"/>
+            <text x="230" y="50" text-anchor="middle" fill="var(--st-ok-ink)" font-family="var(--font-mono)" font-size="12.5" font-weight="700">observed</text>
+            <text x="230" y="128" text-anchor="middle" fill="var(--ink)" font-family="var(--font-mono)" font-size="15" font-weight="700">publish</text>
+            <text x="230" y="148" text-anchor="middle" fill="var(--ink-muted)" font-family="var(--font-mono)" font-size="12">seq 1</text>
+
+            <line x1="382" y1="60" x2="382" y2="108" stroke="var(--accent)" stroke-width="3" stroke-dasharray="6 4"/>
+            <rect x="336" y="34" width="92" height="24" rx="12" fill="var(--st-rst-bg)" stroke="var(--st-rst-line)"/>
+            <text x="382" y="50" text-anchor="middle" fill="var(--st-rst-ink)" font-family="var(--font-mono)" font-size="12.5" font-weight="700">RESET</text>
+            <text x="382" y="128" text-anchor="middle" fill="var(--accent-text)" font-family="var(--font-mono)" font-size="15" font-weight="700">edit</text>
+            <text x="382" y="148" text-anchor="middle" fill="var(--ink-muted)" font-family="var(--font-mono)" font-size="12">seq 2</text>
+
+            <circle cx="524" cy="88" r="11" fill="var(--st-gap-ink)"/>
+            <rect x="492" y="34" width="64" height="24" rx="12" fill="var(--st-gap-bg)" stroke="var(--st-gap-line)"/>
+            <text x="524" y="50" text-anchor="middle" fill="var(--st-gap-ink)" font-family="var(--font-mono)" font-size="12.5" font-weight="700">gap</text>
+            <text x="524" y="128" text-anchor="middle" fill="var(--ink)" font-family="var(--font-mono)" font-size="15" font-weight="700">publish</text>
+            <text x="524" y="148" text-anchor="middle" fill="var(--ink-muted)" font-family="var(--font-mono)" font-size="12">seq 3</text>
+
+            <rect x="606" y="66" width="136" height="44" rx="8" fill="var(--st-unk-bg)" stroke="var(--st-unk-line)" stroke-width="2" stroke-dasharray="6 4"/>
+            <text x="674" y="93" text-anchor="middle" fill="var(--st-unk-ink)" font-family="var(--font-mono)" font-size="13.5" font-weight="700">4..5 MISSING</text>
+
+            <circle cx="826" cy="88" r="11" fill="var(--st-unk-ink)"/>
+            <rect x="780" y="34" width="92" height="24" rx="12" fill="var(--st-unk-bg)" stroke="var(--st-unk-line)"/>
+            <text x="826" y="50" text-anchor="middle" fill="var(--st-unk-ink)" font-family="var(--font-mono)" font-size="12.5" font-weight="700">unknown</text>
+            <text x="826" y="128" text-anchor="middle" fill="var(--ink)" font-family="var(--font-mono)" font-size="15" font-weight="700">publish</text>
+            <text x="826" y="148" text-anchor="middle" fill="var(--ink-muted)" font-family="var(--font-mono)" font-size="12">seq 6</text>
+          </svg>
+          <figcaption>
+            Policy: before <code>publish</code>, require <code>['review']</code>, reset on <code>edit</code>. Try the interactive <a href="./demo/">Flow Replay</a> to simulate edits, inspect rule changes, measure waiting vs. rework, and step through crash recovery in your browser.
+          </figcaption>
+          <div class="rail-legend">
+            <span class="pill pill-ok">observed — prerequisite witnessed</span>
+            <span class="pill pill-rst">reset — prior cycle cleared</span>
+            <span class="pill pill-gap">gap — missing prerequisite</span>
+            <span class="pill pill-unk">unknown — hidden range could change answer</span>
+          </div>
+        </figure>
+
+        <ul class="stats" aria-label="Verified repository metrics">
+          <li><span class="stat-val">176</span><span class="stat-label">Passing Node tests</span></li>
+          <li><span class="stat-val">0</span><span class="stat-label">Runtime dependencies</span></li>
+          <li><span class="stat-val">18</span><span class="stat-label">Browser &amp; Node exports</span></li>
+          <li><span class="stat-val">36.4 KB</span><span class="stat-label">Max snapshot at 1M events</span></li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="band" id="install">
+      <div class="wrap">
+        <h2>Install from source or local tarball</h2>
+        <p class="band-intro">
+          <code>open-flow-discovery</code> is marked <code>"private": true</code> in <code>package.json</code> to prevent accidental registry publication. It is not published to npm; clone the repository to run locally or pack a local tarball for another ESM project.
+        </p>
+
+        <div class="code-stack">
+          <div class="code-panel">
+            <div class="code-head">
+              <span>Local checkout, tests, CLI &amp; tarball install</span>
+              <button type="button" class="copy-btn" data-copy="cmd-install">Copy commands</button>
+            </div>
+            <pre id="cmd-install" tabindex="0" role="region" aria-label="Local checkout, tests, CLI, and tarball install commands"><code>git clone https://github.com/phil8-li/open-flow-discovery.git
+cd open-flow-discovery
+npm test
+node example.mjs
+node cli.js &lt; example.json   # exits 1 for review
+npm run demo
+
+# Pack and install into another ESM project:
+npm pack
+npm install /absolute/path/to/open-flow-discovery-0.6.1.tgz</code></pre>
+          </div>
+
+          <div class="code-panel">
+            <div class="code-head">
+              <span>Minimal working example (ESM)</span>
+              <button type="button" class="copy-btn" data-copy="cmd-example">Copy code</button>
+            </div>
+            <pre id="cmd-example" tabindex="0" role="region" aria-label="Minimal working ESM example"><code>import { inspect, inspectWindow } from 'open-flow-discovery'
+
+const events = ['review', 'publish', 'edit', 'publish'].map(
+  (step, seq) =&gt; ({ stream: 'demo', id: seq + 1, step, seq }),
+)
+const policy = {
+  scope: 'demo',
+  complete: true,
+  rules: [{ id: 'publish-check', before: 'publish', require: ['review'], reset: 'edit' }],
+}
+
+console.log(inspect(events, policy).checks.map((c) =&gt; c.status))
+// ['observed', 'gap']
+
+const late = [...events, { stream: 'demo', id: 7, step: 'publish', seq: 6 }]
+console.log(inspectWindow(late, policy, { missing: [[4, 5]] }).checks.map((c) =&gt; c.status))
+// ['observed', 'gap', 'unknown']</code></pre>
+          </div>
+        </div>
+        <p class="callout">
+          <strong>Strict CLI exit codes:</strong> <code>flow-check</code> exits <code>0</code> only when every configured rule is observed with complete coverage and zero missing ranges, <code>1</code> when review is needed, and <code>2</code> on invalid input or exceeded byte/check ceilings (stdout stays empty on limit errors).
+        </p>
+      </div>
+    </section>
+
+    <section class="band" id="capabilities">
+      <div class="wrap">
+        <h2>Distinguishing capabilities</h2>
+        <p class="band-intro">
+          Every export in <code>open-flow-discovery</code> and <code>open-flow-discovery/browser</code> is pure ESM with zero <code>node:*</code> imports. File persistence and CLI argument parsing live in separate Node-only entry points.
+        </p>
+        <div class="grid-3">
+          <article class="card">
+            <h3>Per-occurrence resets &amp; witnesses</h3>
+            <p><code>inspect</code> and <code>inspectWindow</code> check rules of the form "before B, require [A1, A2], reset on C" at every occurrence, returning exact witness event IDs and separating <code>observed</code>, <code>gap</code>, and <code>unknown</code> with clipped <code>hidden</code> ranges.</p>
+          </article>
+          <article class="card">
+            <h3>Bounded v2 snapshots &amp; replay protection</h3>
+            <p><code>createSnapshot</code> and <code>resumeInspect</code> bind state to an RFC 8785 SHA-256 <code>policyDigest</code>, retain 1,024 recent IDs plus highest forgotten ID so monotonic IDs (integers, ULID, UUIDv7) stay exact forever, and compact old missing ranges into power-of-two envelopes.</p>
+          </article>
+          <article class="card">
+            <h3>Crash-safe durable streaming</h3>
+            <p><code>openFlow</code> journals batches with SHA-256 state digests and compare-and-set <code>(expectedBatch, expectedDigest)</code> checks, plus batched <code>asyncIdentityIndex</code> (<code>getMany</code> / <code>commit</code>) with timeouts and <code>AbortSignal</code>.</p>
+          </article>
+          <article class="card">
+            <h3>Flow timing &amp; rework diagnostics</h3>
+            <p><code>analyzeFlow</code> reports repeated handoffs, skipped steps, rework, and active vs. waiting durations with denominators and witnesses, explicitly abstaining (<code>status: 'abstained'</code>, <code>null</code> durations) when timestamps cannot prove waiting time.</p>
+          </article>
+          <article class="card">
+            <h3>Policy diffing &amp; verified rollback</h3>
+            <p><code>comparePolicies</code> replays two policy versions over the same history to highlight changed verdicts, while <code>rollbackTo</code> finds the verified snapshot matching a previous <code>policyDigest</code>.</p>
+          </article>
+          <article class="card">
+            <h3>Byte-bounded JSON encoding</h3>
+            <p><code>encodedLength</code> and <code>encodeReport</code> measure exact UTF-8 output bytes before calling <code>JSON.stringify</code>, preventing oversized reports from allocating memory or emitting partial stdout.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="band" id="benchmarks">
+      <div class="wrap">
+        <h2 id="benchmarks-heading">Verified synthetic benchmarks</h2>
+        <p class="band-intro">
+          Measured on synthetic inputs with <code>npm run bench</code> (from <code>docs/BENCHMARKS.md</code>, not throughput promises; wall times depend on disk and machine load, while byte counts and digests are deterministic).
+        </p>
+        <div class="table-wrap" tabindex="0" role="region" aria-labelledby="benchmarks-heading">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Scenario</th>
+                <th scope="col">Input &amp; settings</th>
+                <th scope="col">Measured result</th>
+                <th scope="col">Environment</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Durable 1M events + 142 restarts</th>
+                <td>1,000 batches × 1,000 events, synced file store, 1 gap per 10 events, <code>maxRanges: 256</code></td>
+                <td>Bit-identical final snapshot SHA-256 (<code>4b8e6f731571b393</code>), 36,373 B max snapshot, ~5.9 MiB steady heap, 8.7 s uninterrupted / 13.7 s with 142 restarts</td>
+                <td>Linux x64, Node 22.23.2 (2026-12-23)</td>
+              </tr>
+              <tr>
+                <th scope="row">Async remote identity index (FL-13)</th>
+                <td>10,000 random non-monotonic IDs in 100 batches, <code>maxIdentityEntries: 0</code>, 2–6 ms + tail RPC delay</td>
+                <td>2 RPC calls/batch (1 <code>getMany</code> + 1 <code>commit</code>), 0 unknown checks, 763 B final snapshot, p50 10.5–10.9 ms / p95 18.3–20.0 ms</td>
+                <td>macOS arm64, Node 22.23.5 (2026-12-23)</td>
+              </tr>
+              <tr>
+                <th scope="row">Open-per-action tuned (20,000 events)</th>
+                <td>10,015 actions (1–3 events/batch), <code>checkpointEvery: 1</code>, <code>maxIdentityEntries: 0</code>, async index</td>
+                <td><code>openFlow</code> p50 0.14 ms / p95 1.00 ms; <code>append</code> p50 0.26 ms / p95 2.80 ms; 729 B max snapshot</td>
+                <td>macOS arm64, Node 24.22.3 (2026-12-24)</td>
+              </tr>
+              <tr>
+                <th scope="row">CLI output budget guard (FL-06)</th>
+                <td>1,048,548 B acceptance input with 16,003-char identifier exceeding output ceiling</td>
+                <td>Exit code 2, 0 stdout bytes, 4.5–23 ms wall time</td>
+                <td>macOS arm64 Node 26.8.2 &amp; Linux x64 Node 22.23.2</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="band" id="compatibility">
+      <div class="wrap">
+        <h2 id="compat-heading">Compatibility matrix (verified 2026-12-25)</h2>
+        <p class="band-intro">
+          Supported runtimes and untested surfaces verified directly against repository CI workflows and local test execution.
+        </p>
+        <div class="table-wrap" tabindex="0" role="region" aria-labelledby="compat-heading">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Surface</th>
+                <th scope="col">Status</th>
+                <th scope="col">Verification source</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Node.js 22.12.0, 22.x, 24.x (Ubuntu Linux)</th>
+                <td>Verified</td>
+                <td><code>.github/workflows/ci.yml</code> matrix plus strict TypeScript 5.8.3 NodeNext consumer check</td>
+              </tr>
+              <tr>
+                <th scope="row">Node.js 24.x (macOS arm64)</th>
+                <td>Verified locally</td>
+                <td><code>npm test</code> 176/176 passing on 2026-12-25; open-per-action and FL-13 benchmarks</td>
+              </tr>
+              <tr>
+                <th scope="row">Browsers — Chromium, Firefox, WebKit (<code>./browser</code> &amp; <code>demo/</code>)</th>
+                <td>Verified on Linux</td>
+                <td><code>.github/workflows/browsers.yml</code> (Playwright 1.53.0, axe-core 4.10.3); zero <code>node:*</code> imports</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>open-flow-discovery/file-store</code> &amp; <code>flow-check</code> CLI</th>
+                <td>Node.js only</td>
+                <td>Uses <code>node:fs</code> and <code>node:util</code> <code>parseArgs</code>; never imported by core or browser entry</td>
+              </tr>
+              <tr>
+                <th scope="row">Windows, native Safari, real screen readers</th>
+                <td>Untested in CI</td>
+                <td>Explicitly documented in <code>docs/ARCHITECTURE.md</code> Residual Risks #1</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="band" id="limitations">
+      <div class="wrap">
+        <h2>Honest limitations &amp; maturity</h2>
+        <p class="band-intro">
+          <strong>Maturity (2026-12-25):</strong> Version <code>0.6.1</code> reference implementation (unreleased on <code>main</code>; <code>v0.3.0</code> tagged; tickets FL-01 through FL-13 implemented; <code>private: true</code>, not published to npm).
+        </p>
+        <ul class="plain-list">
+          <li><strong>Not a process miner or authorizer:</strong> Evaluates explicit rules over one ordered event stream. It does not learn rules from logs, compare unrelated processes, or grant permissions.</li>
+          <li><strong>Random IDs beyond snapshot window:</strong> With random non-monotonic IDs exceeding <code>maxIdentityEntries</code> (default 1,024) and no host <code>identityIndex</code> or <code>asyncIdentityIndex</code>, later checks conservatively become <code>unknown</code> (<code>identity-horizon</code>).</li>
+          <li><strong>Single-writer file store:</strong> <code>createFileStore</code> has no lock or compare-and-set. Multi-writer hosts must supply a CAS <code>FlowStore</code> (see <code>createMemoryStore</code>).</li>
+          <li><strong>Outer DB transaction rollbacks:</strong> Discard the in-memory <code>DurableFlow</code> instance and re-open via <code>openFlow</code> if an outer database transaction rolls back after <code>append</code> resolved.</li>
+          <li><strong>Late-arriving events after gaps:</strong> Declared <code>missing</code> ranges cannot be backfilled retroactively. Append late events above <code>lastSeq</code> under a non-rule step name or follow them with an explicit reset.</li>
+          <li><strong>Hard per-call ceilings:</strong> 100,000 requirement evaluations (<code>maxChecks</code>), 10,000 declared missing ranges before merge, 1 MiB CLI stdin, and 16 MiB default (256 MiB max) CLI stdout.</li>
+          <li><strong>Timing abstention:</strong> <code>analyzeFlow</code> cannot detect unrecorded work inside complete windows and returns <code>status: 'abstained'</code> (<code>null</code> durations) for single-timestamp logs.</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="band" id="docs">
+      <div class="wrap">
+        <h2>Documentation, source &amp; machine-readable mirrors</h2>
+        <ul class="link-grid">
+          <li><a href="./demo/"><strong>Interactive Flow Replay</strong><span>4-tab browser demo: Timeline, Rule change, Waiting &amp; rework, Recovery</span></a></li>
+          <li><a href="./compare/"><strong>Comparison &amp; FAQ</strong><span>Side-by-side vs. pm4js, XState, and json-rules-engine with 9 Q&amp;As</span></a></li>
+          <li><a href="https://github.com/phil8-li/open-flow-discovery/blob/main/docs/ARCHITECTURE.md"><strong>Architecture &amp; semantics</strong><span>Snapshot invariants, durability, and residual risks</span></a></li>
+          <li><a href="https://github.com/phil8-li/open-flow-discovery/blob/main/index.d.ts"><strong>TypeScript API declarations</strong><span>Complete types for all 18 core exports and error codes</span></a></li>
+          <li><a href="https://github.com/phil8-li/open-flow-discovery/blob/main/docs/MIGRATION.md"><strong>Migration guide</strong><span>Upgrading across 0.3 to 0.6.1 and rolling CAS stores</span></a></li>
+          <li><a href="https://github.com/phil8-li/open-flow-discovery/issues"><strong>Issues &amp; contributing</strong><span>Report synthetic bug cases or inspect AGENTS.md contributor contract</span></a></li>
+          <li><a href="./index.md"><strong>Homepage in Markdown</strong><span>Clean plain-text mirror for coding agents and scripts</span></a></li>
+          <li><a href="./llms.txt"><strong>llms.txt index</strong><span>Curated entrypoint list for AI answer engines</span></a></li>
+          <li><a href="./llms-full.txt"><strong>llms-full.txt bundle</strong><span>Single-file Markdown documentation mirror</span></a></li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <p>Open Flow Discovery v0.6.1 · MIT License · By <a href="https://www.haoyangli.com">Haoyang (Phil) Li</a> (<a href="https://github.com/phil8-li">phil8-li</a>) · Updated 2026-12-25</p>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="./index.md">Markdown</a>
+        <a href="./compare/">Compare</a>
+        <a href="./llms.txt">llms.txt</a>
+        <a href="https://github.com/phil8-li/open-flow-discovery/blob/main/LICENSE">MIT License</a>
+        <a href="https://github.com/phil8-li/open-flow-discovery/blob/main/AGENTS.md">Contributing</a>
+      </nav>
+    </div>
+  </footer>
+
+  <div id="copy-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <script>
+    (function () {
+      var btn = document.getElementById('theme-toggle');
+      var root = document.documentElement;
+      function isDark() {
+        if (root.dataset.theme === 'dark') return true;
+        if (root.dataset.theme === 'light') return false;
+        return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      }
+      function syncTheme() {
+        var dark = isDark();
+        btn.setAttribute('aria-pressed', String(dark));
+        btn.textContent = dark ? 'Light mode' : 'Dark mode';
+      }
+      if (btn) {
+        syncTheme();
+        btn.addEventListener('click', function () {
+          var next = isDark() ? 'light' : 'dark';
+          root.dataset.theme = next;
+          try { localStorage.setItem('ofd-theme', next); } catch {}
+          syncTheme();
+        });
+      }
+      var status = document.getElementById('copy-status');
+      document.querySelectorAll('[data-copy]').forEach(function (el) {
+        el.addEventListener('click', function () {
+          var target = document.getElementById(el.getAttribute('data-copy'));
+          if (!target || !navigator.clipboard) return;
+          navigator.clipboard.writeText(target.textContent || '').then(function () {
+            var prev = el.textContent;
+            el.textContent = 'Copied';
+            if (status) status.textContent = 'Copied snippet to clipboard.';
+            setTimeout(function () { el.textContent = prev; }, 1600);
+          }).catch(function () {});
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

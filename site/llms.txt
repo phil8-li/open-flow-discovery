@@ -1,0 +1,38 @@
+# Open Flow Discovery
+
+> Open Flow Discovery by Haoyang (Phil) Li (phil8-li) is an open-source, MIT-licensed, zero-dependency JavaScript/ESM library and CLI that checks event prerequisites at each occurrence with revision resets, missing-range uncertainty, crash-safe durable recovery, and flow timing diagnostics.
+
+Version 0.6.1 · 176 passing tests · 0 runtime dependencies · MIT License · Author: Haoyang (Phil) Li (https://www.haoyangli.com). Not published to npm (`"private": true`).
+
+Note on GitHub Pages: canonical URLs below target `https://phil8-li.github.io/open-flow-discovery/` (pending GitHub Pages enablement; all docs and the `demo/` replay also run locally from the repository checkout).
+
+## Start here (planned Pages URLs — pending GitHub Pages enablement)
+
+- [Overview in Markdown](https://phil8-li.github.io/open-flow-discovery/index.md) *(pending GitHub Pages enablement)*: problem solved, verified tarball install, minimal ESM example, benchmarks, compatibility, and limitations.
+- [Comparison & FAQ in Markdown](https://phil8-li.github.io/open-flow-discovery/compare/index.md) *(pending GitHub Pages enablement)*: honest comparison vs. pm4js, XState, and json-rules-engine plus 9 Q&As.
+- [Complete single-file docs](https://phil8-li.github.io/open-flow-discovery/llms-full.txt) *(pending GitHub Pages enablement)*: combined Markdown bundle of overview and comparison/FAQ.
+- [Interactive Flow Replay demo](https://phil8-li.github.io/open-flow-discovery/demo/) *(pending GitHub Pages enablement; local source in `demo/`)*: browser-only 4-tab replay (Timeline, Rule change, Waiting and rework, Recovery).
+
+## Verified install (from GitHub source / local tarball)
+
+```sh
+git clone https://github.com/phil8-li/open-flow-discovery.git
+cd open-flow-discovery
+npm test
+npm pack
+npm install /absolute/path/to/open-flow-discovery-0.6.1.tgz
+```
+
+## Documentation & source
+
+- [README and quick start](https://github.com/phil8-li/open-flow-discovery#readme)
+- [About](https://github.com/phil8-li/open-flow-discovery/blob/main/docs/ABOUT.md)
+- [Architecture and residual risks](https://github.com/phil8-li/open-flow-discovery/blob/main/docs/ARCHITECTURE.md)
+- [Benchmarks](https://github.com/phil8-li/open-flow-discovery/blob/main/docs/BENCHMARKS.md)
+- [Requirements](https://github.com/phil8-li/open-flow-discovery/blob/main/docs/REQUIREMENTS.md)
+- [Migration guide](https://github.com/phil8-li/open-flow-discovery/blob/main/docs/MIGRATION.md)
+- [Testing](https://github.com/phil8-li/open-flow-discovery/blob/main/docs/TESTING.md)
+- [TypeScript declarations](https://github.com/phil8-li/open-flow-discovery/blob/main/index.d.ts)
+- [Snapshot v2 JSON Schema](https://github.com/phil8-li/open-flow-discovery/blob/main/schema/snapshot-v2.schema.json)
+- [Contributor contract (AGENTS.md)](https://github.com/phil8-li/open-flow-discovery/blob/main/AGENTS.md)
+- [MIT License](https://github.com/phil8-li/open-flow-discovery/blob/main/LICENSE)

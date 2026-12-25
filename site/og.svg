@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630">
+  <rect width="1200" height="630" fill="#0f1115"/>
+  <rect x="44" y="44" width="1112" height="542" rx="20" fill="#171a21" stroke="#2c313d" stroke-width="2"/>
+  <text x="92" y="122" fill="#f59e0b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="22" font-weight="700">OPEN FLOW DISCOVERY · v0.6.1 · MIT</text>
+  <text x="92" y="196" fill="#f4f4f5" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, sans-serif" font-size="54" font-weight="700">Check which review still counts</text>
+  <text x="92" y="254" fill="#f4f4f5" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, sans-serif" font-size="54" font-weight="700">after an edit</text>
+  <text x="92" y="304" fill="#a1a1aa" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, sans-serif" font-size="24">Per-occurrence event prerequisites · revision resets · missing-range uncertainty</text>
+
+  <!-- Sequence rail diagram -->
+  <rect x="92" y="346" width="1016" height="148" rx="14" fill="#0f1115" stroke="#2c313d" stroke-width="2"/>
+  <line x1="140" y1="416" x2="1060" y2="416" stroke="#4b5263" stroke-width="4" stroke-linecap="round"/>
+
+  <!-- seq 0 review -->
+  <circle cx="170" cy="416" r="10" fill="#a1a1aa"/>
+  <text x="170" y="388" text-anchor="middle" fill="#a1a1aa" font-family="ui-monospace, Menlo, monospace" font-size="16">seq 0</text>
+  <text x="170" y="452" text-anchor="middle" fill="#f4f4f5" font-family="ui-monospace, Menlo, monospace" font-size="18" font-weight="700">review</text>
+
+  <!-- seq 1 publish observed -->
+  <circle cx="336" cy="416" r="12" fill="#22c55e"/>
+  <text x="336" y="388" text-anchor="middle" fill="#86efac" font-family="ui-monospace, Menlo, monospace" font-size="16" font-weight="700">observed</text>
+  <text x="336" y="452" text-anchor="middle" fill="#f4f4f5" font-family="ui-monospace, Menlo, monospace" font-size="18" font-weight="700">publish</text>
+  <text x="336" y="476" text-anchor="middle" fill="#a1a1aa" font-family="ui-monospace, Menlo, monospace" font-size="14">seq 1</text>
+
+  <!-- seq 2 edit RESET -->
+  <line x1="500" y1="394" x2="500" y2="434" stroke="#f59e0b" stroke-width="4" stroke-dasharray="6 4"/>
+  <rect x="452" y="362" width="96" height="28" rx="6" fill="#2e210a" stroke="#f59e0b" stroke-width="1.5"/>
+  <text x="500" y="381" text-anchor="middle" fill="#fcd34d" font-family="ui-monospace, Menlo, monospace" font-size="14" font-weight="700">RESET</text>
+  <text x="500" y="452" text-anchor="middle" fill="#fbbf24" font-family="ui-monospace, Menlo, monospace" font-size="18" font-weight="700">edit</text>
+  <text x="500" y="476" text-anchor="middle" fill="#a1a1aa" font-family="ui-monospace, Menlo, monospace" font-size="14">seq 2</text>
+
+  <!-- seq 3 publish gap -->
+  <circle cx="658" cy="416" r="12" fill="#fb7185"/>
+  <text x="658" y="388" text-anchor="middle" fill="#fda4af" font-family="ui-monospace, Menlo, monospace" font-size="16" font-weight="700">gap</text>
+  <text x="658" y="452" text-anchor="middle" fill="#f4f4f5" font-family="ui-monospace, Menlo, monospace" font-size="18" font-weight="700">publish</text>
+  <text x="658" y="476" text-anchor="middle" fill="#a1a1aa" font-family="ui-monospace, Menlo, monospace" font-size="14">seq 3</text>
+
+  <!-- missing [4..5] -->
+  <rect x="748" y="394" width="152" height="44" rx="8" fill="#332309" stroke="#f59e0b" stroke-width="2" stroke-dasharray="6 4"/>
+  <text x="824" y="421" text-anchor="middle" fill="#fcd34d" font-family="ui-monospace, Menlo, monospace" font-size="15" font-weight="700">4..5 MISSING</text>
+
+  <!-- seq 6 publish unknown -->
+  <circle cx="990" cy="416" r="12" fill="#f59e0b"/>
+  <text x="990" y="388" text-anchor="middle" fill="#fcd34d" font-family="ui-monospace, Menlo, monospace" font-size="16" font-weight="700">unknown</text>
+  <text x="990" y="452" text-anchor="middle" fill="#f4f4f5" font-family="ui-monospace, Menlo, monospace" font-size="18" font-weight="700">publish</text>
+  <text x="990" y="476" text-anchor="middle" fill="#a1a1aa" font-family="ui-monospace, Menlo, monospace" font-size="14">seq 6</text>
+
+  <!-- Verified footer strip -->
+  <text x="92" y="544" fill="#d4d4d8" font-family="ui-monospace, Menlo, monospace" font-size="20">176 tests · 0 runtime deps · Node 22.12+, CLI &amp; Browser · phil8-li</text>
+</svg>
