@@ -1,4 +1,5 @@
 import test from 'node:test'
+import {expectedHistory} from './support/history.js'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import {readFileSync} from 'node:fs'
@@ -22,8 +23,8 @@ const trace = steps => steps.map((step, seq) => event(step, seq))
 const stored = value => JSON.parse(JSON.stringify(value))
 const schema = JSON.parse(readFileSync(new URL('../schema/snapshot-v2.schema.json', import.meta.url)))
 
-function withoutWindow({complete, checks, untriggered}) {
-  return {complete, checks: checks.map(({hidden, ...check}) => check), untriggered}
+function withoutWindow({complete, checks, untriggered, historyFingerprint}) {
+  return {complete, historyFingerprint, checks: checks.map(({hidden, ...check}) => check), untriggered}
 }
 
 test('multi-reset: every five-step word matches a reverse scan, including cross-rule roles', () => {
@@ -34,7 +35,7 @@ test('multi-reset: every five-step word matches a reverse scan, including cross-
     assert.deepEqual(actual, withoutWindow(reverseWindow(events, shared)), `word ${n}`)
     // Independent cross-check: collapse the reset labels for the release rule alone in 0.3.
     const coalesced = events.map(e => e.step === 'reopen' ? {...e, step: 'edit'} : e)
-    assert.deepEqual(inspect(events, policy(release.reset)), legacy(coalesced, policy('edit')), `word ${n}`)
+    assert.deepEqual(inspect(events, policy(release.reset)), {...legacy(coalesced, policy('edit')), historyFingerprint: expectedHistory(events)}, `word ${n}`)
   }
 })
 
@@ -53,7 +54,7 @@ test('multi-reset: independent missing-position interventions, replays and every
     const expected = reverseWindow(events, p, missing)
     const collapsed = events.map(e => e.step === 'reopen' ? {...e, step: 'edit'} : e)
     assert.deepEqual(inspect(events, {...p, rules: [release]}),
-      legacy(collapsed, {...policy('edit'), complete: p.complete}))
+      {...legacy(collapsed, {...policy('edit'), complete: p.complete}), historyFingerprint: expectedHistory(events)})
     const input = deepFrozenCopy([...events, ...events.slice(-1)].reverse())
     assert.deepEqual(inspectWindow(input, p, {missing}), expected, `round ${round}`)
     const whole = resumeInspect(createSnapshot(p), input, p, {missing})
@@ -141,11 +142,13 @@ test('multi-reset: all cuts with a zero-length identity window retain non-winnin
     let start = 0
     for (let i = 1; i <= events.length; i++) {
       if (i < events.length && !(mask & (1 << (i - 1)))) continue
+      const fullPrefix = snapshot.identity.forgotten === null
       const next = resumeInspect(stored(snapshot), events.slice(start, i), p)
       snapshot = next.snapshot
       checks.push(...next.report.checks)
       start = i
-      assert.deepEqual({...next.report, checks}, reverseWindow(events.slice(0, i), p))
+      const {historyFingerprint, ...result} = reverseWindow(events.slice(0, i), p)
+      assert.deepEqual({...next.report, checks}, fullPrefix ? {...result, historyFingerprint} : result)
     }
     assert.deepEqual(checks, expected.checks)
   }

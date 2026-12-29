@@ -1,4 +1,5 @@
 // FL-05: inspect a window whose coverage has explicit holes.
+import {fingerprint, withHistory} from './history.js'
 import {fail, guard} from './errors.js'
 import {compilePolicy, deepFreeze, isRecord, normalize, onlyKeys, own} from './input.js'
 import {contains, parseRanges} from './ranges.js'
@@ -33,7 +34,7 @@ export function inspectWindow(events, policy, options) {
     for (const event of trace) if (contains(ranges, event.seq)) fail('event inside missing range')
     const latest = new Map()
     const checks = evaluate(compiled, latest, trace, {window: true, ranges, maxChecks})
-    return deepFreeze(buildReport(compiled, latest, ranges, checks))
+    return deepFreeze(withHistory(buildReport(compiled, latest, ranges, checks), fingerprint(trace)))
   })
 }
 

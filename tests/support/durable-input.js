@@ -21,3 +21,19 @@ export function makeBatches(seed, count, {id = seq => seq + 1} = {}) {
 }
 
 export const batches = makeBatches(99, 12)
+
+// Start collision tests with a checkpoint whose forgotten prefix cannot be reconstructed.
+export async function legacyCheckpoint(policy, first) {
+  const {createMemoryStore, openFlow} = await import('../../index.js')
+  const base = createMemoryStore()
+  let digest
+  const store = {...base, checkpoint(stream, text, context) {
+    digest = context.digest
+    return base.checkpoint(stream, text, context)
+  }}
+  const flow = await openFlow({policy, store, maxIdentityEntries: 0})
+  await flow.append([{...first, id: 'older', step: 'note'}, {...first, seq: 1}])
+  await flow.checkpoint()
+  const {checkpoint} = await store.load(policy.scope)
+  return {checkpoint, batch: 1, rows: [], digest}
+}

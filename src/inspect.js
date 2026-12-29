@@ -1,5 +1,6 @@
 // The 0.3 contracts: discover and inspect. Outputs are unchanged for valid input; invalid input
 // now always fails with a fixed FlowError message instead of an occasional TypeError.
+import {fingerprint, withHistory} from './history.js'
 import {fail, guard} from './errors.js'
 import {codeList, compilePolicy, isObject, normalize, own} from './input.js'
 import {evaluate, pending} from './engine.js'
@@ -43,6 +44,6 @@ export function inspectLimited(events, policy, maxChecks) {
     const trace = normalize(events, compiled.scope)
     const latest = new Map()
     const checks = evaluate(compiled, latest, trace, {window: false, ranges: [], maxChecks})
-    return {complete: compiled.complete, checks, untriggered: pending(compiled, latest, []).untriggered}
+    return withHistory({complete: compiled.complete, checks, untriggered: pending(compiled, latest, []).untriggered}, fingerprint(trace))
   })
 }

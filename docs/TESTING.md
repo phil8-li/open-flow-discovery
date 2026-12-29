@@ -16,7 +16,7 @@ Install the tarball in an empty ESM project. Copy the package-name import exampl
 
 ## Test inventory
 
-`npm test` runs `node --test index.test.js "tests/*.test.js"`: 237 tests.
+`npm test` runs `node --test index.test.js "tests/*.test.js"`: 308 tests.
 
 | File | Tests | Scope |
 | --- | --- | --- |
@@ -37,7 +37,9 @@ Install the tarball in an empty ESM project. Copy the package-name import exampl
 | `tests/logs-cli.test.js` | 6 | CLI log flags (`--format`, `--preset`, `--policy`, `--complete`, `--column`, `--delimiter`, `--object-type`, `--lifecycle`, `--order`), strict UTF-8, exact stderr messages, `parseFlags([])` 3-key compatibility. |
 | `tests/backfill.test.js` | 8 | 10,000-history (30,000-revision) out-of-order backfill oracle, byte-identical `inspectWindow` parity, range split/resolve at `Number.MAX_SAFE_INTEGER`, atomic rollback, no-op replays, `maxRevisions`/`maxHistoryEvents` limits. |
 | `tests/explain.test.js` | 9 | 1,000-window causal oracle, 1,000-identity-horizon oracle, 1,000-timestamp-tie oracle, 1,000 discover paths, partial context & compacted coverage exhaustiveness, pinned examples, safe quoting, CLI `--explain`. |
-| `tests/stream.test.js` | 11 | Single-stream & bounded multi-stream JSONL streaming, monotonic/random-ID parity oracles, chunk-boundary sorting, `onlyReview`, exact 1-based line errors, real subprocess `SIGKILL` byte-for-byte resume parity, `checkpoint mismatch` vs `corrupt storage`, `flow-check-stream` CLI. |
+| `tests/storage-compat.test.js` | 3 | Golden write digests, journal and checkpoint bytes, and legacy explanations. Set `FLOW_PREVIOUS` and `FLOW_ROLLBACK` to local module entry points for cross-version checks. |
+| `tests/log-safety.test.js` | 46 | JSON history round trips, legacy snapshots, log limits, error lines, evidence conflicts, pending states, CSV demo scripts, benchmark gates and packaging. |
+| `tests/stream.test.js` | 32 | File alias protection, single-stream & bounded multi-stream JSONL streaming, monotonic/random-ID parity oracles, chunk-boundary sorting, `onlyReview`, exact 1-based line errors, real subprocess `SIGKILL` byte-for-byte resume parity, `checkpoint mismatch` vs `corrupt storage`, `flow-check-stream` CLI. |
 | `tests/build-og.test.js` | 1 | `scripts/build-og.mjs --check` (missing, corrupt, wrong-size, stale hash vs matching 1200x630 PNG with SVG SHA-256 `tEXt` chunk). |
 
 Fixtures: 16 positive cases with hand-computed reports and exit codes (`fixtures/positive/`), 14 negative cases with their error message (`fixtures/negative/`), and 2 golden snapshots in versions 1 and 2, whose digests were computed independently with `shasum -a 256` (`fixtures/snapshots/`). All are synthetic. Fixtures and tests are not packed.

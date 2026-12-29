@@ -16,6 +16,7 @@ const CODES = new Map([
   ['event inside missing range', 'ERR_EVENT_IN_MISSING_RANGE'],
   ['check limit', 'ERR_CHECK_LIMIT'],
   ['output limit', 'ERR_OUTPUT_LIMIT'],
+  ['history mismatch; make a new report', 'ERR_INVALID_REPORT'],
   ['invalid report', 'ERR_INVALID_REPORT'],
   ['invalid snapshot', 'ERR_INVALID_SNAPSHOT'],
   ['snapshot version', 'ERR_SNAPSHOT_VERSION'],

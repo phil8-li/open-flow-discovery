@@ -41,6 +41,7 @@ const kinds: string[] = found.findings.map(f => f.kind)
 
 const missing: readonly SeqRange[] = normalizeRanges([[5, 6], [7, 7]])
 const report: WindowReport = inspectWindow(events, policy, {missing, maxChecks: 10})
+const historyCount: number | undefined = report.historyFingerprint?.count
 const check: WindowCheck | undefined = report.checks[0]
 const hidden: SeqRange | null = check ? check.hidden : null
 const status: 'unknown' | 'gap' | 'observed' | undefined = check?.status
@@ -48,6 +49,7 @@ const pending: readonly string[] = [...report.untriggered, ...report.undetermine
 
 let snapshot: Snapshot = createSnapshot(policy, {maxIdentityEntries: 100, maxRanges: undefined})
 const step: Resumed = resumeInspect(snapshot, events, policy, {missing})
+const historyHash: string | undefined = step.report.historyFingerprint?.hash
 snapshot = JSON.parse(JSON.stringify(step.snapshot)) as Snapshot
 const version: 2 = snapshot.snapshotVersion
 const constant: 2 = SNAPSHOT_VERSION
@@ -155,6 +157,7 @@ const revCount: number = flowHistory.revisions
 const revCov: readonly SeqRange[] = flowHistory.coverage
 const seedHistory: BackfillHistory = {events, missing: [[4, 5]]}
 const pureBackfill: BackfillResult = backfillInspect(seedHistory, [{id: 99, stream: 'build-7', step: 'review', seq: 4}], policy, {resolved: [[5, 5]]})
+const pendingRule: string | undefined = pureBackfill.summary.pendingChanges?.[0]?.rule
 const rewound: number | null = pureBackfill.summary.rewoundTo
 
 // Log parsers and presets
@@ -177,6 +180,7 @@ const orderDoubt: OrderDoubt | undefined = logRep1.cases[0]?.report.checks[0]?.o
 // Explanations
 const expCtx: ExplainContext = {events, snapshot, missing}
 const expReport: ReportExplanation = explainReport(report, policy, expCtx)
+const withHistory: ReportExplanation = explainReport(legacy, policy, {events})
 const expPlain: ReportExplanation = explainReport(legacy, policy)
 const expCheck: CheckExplanation | undefined = check ? explainCheck(check, policy, expCtx) : undefined
 const expDiscover: DiscoverExplanation = explainDiscover(found, {expected: ['review', 'test', 'deploy']})
@@ -196,6 +200,8 @@ const runStream = async (): Promise<StreamSummary> => {
     onlyReview: false,
     signal: cancelSignal,
   }
+  const writer = {path: 'checks.jsonl', write(_text: string) {}}
+  await streamInspect({input: 'events.jsonl', output: writer, policy: streamPolicy})
   const res: StreamResult = await streamInspect(opts)
   return res.summary
 }

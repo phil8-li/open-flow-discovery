@@ -17,7 +17,7 @@
 // answered. The index itself is not consulted for the past; the host may attach, fill or detach it.
 import {fail, FlowError, guardAsync} from './errors.js'
 import {compilePolicy, deepFreeze, exactKeys, isCode, isKey, isObject, isRecord, isSeq, onlyKeys, own} from './input.js'
-import {collectQueryIds, createSnapshot, digestOf, parseBounds, planAsyncBatch, resumeInspect} from './snapshot.js'
+import {collectQueryIds, createSnapshot, digestOf, parseBounds, planAsyncBatch, resumeInspect, resumeInspectCompiled} from './snapshot.js'
 import {parseOptions} from './window.js'
 import {isSignal, openAsyncIndex, openIndex, validLimit, validTimeout} from './identity.js'
 import {LIMITS} from './limits.js'
@@ -296,7 +296,8 @@ export function openFlow(options) {
     const evaluateOn = (snap, content, limits, index) => {
       const events = content.events.map(([seq, id, step]) => ({id, stream, step, seq}))
       const {missing, maxChecks} = content
-      return resumeInspect(snap, events, policy, {missing, maxChecks, ...limits, identityIndex: index})
+      return deepFreeze(resumeInspectCompiled(snap, events, compiled, digest,
+        {missing, maxChecks, ...limits, identityIndex: index}))
     }
     const evaluateAsyncOn = (snap, content, limits, answers) => {
       const events = content.events.map(([seq, id, step]) => ({id, stream, step, seq}))

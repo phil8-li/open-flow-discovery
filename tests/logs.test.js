@@ -1,6 +1,7 @@
 // Independent failing oracle tests for Goal 1: presets, timestamps, tied-order semantics,
 // CSV, XES, OCEL 2.0, inspectLog, limits and hardening.
 import test from 'node:test'
+import {expectedHistory} from './support/history.js'
 import assert from 'node:assert/strict'
 import {
   FlowError,
@@ -113,6 +114,7 @@ test('inspectCsv: exact #13 release-review example defaults to complete: false',
     cases: [{
       stream: 'r1',
       report: {
+        historyFingerprint: expectedHistory([{id: 'L2', step: 'review', seq: 0}, {id: 'L3', step: 'publish', seq: 1}]),
         complete: false,
         checks: [{
           rule: 'release-review',
@@ -592,7 +594,7 @@ test('parseXes: lifecycle filter requirement, skipped counts, DOCTYPE and record
     </event>
   </trace>
 </log>`
-  assertFlowError(() => parseXes(withStart), 'lifecycle required', 'ERR_LIFECYCLE')
+  assertFlowError(() => parseXes(withStart), 'lifecycle required', 'ERR_LIFECYCLE', 7)
 
   const keptComplete = parseXes(withStart, {lifecycle: ['complete']})
   assert.equal(keptComplete.cases[0].events.length, 2)

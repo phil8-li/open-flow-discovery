@@ -9,7 +9,7 @@ import {isCode, isRecord, onlyKeys, own} from './src/input.js'
 import {LIMITS} from './src/limits.js'
 import {PRESETS, presetRule} from './src/presets.js'
 import {MESSAGES} from './src/cli-core.js'
-import {streamInspect} from './src/stream.js'
+import {inspectStreamFiles} from './src/stream.js'
 
 const USAGE = [
   'Usage: flow-check-stream (--policy FILE | --preset NAME)... [--scope NAME] [--complete]',
@@ -114,6 +114,7 @@ function parseStreamFlags(argv) {
 }
 
 const stdoutWriter = {
+  fd: process.stdout.fd,
   write(text) {
     if (process.stdout.write(text)) return
     return new Promise((resolve, reject) => {
@@ -212,7 +213,7 @@ async function main() {
     if (flags.maxStreams !== undefined) opts.maxStreams = flags.maxStreams
     if (flags.maxIdentityEntries !== undefined) opts.maxIdentityEntries = flags.maxIdentityEntries
 
-    const {summary} = await streamInspect(opts)
+    const {summary} = await inspectStreamFiles(opts, flags.policy ? [flags.policy] : [])
     if (isClear(summary)) {
       process.exitCode = 0
     } else {

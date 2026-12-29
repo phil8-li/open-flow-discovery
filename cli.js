@@ -33,9 +33,7 @@ let input = null
 let policyText
 const flags = parseFlags(argv)
 if (flags !== null && !flags.help) {
-  const maxInput = flags.format !== undefined && flags.format !== 'json'
-    ? LIMITS.maxLogBytes
-    : LIMITS.maxInputBytes
+  const maxInput = LIMITS.maxInputBytes
   const chunks = []
   let bytes = 0
   let overflow = false

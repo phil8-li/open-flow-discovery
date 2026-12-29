@@ -2,6 +2,7 @@
 // Events sharing a seq belong to one overlapping time group: no check depending on an unknown
 // within-group order ever becomes observed or a false gap. Without ties, each case report is
 // identical to inspectWindow on those events.
+import {fingerprint, withHistory} from './history.js'
 import {fail, guard} from './errors.js'
 import {compilePolicy, deepFreeze, exactKeys, isCode, isKey, isRecord, isSeq, onlyKeys, own} from './input.js'
 import {LIMITS} from './limits.js'
@@ -58,7 +59,7 @@ function splitInspectOptions(options, allowedParserKeys) {
   return {parserOptions: hasParserOption ? parserOptions : undefined, maxChecks}
 }
 
-function validateLog(log) {
+export function validateLog(log) {
   if (!isRecord(log) || !exactKeys(log, LOG_KEYS)) fail('invalid stream')
   const format = own(log, 'format')
   const order = own(log, 'order')
@@ -102,7 +103,7 @@ function validateLog(log) {
       prevSeq = normSeq
       totalEvents++
       if (totalEvents > LIMITS.maxLogEvents) fail('log limit')
-      events.push({id: typeof id === 'number' ? id + 0 : id, stream, step, seq: normSeq})
+      events.push({id: typeof id === 'number' ? id + 0 : id, stream, step, seq: normSeq, line})
     }
     cases.push({stream, events})
   }
@@ -118,7 +119,9 @@ function validateLog(log) {
 function evaluateCase(compiled, events, seenSteps, counters, maxChecks) {
   // Partition contiguous events with equal seq into groups.
   const groups = []
+  const positions = new Map()
   for (const event of events) {
+    positions.set(event, positions.size)
     seenSteps.add(event.step)
     const last = groups[groups.length - 1]
     if (last !== undefined && last[0].seq === event.seq) last.push(event)
@@ -128,7 +131,7 @@ function evaluateCase(compiled, events, seenSteps, counters, maxChecks) {
   // prevGroup maps policy step -> {groupIndex, events: Event[] in file order}.
   const prevGroup = new Map()
   const checks = []
-  let budget = LIMITS.maxEvaluations
+  const chargeTies = counters.reserve
 
   for (let g = 0; g < groups.length; g++) {
     const group = groups[g]
@@ -150,43 +153,54 @@ function evaluateCase(compiled, events, seenSteps, counters, maxChecks) {
       const triggeredRules = compiled.triggers.get(ev.step)
       if (triggeredRules === undefined) continue
       for (const rule of triggeredRules) {
-        budget -= rule.require.length + Math.max(0, rule.resets.length - 1)
-        if (budget < 0) fail('evaluation limit')
+        counters.budget -= rule.require.length + Math.max(0, rule.resets.length - 1)
+        if (counters.budget < 0) fail('evaluation limit')
         if (counters.totalChecks >= maxChecks) fail('check limit')
 
         const tied = []
-        const resetSet = rule.resets.length > 0 ? new Set(rule.resets) : null
-
-        // Collect all reset events in K (file order) and in the latest earlier reset group Kr.
-        const kResetEvents = resetSet === null ? [] : group.filter(e => resetSet.has(e.step))
+        // Read only indexed reset steps. Merge different reset lists in file order.
+        const resetsIn = get => {
+          const lists = rule.resets.map(get).filter(Boolean)
+          const size = lists.reduce((n, list) => n + list.length, 0)
+          // Materialize only after the caller has reserved the output references.
+          let merged
+          const events = () => merged ??= lists.length === 1 ? lists[0]
+            : lists.flat().sort((a, b) => positions.get(a) - positions.get(b))
+          return {size, events}
+        }
+        const current = resetsIn(step => inK.get(step))
         let kr = -1
         for (const rStep of rule.resets) {
           const rec = prevGroup.get(rStep)
           if (rec !== undefined && rec.groupIndex > kr) kr = rec.groupIndex
         }
-        const krResetEvents = kr >= 0 ? groups[kr].filter(e => resetSet.has(e.step)) : []
-        const krResetIds = krResetEvents.map(e => e.id)
-        const kResetIds = kResetEvents.map(e => e.id)
+        const previous = kr < 0 ? {size: 0} : resetsIn(step => {
+          const rec = prevGroup.get(step)
+          return rec?.groupIndex === kr ? rec.events : undefined
+        })
+        let krResetIds, kResetIds
 
         // Reset resolution: ambiguous if K has a reset or Kr has two or more.
         let resetId = null
-        if (kResetEvents.length > 0) {
+        if (current.size > 0) {
           for (const rStep of rule.resets) {
             const list = inK.get(rStep)
             if (list !== undefined) {
+              chargeTies(list.length + 1)
               tied.push({role: 'reset', step: rStep, ids: list.map(e => e.id), conflict: 'trigger', with: [ev.id]})
             }
           }
-        } else if (krResetEvents.length >= 2) {
+        } else if (previous.size >= 2) {
           for (const rStep of rule.resets) {
             const rec = prevGroup.get(rStep)
             if (rec !== undefined && rec.groupIndex === kr) {
-              const otherIds = krResetEvents.filter(e => e.step !== rStep).map(e => e.id)
+              chargeTies(previous.size)
+              const otherIds = previous.events().filter(e => e.step !== rStep).map(e => e.id)
               tied.push({role: 'reset', step: rStep, ids: rec.events.map(e => e.id), conflict: 'peer', with: otherIds})
             }
           }
-        } else if (krResetEvents.length === 1) {
-          resetId = krResetEvents[0].id
+        } else if (previous.size === 1) {
+          resetId = previous.events()[0].id
         }
 
         // Required steps resolution (in rule order).
@@ -195,6 +209,7 @@ function evaluateCase(compiled, events, seenSteps, counters, maxChecks) {
         for (const step of rule.require) {
           const kStep = inK.get(step)
           if (kStep !== undefined) {
+            chargeTies(kStep.length + 1)
             tied.push({role: 'evidence', step, ids: kStep.map(e => e.id), conflict: 'trigger', with: [ev.id]})
             continue
           }
@@ -208,9 +223,12 @@ function evaluateCase(compiled, events, seenSteps, counters, maxChecks) {
           if (ks === -1 || ks < kr) {
             earlierKind = 'missing'
           } else if (ks === kr) {
+            chargeTies(prev.events.length + previous.size)
+            krResetIds ??= previous.events().map(e => e.id)
             earlierKind = 'ambiguous'
             earlierEntry = {role: 'evidence', step, ids: prev.events.map(e => e.id), conflict: 'reset', with: krResetIds}
           } else if (prev.events.length >= 2) {
+            chargeTies(prev.events.length)
             earlierKind = 'ambiguous'
             earlierEntry = {role: 'evidence', step, ids: prev.events.map(e => e.id), conflict: 'peer', with: []}
           } else {
@@ -218,10 +236,12 @@ function evaluateCase(compiled, events, seenSteps, counters, maxChecks) {
             earlierEvent = prev.events[0]
           }
 
-          if (kResetEvents.length > 0) {
+          if (current.size > 0) {
             if (earlierKind === 'missing') {
               missing.push(step)
             } else if (earlierKind === 'evidence') {
+              chargeTies(1 + current.size)
+              kResetIds ??= current.events().map(e => e.id)
               tied.push({role: 'evidence', step, ids: [earlierEvent.id], conflict: 'reset-trigger', with: kResetIds})
             } else {
               tied.push(earlierEntry)
@@ -274,14 +294,23 @@ function evaluateCase(compiled, events, seenSteps, counters, maxChecks) {
   }
 }
 
-function runInspectLog(validatedLog, compiled, maxChecks) {
+export function referenceBudget() {
+  let remaining = LIMITS.maxEvaluations
+  return count => {
+    remaining -= count
+    if (remaining < 0) fail('evaluation limit')
+  }
+}
+
+export function runInspectLog(validatedLog, compiled, maxChecks = LIMITS.maxChecks, reserve = referenceBudget()) {
   const seenSteps = new Set()
-  const counters = {totalChecks: 0, tied: 0, observed: 0, gap: 0, unknown: 0}
+  const counters = {budget: LIMITS.maxEvaluations, reserve, totalChecks: 0, tied: 0, observed: 0, gap: 0, unknown: 0}
   let totalEvents = 0
   const cases = []
   for (const entry of validatedLog.cases) {
     totalEvents += entry.events.length
     const report = evaluateCase(compiled, entry.events, seenSteps, counters, maxChecks)
+    withHistory(report, fingerprint(entry.events))
     cases.push({stream: entry.stream, report})
   }
 

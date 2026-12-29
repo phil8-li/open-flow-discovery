@@ -1,5 +1,6 @@
 // FL-05 coverage intervals: inspectWindow and normalizeRanges.
 import test from 'node:test'
+import {expectedHistory} from './support/history.js'
 import assert from 'node:assert/strict'
 import {createSnapshot, inspect, inspectWindow, normalizeRanges, policyDigest, resumeInspect, LIMITS} from '../index.js'
 import {positive, negative, windowOptions, deepFrozenCopy} from './support/fixtures.js'
@@ -30,7 +31,7 @@ test('FL-05 positive fixtures match their hand-computed reports', () => {
   assert(positive.length >= 16)
   for (const fixture of positive) {
     const report = inspectWindow(fixture.input.events, fixture.input.policy, windowOptions(fixture.input))
-    assert.deepEqual(plain(report), fixture.window, fixture.name)
+    assert.deepEqual(plain(report), {...fixture.window, historyFingerprint: expectedHistory(fixture.input.events)}, fixture.name)
   }
 })
 
@@ -136,7 +137,7 @@ test('an observed event inside a declared missing range is rejected at every pos
 })
 
 test('without ranges, inspectWindow equals inspect on every fixture and random history', () => {
-  const strip = report => ({complete: report.complete, untriggered: plain(report.untriggered),
+  const strip = report => ({historyFingerprint: report.historyFingerprint, complete: report.complete, untriggered: plain(report.untriggered),
     checks: report.checks.map(({hidden, ...check}) => (assert.equal(hidden, null), plain(check)))})
   for (const {input} of positive) {
     const {events, policy} = input

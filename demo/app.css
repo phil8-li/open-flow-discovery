@@ -229,3 +229,15 @@ td .status { margin: 0; }
   .event[aria-pressed="true"], .rule.used { outline: 2px solid Highlight; }
   .bar { background: CanvasText; }
 }
+
+#csv-form:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 12px;
+  align-items: end;
+}
+#csv-form label { display: grid; gap: 4px; min-width: 0; }
+#csv-form select { width: 100%; min-width: 0; }
+#csv-result { margin-top: 16px; }
+#csv-result li { padding-block: 10px; border-top: 1px solid var(--border); }
+#csv-result ul { margin-top: 12px; }

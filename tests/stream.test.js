@@ -3,12 +3,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {spawn, spawnSync} from 'node:child_process'
+import files from 'node:fs/promises'
+import {syncBuiltinESMExports} from 'node:module'
 import {
   existsSync,
+  createReadStream,
+  openSync, closeSync,
+  linkSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   truncateSync,
   unlinkSync,
   writeFileSync,
@@ -635,3 +641,312 @@ test('flow-check-stream CLI: exit 0, exit 1 with review hint, exit 2 on error, a
     assert(/overwrit/i.test(rh.stdout), '--help should state that the output file is overwritten')
   })
 })
+
+for (const alias of ['same', 'symbolic', 'hard', 'checkpoint', 'shared destination', 'temporary']) {
+  test('stream path safety: ' + alias, () => withTmpAsync(async dir => {
+    const input = join(dir, 'events')
+    const output = join(dir, 'checks')
+    const checkpoint = join(dir, 'state')
+    const data = '{"id":1,"stream":"s","step":"review","seq":0}\n'
+    writeFileSync(input, data)
+    const options = {input, output, checkpoint, policy: {scope: 's', rules: [presetRule('release-review')]}}
+    if (alias === 'same') options.output = input
+    if (alias === 'symbolic') symlinkSync(input, output)
+    if (alias === 'hard') linkSync(input, output)
+    if (alias === 'checkpoint') linkSync(input, checkpoint)
+    if (alias === 'shared destination') options.checkpoint = output
+    if (['same', 'symbolic', 'hard'].includes(alias)) {
+      await assert.rejects(streamInspect({...options, checkpoint: undefined}), {code: 'ERR_INVALID_OPTIONS'})
+      assert.equal(readFileSync(input, 'utf8'), data)
+    }
+    if (alias === 'temporary') {
+      symlinkSync(input, checkpoint + '.tmp')
+      await streamInspect(options)
+    } else await assert.rejects(streamInspect(options), {code: 'ERR_INVALID_OPTIONS'})
+    assert.equal(readFileSync(input, 'utf8'), data)
+  }))
+}
+
+for (const source of ['stdin', 'policy']) {
+  test('stream destination protects ' + source, () => withTmp(dir => {
+    for (let i = 0; i < 12; i++) {
+      const path = join(dir, 'source' + i)
+      const output = i % 4 === 0 ? path : join(dir, 'result' + i)
+      const data = JSON.stringify(source === 'stdin' ? {id: i + 1, stream: 's', step: 'publish', seq: i}
+        : {rules: [presetRule('release-review')], complete: i % 2 === 0})
+      writeFileSync(path, data)
+      if (i % 4 === 1) linkSync(path, output)
+      if (i % 4 === 2) symlinkSync(path, output)
+      const fd = openSync(path, 'r')
+      const args = source === 'stdin' ? ['--preset', 'release-review'] : ['--policy', path]
+      const result = spawnSync(process.execPath, [streamCliPath, ...args, '--output', output],
+        {stdio: [source === 'stdin' ? fd : 'ignore', 'pipe', 'pipe']})
+      closeSync(fd)
+      if (i % 4 === 3) assert.ok(result.status < 2)
+      else assert.equal(result.status, 2)
+      assert.equal(readFileSync(path, 'utf8'), data)
+    }
+  }))
+}
+
+test('failed streams preserve finished files', () => withTmpAsync(async dir => {
+  const input = join(dir, 'input')
+  const output = join(dir, 'output')
+  for (let i = 0; i < 12; i++) {
+    writeFileSync(input, '\n'.repeat(i) + '{')
+    writeFileSync(output, 'finished ' + i)
+    await assert.rejects(streamInspect({input, output, checkpoint: i % 2 ? join(dir, 'state') : undefined,
+      policy: {rules: [presetRule('release-review')]}}), {code: 'ERR_MALFORMED_LOG'})
+    assert.equal(readFileSync(output, 'utf8'), 'finished ' + i)
+  }
+}))
+
+test('redirected files stay protected alongside named inputs', () => withTmp(dir => {
+  const input = join(dir, 'events')
+  const redirected = join(dir, 'redirected')
+  writeFileSync(input, '')
+  for (let i = 0; i < 10; i++) {
+    writeFileSync(redirected, 'keep ' + i)
+    const fd = openSync(redirected, 'r')
+    const out = join(dir, 'alias' + i)
+    if (i % 2) linkSync(redirected, out)
+    else symlinkSync(redirected, out)
+    const result = spawnSync(process.execPath, [streamCliPath, '--preset', 'release-review',
+      '--input', input, '--output', out], {stdio: [fd, 'pipe', 'pipe']})
+    closeSync(fd)
+    assert.equal(result.status, 2)
+    assert.equal(readFileSync(redirected, 'utf8'), 'keep ' + i)
+  }
+}))
+
+const filePolicy = {scope: 's', complete: true, rules: [presetRule('release-review')]}
+const reviewLine = JSON.stringify({id: 1, stream: 's', step: 'review', seq: 0}) + '\n'
+
+test('resume after every output and checkpoint write', context => withTmpAsync(async dir => {
+  const input = join(dir, 'input')
+  const handle = await files.open(input, 'w')
+  const prototype = Object.getPrototypeOf(handle)
+  await handle.close()
+  let stop, steps, retained, atPublish
+  for (const [target, method] of [[prototype, 'write'], [prototype, 'writeFile'], [prototype, 'sync'], [files, 'rename']]) {
+    const original = target[method]
+    context.mock.method(target, method, async function (...args) {
+      if (method === 'rename' && args[1] === retained) atPublish = statSync(retained + '.partial').ino
+      const result = await original.apply(this, args)
+      if (++steps === stop) throw new Error('interrupted')
+      return result
+    })
+  }
+  syncBuiltinESMExports()
+  context.after(() => { context.mock.restoreAll(); syncBuiltinESMExports() })
+  for (let count = 1; count <= 10; count++) {
+    const rows = Array.from({length: count}, (_, index) => JSON.stringify({id: index + 2, stream: 's', step: 'publish', seq: index + 1}))
+    writeFileSync(input, reviewLine + rows.join('\n') + (count % 2 ? '\n' : ''))
+    const baseline = join(dir, 'baseline')
+    await streamInspect({input, output: baseline, policy: filePolicy})
+    for (let point = 1; ; point++) {
+      const output = join(dir, `${count}-${point}`)
+      const options = {input, output, checkpoint: output + '.state', policy: filePolicy, checkpointEveryLines: 1}
+      steps = 0
+      stop = point
+      const error = await streamInspect(options).then(() => null, error => error.code)
+      stop = null
+      if (!error) break
+      assert.equal(error, 'ERR_STORAGE')
+      const partial = output + '.partial'
+      const saved = existsSync(partial) && readFileSync(partial)
+      if (saved) linkSync(partial, output + '.saved')
+      const grown = saved && existsSync(options.checkpoint) &&
+        saved.length > JSON.parse(readFileSync(options.checkpoint, 'utf8').split('\n')[0]).output.bytes
+      retained = grown ? output : null
+      const inode = grown && statSync(partial).ino
+      await streamInspect(options)
+      if (grown) assert.equal(atPublish, inode)
+      assert.deepEqual(readFileSync(output), readFileSync(baseline))
+      if (saved) assert.deepEqual(readFileSync(output + '.saved'), saved)
+      assert.equal(existsSync(partial), false)
+    }
+  }
+}))
+
+test('interrupted prefix copies retain the original until publication', context => withTmpAsync(async dir => {
+  const input = join(dir, 'input')
+  const handle = await files.open(input, 'w')
+  const prototype = Object.getPrototypeOf(handle)
+  await handle.close()
+  for (let index = 0; index < 12; index++) {
+    const output = join(dir, String(index))
+    const partial = output + '.partial'
+    const options = {input, output, checkpoint: output + '.state', policy: filePolicy, checkpointEveryLines: 1}
+    const prefix = reviewLine + JSON.stringify({id: 2, stream: 's', step: 'publish', seq: index + 1}) + '\n'.repeat(32767)
+    writeFileSync(input, prefix + '{')
+    await assert.rejects(streamInspect(options), {code: 'ERR_MALFORMED_LOG'})
+    const original = readFileSync(partial)
+    const grown = Buffer.concat([original, Buffer.alloc(index + 1, 35)])
+    if (index % 3 === 0) grown[index] ^= 1
+    writeFileSync(partial, grown)
+    writeFileSync(input, prefix + JSON.stringify({id: 3, stream: 's', step: 'publish', seq: index + 2}))
+    if (index % 3) {
+      const method = index % 3 === 1 ? 'writeFile' : 'write'
+      const write = prototype[method]
+      const interrupt = context.mock.method(prototype, method, async function (...args) {
+        await write.apply(this, args)
+        throw new Error('interrupted')
+      })
+      await assert.rejects(streamInspect(options), {code: 'ERR_STORAGE'})
+      interrupt.mock.restore()
+    } else await assert.rejects(streamInspect(options), {code: 'ERR_CHECKPOINT_MISMATCH'})
+    assert.deepEqual(readFileSync(partial), grown)
+    if (index % 3 === 0) writeFileSync(partial, original)
+    await streamInspect(options)
+    await streamInspect({input, output: output + '.expected', policy: filePolicy})
+    assert.deepEqual(readFileSync(output), readFileSync(output + '.expected'))
+    assert.equal(existsSync(partial), false)
+  }
+}))
+
+test('CLI stdout checks file identity before reading events', () => withTmp(dir => {
+  const outcomes = []
+  for (let index = 0; index < 12; index++) {
+    const input = join(dir, 'input' + index)
+    const path = join(dir, 'redirect' + index)
+    writeFileSync(input, reviewLine.repeat(index) + '{')
+    if (index % 3 === 0) linkSync(input, path)
+    else if (index % 3 === 1) symlinkSync(input, path)
+    else writeFileSync(path, '')
+    const fd = openSync(path, 'r')
+    try {
+      const result = spawnSync(process.execPath, [streamCliPath, '--input', input, '--preset', 'release-review'],
+        {stdio: ['ignore', fd, 'pipe'], encoding: 'utf8'})
+      outcomes.push(result.stderr.split('\n')[0])
+    } finally { closeSync(fd) }
+  }
+  assert.deepEqual(outcomes, outcomes.map((_, index) => index % 3 === 2 ? `Invalid stream input at line ${index + 1}.` : 'Invalid arguments.'))
+}))
+
+test('file streams protect path and descriptor aliases', () => withTmpAsync(async dir => {
+  for (const kind of ['path', 'buffer', 'fd']) for (const alias of ['distinct', 'direct', 'hard', 'symbolic']) {
+    const path = join(dir, kind + alias)
+    writeFileSync(path, reviewLine)
+    const output = alias === 'direct' ? path : path + '.out'
+    if (alias === 'hard') linkSync(path, output)
+    if (alias === 'symbolic') symlinkSync(path, output)
+    const input = kind === 'fd' ? createReadStream(null, {fd: openSync(path, 'r')})
+      : createReadStream(kind === 'buffer' ? Buffer.from(path) : path)
+    try {
+      const result = streamInspect({input, output, policy: filePolicy})
+      if (alias === 'distinct') assert.equal((await result).summary.events, 1)
+      else await assert.rejects(result, {code: 'ERR_INVALID_OPTIONS'})
+      assert.equal(readFileSync(path, 'utf8'), reviewLine)
+    } finally { input.destroy() }
+  }
+}))
+
+for (const resume of [true, false]) test(resume ? 'resume copies an empty checkpoint prefix' : 'fresh start replaces orphan partial',
+  () => withTmpAsync(async dir => {
+    const input = join(dir, 'input')
+    const prefix = reviewLine + '\n'.repeat(32767)
+    for (let i = 0; i < 12; i++) {
+      const output = join(dir, String(i))
+      const options = {input, output, checkpoint: output + '.state', policy: filePolicy, checkpointEveryLines: 1}
+      const partial = output + '.partial'
+      if (resume) {
+        writeFileSync(input, prefix + '{')
+        await assert.rejects(streamInspect(options), {code: 'ERR_MALFORMED_LOG'})
+      }
+      const bytes = 'unrelated'.repeat(i)
+      writeFileSync(partial, bytes)
+      linkSync(partial, output + '.saved')
+      writeFileSync(input, prefix)
+      const result = await streamInspect(options)
+      assert.equal(result.summary.events, 1)
+      const baseline = output + '.baseline'
+      await streamInspect({input, output: baseline, policy: filePolicy})
+      assert.deepEqual(readFileSync(output), readFileSync(baseline))
+      assert.equal(readFileSync(output + '.saved', 'utf8'), bytes)
+      assert.equal(existsSync(partial), false)
+    }
+  }))
+
+test('writer identities are checked before writing', () => withTmpAsync(async dir => {
+  const input = join(dir, 'input')
+  writeFileSync(input, reviewLine)
+  const outcomes = []
+  for (let i = 0; i < 12; i++) {
+    const path = join(dir, 'writer' + i)
+    if (i % 3 === 0) linkSync(input, path)
+    else if (i % 3 === 1) symlinkSync(input, path)
+    else writeFileSync(path, '')
+    const fd = openSync(path, 'r')
+    try {
+      let writes = 0
+      const output = {write() { writes++ }}
+      if (i % 4 !== 2) output.path = i % 4 === 1 ? Buffer.from(path) : path
+      if (i % 4 >= 2) output.fd = fd
+      const code = await streamInspect({input, output, policy: filePolicy}).then(() => null, e => e.code)
+      outcomes.push([code, writes > 0])
+    } finally { closeSync(fd) }
+  }
+  assert.deepEqual(outcomes, outcomes.map((_, i) => i % 3 === 2 ? [null, true] : ['ERR_INVALID_OPTIONS', false]))
+}))
+
+test('absent destinations compare case in the resolved folder', () => withTmpAsync(async dir => {
+  const input = join(dir, 'input')
+  writeFileSync(input, reviewLine)
+  symlinkSync(dir, join(dir, 'link'))
+  const codes = []
+  for (let i = 0; i < 12; i++) {
+    const output = join(dir, 'Report' + i)
+    const checkpoint = join(dir, i % 2 ? 'link' : '.', (i % 3 ? 'REPORT' : 'state') + i)
+    codes.push(await streamInspect({input, output, checkpoint, policy: filePolicy}).then(() => null, e => e.code))
+  }
+  assert.deepEqual(codes, codes.map((_, i) => i % 3 ? 'ERR_INVALID_OPTIONS' : null))
+}))
+
+for (const done of [false, true]) test(done ? 'exact resume size for completed output' : 'resume copies a matching partial prefix', () => withTmpAsync(async dir => {
+  const input = join(dir, 'input')
+  const outcomes = []
+  for (let i = 0; i < 12; i++) {
+    const output = join(dir, 'output' + i)
+    const options = {input, output, checkpoint: output + '.state', policy: filePolicy, checkpointEveryLines: 1}
+    const prefix = reviewLine + JSON.stringify({id: 2, stream: 's', step: 'publish', seq: i + 1}) + '\n'.repeat(32767)
+    writeFileSync(input, prefix + (done ? '' : '{'))
+    if (done) await streamInspect(options)
+    else await assert.rejects(streamInspect(options), {code: 'ERR_MALFORMED_LOG'})
+    writeFileSync(input, prefix)
+    const file = done ? output : output + '.partial'
+    const saved = readFileSync(file, 'utf8')
+    const bytes = saved + 'x'.repeat(i * i)
+    if (!done) {
+      assert.ok(saved.length)
+      const damaged = '!' + bytes.slice(1)
+      writeFileSync(file, damaged)
+      await assert.rejects(streamInspect(options), {code: 'ERR_CHECKPOINT_MISMATCH'})
+      assert.equal(readFileSync(file, 'utf8'), damaged)
+      linkSync(file, output + '.saved')
+    }
+    writeFileSync(file, bytes)
+    const code = await streamInspect(options).then(() => null, e => e.code)
+    if (!done) {
+      const baseline = output + '.baseline'
+      await streamInspect({input, output: baseline, policy: filePolicy})
+      assert.deepEqual(readFileSync(output), readFileSync(baseline))
+      assert.equal(existsSync(file), false)
+    }
+    outcomes.push([code, readFileSync(done ? file : output + '.saved', 'utf8') === bytes])
+  }
+  assert.deepEqual(outcomes, outcomes.map((_, i) => [done && i ? 'ERR_CHECKPOINT_MISMATCH' : null, true]))
+}))
+
+test('short fresh runs remove orphan partials', () => withTmpAsync(async dir => {
+  const input = join(dir, 'input')
+  const leftovers = []
+  for (let i = 0; i < 12; i++) {
+    const output = join(dir, 'output' + i)
+    writeFileSync(input, reviewLine + '\n'.repeat(i))
+    if (i % 3) writeFileSync(output + '.partial', 'old'.repeat(i))
+    await streamInspect({input, output, checkpoint: output + '.state', policy: filePolicy})
+    if (existsSync(output + '.partial')) leftovers.push(i)
+  }
+  assert.deepEqual(leftovers, [])
+}))

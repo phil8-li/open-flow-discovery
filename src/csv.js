@@ -49,7 +49,7 @@ export function parseCsvOptions(options) {
 
 // Read one RFC 4180 record starting at pos/line, skipping empty lines first.
 // Returns {fields, startLine, pos, line} or null at EOF.
-function readRecord(text, pos, line, delimCode) {
+export function readRecord(text, pos, line, delimCode) {
   const len = text.length
   while (pos < len) {
     const c = text.charCodeAt(pos)

@@ -20,11 +20,11 @@ const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
 
 const EXPECTED_FILES = ['CHANGELOG.md', 'LICENSE', 'README.md', 'browser.d.ts', 'browser.js', 'cli.js',
   'docs/ABOUT.md', 'docs/ARCHITECTURE.md', 'docs/BENCHMARKS.md', 'docs/MIGRATION.md',
-  'docs/REQUIREMENTS.md', 'docs/ROADMAP.md', 'docs/TESTING.md', 'example.json', 'example.mjs',
+  'docs/REQUIREMENTS.md', 'docs/ROADMAP.md', 'docs/TESTING.md', 'example.json', 'example.mjs', 'examples/release-log.csv',
   'file-store.d.ts', 'file-store.js', 'index.d.ts', 'index.js', 'package.json',
   'schema/snapshot-v1.schema.json', 'schema/snapshot-v2.schema.json', 'src/backfill.js', 'src/cli-core.js', 'src/compact.js',
   'src/csv.js', 'src/durable.js', 'src/encode.js', 'src/engine.js', 'src/errors.js', 'src/explain.js', 'src/file-store.js',
-  'src/identity.js', 'src/input.js', 'src/inspect.js', 'src/json-lines.js', 'src/limits.js', 'src/log.js',
+  'src/history.js', 'src/identity.js', 'src/input.js', 'src/inspect.js', 'src/json-lines.js', 'src/limits.js', 'src/log.js',
   'src/ocel.js', 'src/policies.js', 'src/presets.js', 'src/process.js', 'src/ranges.js', 'src/sha256.js',
   'src/snapshot.js', 'src/stream.js', 'src/time.js', 'src/window.js', 'src/xes.js', 'stream-cli.js', 'stream.d.ts',
   'stream.js']
@@ -110,6 +110,19 @@ try {
 
   // 3. The installed CLI: the sample exits 1 (review); invalid input exits 2.
   const cli = join(installed, 'cli.js')
+  const command = readme.match(/^node (.+ --format csv .+) < (.+)$/m)
+  if (!command) throw new Error('Missing README CSV command')
+  const csv = readFileSync(join(fresh, command[2]))
+  const checked = JSON.parse(run(process.execPath, command[1].split(' '), fresh, 1, csv))
+  const finding = checked.explanation.cases[1].checks[0]
+  if (finding.trigger.line !== 6 || finding.recorded !== 'gap') throw new Error('Unexpected CSV finding')
+  for (let lines = 1; lines <= 10; lines++) {
+    const shifted = JSON.parse(run(process.execPath, command[1].split(' '), fresh, 1, '\n'.repeat(lines) + csv))
+    if (shifted.explanation.cases[1].checks[0].trigger.line !== 6 + lines) throw new Error('Unexpected source line')
+  }
+  const json = readme.match(/Run `node (\S+) < (\S+?)`/)
+  if (!json) throw new Error('Missing README JSON command')
+  run(process.execPath, [json[1]], fresh, 1, readFileSync(join(fresh, json[2])))
   run(process.execPath, [cli], app, 1, readFileSync(join(installed, 'example.json')))
   run(process.execPath, [cli, '--max-output-bytes=64'], app, 2, readFileSync(join(installed, 'example.json')))
   run(process.execPath, [cli], app, 2, 'not json')

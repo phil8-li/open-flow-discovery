@@ -4,6 +4,8 @@
 
 Added:
 
+- `streamInspect` and `flow-check-stream` check JSON Lines with resumable checkpoints. The local demo accepts dropped or chosen CSV files with column and preset selection.
+
 - **Multi-reset rules**: `Rule.reset` now accepts `string | readonly string[]` (one-element arrays canonicalize to the string; arrays of 2+ sort by UTF-16 code unit; extra evaluation budget `max(0, resets.length - 1)`). Snapshot version stays `2`, storing `rules[].resets` between `reset` and `require` for multi-reset rules (v1 snapshots with multi-reset rules are rejected; `collectQueryIds` reads all held reset steps).
 - **Error line metadata & new limits**: `FlowError` gains an optional enumerable 1-based `line` property (safe integer >= 1 only, never embedded in `message`), 12 new error codes (`ERR_MALFORMED_LOG`, `ERR_INVALID_RECORD`, `ERR_INVALID_TIMESTAMP`, `ERR_UNKNOWN_COLUMN`, `ERR_OBJECT_TYPE`, `ERR_LIFECYCLE`, `ERR_CONFLICTING_ORDER`, `ERR_UNKNOWN_PRESET`, `ERR_LOG_LIMIT`, `ERR_HISTORY_LIMIT`, `ERR_LINE_LIMIT`, `ERR_CHECKPOINT_MISMATCH`), and 7 new `LIMITS` keys (`maxLogBytes`, `maxLogEvents`, `maxHistoryEvents`, `maxRevisions`, `maxLineBytes`, `maxStreams`, `maxStreamStateBytes`).
 - **Common log parsers & presets**: browser-safe, zero-dependency `parseCsv`, `parseXes`, `parseOcel`, `inspectLog`, `inspectCsv`, `inspectXes`, `inspectOcel`, `PRESETS` (`release-review`, `shipment-scan`, `payment-approval`), and `presetRule`. Imported logs default to `complete: false`, track 1-based line numbers, and report overlapping timestamps as `unknown` with `order: {reason: 'ambiguous-order', tied}` (never guessed). Added `examples/release-log.csv` and CLI flags `--format`, `--preset`, `--policy`, `--complete`, `--column`, `--delimiter`, `--object-type`, `--lifecycle`, `--order`.
@@ -17,6 +19,20 @@ Changed:
 - **Onboarding & packaging**: updated `README.md` first sentence and cold-start 3-column CSV example (verified verbatim in an empty directory by `scripts/consumer-check.mjs`), and excluded `docs/HANDOFF.md` from the packed tarball (`!docs/HANDOFF.md`) with absolute GitHub links in `README.md` and `docs/TESTING.md`.
 
 Fixed:
+
+- Recover unfinished writes from a verified prefix copy. Reject changed completed output sizes, redirected stdout aliases and case-only destination collisions. Clean up orphaned partials after short runs.
+- Keep report fingerprints out of stored snapshots, checkpoints and write digests so replay and rollback remain compatible. Preserve legacy explanations when histories cannot be compared.
+- Prefer a CSV identifier column over `Order`. A checkpoint that fails to save before the output is in place leaves no temporary file behind. Keep all pending CSV findings and their reset lines visible when the demo shortens the check list.
+
+- Protect file stream inputs and partial output during recovery, and bound snapshot size before serialization.
+- Reject mismatched explanation histories, accept XML processing instructions, and check XML names and whitespace.
+- Show source lines for pending CSV findings, rank canonical headers case-insensitively, verify benchmark outcomes and run CLI examples from the installed consumer.
+
+- Preserve stream inputs and existing output on invalid data, validate report witnesses, count expanded references once, and reject misplaced or malformed XML declarations. The CSV demo prefers exact headers and omits ambiguous guesses and stray text.
+
+- Protect stream files from aliasing, reject mixed records, bound staged output and tie expansion, and enforce the CLI input and log evaluation limits.
+- Keep missing coverage and ambiguous witnesses visible, reject contradictory evidence, and report pending rule changes after backfill.
+- Flag empty logs for review, locate CSV and XES errors, reject invalid XML characters, and include the CSV example in the package.
 
 - `analyzeFlow` uses all known time bounds to exclude proven parallel work. It counts returns with only an end, returns in incomplete windows and returns after any missing range as `rework.possible` when overlap cannot be ruled out. Even an untimed repeat after a visible intervening step may have an unfinished start hidden in an earlier gap. Hiding that start no longer increases `rework.total` or adds a witness (FL-10).
 - `handoff-rework` compares certain returns per eligible transition when the actor changes and when the actor stays the same. Both groups exclude uncertain transitions, unknown actors and possible returns. With missing events, the comparison must also hold if the gaps contain unrelated work by unnamed actors (FL-10).

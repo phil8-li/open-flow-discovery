@@ -1,6 +1,7 @@
 // FL-07 incremental replay: createSnapshot and resumeInspect. FL-08 replaced snapshot v1 with v2;
 // the identity window and range compaction have their own tests in identity.test.js.
 import test from 'node:test'
+import {expectedHistory} from './support/history.js'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {createSnapshot, inspectWindow, policyDigest, resumeInspect, LIMITS, SNAPSHOT_VERSION} from '../index.js'
@@ -84,7 +85,7 @@ test('streaming one event at a time through a stored text snapshot equals the ba
     const cuts = sorted.map((_, i) => i).slice(1)
     for (const mode of ['eager', 'lazy']) {
       const {checks, report} = replay(sorted, policy, missing, cuts, mode)
-      assert.deepEqual({...report, checks}, f.window, f.name)
+      assert.deepEqual({...report, checks}, {...f.window, historyFingerprint: expectedHistory(events)}, f.name)
     }
   }
 })
@@ -106,10 +107,12 @@ test('golden v2 snapshots stay byte-stable, and an empty resume changes nothing'
     const source = readFixture(golden.source)
     const {snapshot} = resumeInspect(createSnapshot(source.input.policy), source.input.events, source.input.policy,
       source.input.missing === undefined ? undefined : {missing: source.input.missing})
-    assert.equal(JSON.stringify(snapshot), JSON.stringify(golden.snapshot), file)
+    const expected = golden.snapshot
+    assert.equal(JSON.stringify(snapshot), JSON.stringify(expected), file)
+    assert(validate(schema, snapshot))
     assert(validate(schema, golden.snapshot))
     const next = resumeInspect(golden.snapshot, [], source.input.policy)
-    assert.deepEqual(plain(next.snapshot), golden.snapshot)
+    assert.deepEqual(plain(next.snapshot), expected)
     assert.deepEqual(plain(next.report.untriggered), source.window.untriggered)
     assert.deepEqual(plain(next.report.coverage), source.window.coverage)
   }

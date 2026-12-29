@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync, realpathSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import entity from './entity.json' with { type: 'json' }
 
@@ -114,7 +114,7 @@ export function stageDemoHtml(html) {
   return withIcons.replace('</head>', `${headTags}\n</head>`)
 }
 
-if (import.meta.main) {
+if (realpathSync(process.argv[1] || '.') === import.meta.filename) {
   const target = resolve(process.argv[2] || '.site')
   mkdirSync(target, { recursive: true })
   if (readdirSync(target).length) throw new Error('Choose an empty destination for the Pages build')

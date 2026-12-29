@@ -16,7 +16,9 @@ export type Check = {
   evidence: {step: string; id: Key}[]; missing: string[]
   status: 'unknown' | 'gap' | 'observed'
 }
-export type Report = {complete: boolean; checks: Check[]; untriggered: string[]}
+/** Serializable digest of normalized events. Older reports and snapshots may omit it. */
+export type HistoryFingerprint = Readonly<{count: number; hash: string}>
+export type Report = {readonly historyFingerprint?: HistoryFingerprint; complete: boolean; checks: Check[]; untriggered: string[]}
 export function inspect(events: readonly Event[], policy: Policy): Report
 export function discover(events: readonly Event[], options: Base & {expected: readonly string[]}): {
   complete: boolean; path: string[]
@@ -107,6 +109,7 @@ export type CompactedCoverage = Readonly<{
 
 /** Deeply frozen. */
 export type WindowReport = Readonly<{
+  historyFingerprint?: HistoryFingerprint
   /**
    * The `complete` of the policy, repeated. It is not a verdict about coverage: a report covers its
    * whole range only when this is true, coverage.missing is empty and coverage.compacted is absent.
@@ -615,6 +618,13 @@ export type BackfillCoverage = Readonly<{
 }>
 
 export type BackfillSummary = Readonly<{
+  /** Rule-level changes are separate from changed historical checks. */
+  pendingChanges?: readonly Readonly<{
+    rule: string
+    before: 'triggered' | 'untriggered' | 'undetermined'
+    after: 'triggered' | 'untriggered' | 'undetermined'
+    reason: Readonly<{cause: 'coverage-changed'} | ({cause: 'trigger' | 'reset'} & BackfillEventRef)>
+  }>[]
   sentence: string
   events: Readonly<{new: number; late: number; replayed: number}>
   rewoundTo: number | null
@@ -751,7 +761,7 @@ export function inspectOcel(text: string, policy: LogPolicy, options?: OcelOptio
 export type ExplainRef = Readonly<{step: string | null; id: Key; seq: number | null; line?: number}>
 
 export type ExplainContext = {
-  /** Full event history for the stream, used for sequence numbers, stale evidence and all missing ranges. */
+  /** Full event history for the stream. Missing or contradictory named witnesses raise ERR_INVALID_REPORT. */
   events?: readonly Event[] | undefined
   /** Snapshot supplying verified/unverified flags and held references. */
   snapshot?: Snapshot | SnapshotV1 | undefined
@@ -764,7 +774,7 @@ export type ExplainCause =
   | Readonly<{cause: 'completeness-unknown'}>
   | Readonly<{cause: 'missing-range'; ranges: readonly SeqRange[]}>
   | Readonly<{cause: 'identity-horizon'; unverified: readonly Readonly<{role: 'trigger' | 'reset' | 'evidence'; step: string; id: Key}>[]}>
-  | Readonly<{cause: 'ambiguous-order'; tied: readonly TiedOrderEntry[]}>
+  | Readonly<{cause: 'ambiguous-order'; tied: readonly TiedOrderEntry[]; triggers?: readonly Key[]}>
   | Readonly<{cause: 'no-trigger'; step: string}>
   | Readonly<{cause: 'reset-after-trigger'; trigger: ExplainRef; reset: ExplainRef}>
   | Readonly<{cause: 'pending'}>

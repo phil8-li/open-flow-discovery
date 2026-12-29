@@ -22,6 +22,9 @@ export function effectiveReset(rule, latest) {
   return reset
 }
 
+// Keep exact positions for live checks without adding fields to saved reports.
+export const checkPositions = new WeakMap()
+
 // Evaluate one event against `latest`, appending any triggered checks to `out` and updating `latest`
 // afterward. `baseChecks` is the number of checks already accepted earlier in the history.
 export function evaluateEvent(compiled, latest, event, mode, budget, baseChecks, out) {
@@ -56,6 +59,8 @@ export function evaluateEvent(compiled, latest, event, mode, budget, baseChecks,
         check.identity = {reason: 'identity-horizon', unverified: doubts}
       }
     }
+    checkPositions.set(check, {trigger: event.seq, reset: reset?.seq, resetStep: reset?.step,
+      evidence: evidence.map(e => latest.get(e.step).seq)})
     out.push(check)
   }
   if (compiled.steps.has(event.step))

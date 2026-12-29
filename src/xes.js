@@ -37,13 +37,9 @@ export function parseXesOptions(options) {
   return {order, lifecycle}
 }
 
-function isNameStart(c) {
-  return (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || c === 0x5f || c === 0x3a || c >= 0xc0
-}
-
-function isNameChar(c) {
-  return isNameStart(c) || (c >= 0x30 && c <= 0x39) || c === 0x2d || c === 0x2e || c === 0xb7
-}
+// XML 1.0 NameStartChar and NameChar, including supplementary code points.
+const nameStart = /[:A-Z_a-z\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u02ff\u0370-\u037d\u037f-\u1fff\u200c-\u200d\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd\u{10000}-\u{effff}]/u
+const xmlName = new RegExp(nameStart.source + '(?:' + nameStart.source + '|[-.0-9·\\u0300-\\u036f\\u203f-\\u2040])*', 'uy')
 
 function isWs(c) {
   return c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d
@@ -113,7 +109,8 @@ function decodeEntities(raw, startLine) {
 }
 
 function parseXml(text, handlers) {
-  let pos = text.charCodeAt(0) === 0xfeff ? 1 : 0
+  const start = text.charCodeAt(0) === 0xfeff ? 1 : 0
+  let pos = start
   const len = text.length
   let line = 1
   const stack = []
@@ -149,11 +146,11 @@ function parseXml(text, handlers) {
   }
 
   const readName = () => {
-    const start = pos
-    if (pos >= len || !isNameStart(text.charCodeAt(pos))) fail('malformed log', line)
-    pos++
-    while (pos < len && isNameChar(text.charCodeAt(pos))) pos++
-    return text.slice(start, pos)
+    xmlName.lastIndex = pos
+    const match = xmlName.exec(text)
+    if (!match) fail('malformed log', line)
+    pos = xmlName.lastIndex
+    return match[0]
   }
 
   while (pos < len) {
@@ -164,8 +161,14 @@ function parseXml(text, handlers) {
       const next = text.charCodeAt(pos + 1)
       if (next === 0x3f) { // <? processing instruction / xml decl
         const end = text.indexOf('?>', pos + 2)
-        if (end === -1) fail('malformed log', openLine)
-        advanceRange(pos + 2, end)
+        const declaration = /^<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(["'])1\.0\1(?:[ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*(["'])[A-Za-z][A-Za-z0-9._-]*\2)?(?:[ \t\r\n]+standalone[ \t\r\n]*=[ \t\r\n]*(["'])(?:yes|no)\3)?[ \t\r\n]*\?>$/
+        const begin = pos
+        pos += 2
+        const target = readName()
+        if (end === -1 || (pos !== end && !isWs(text.charCodeAt(pos)))) fail('malformed log', openLine)
+        if (target.toLowerCase() === 'xml' && (begin !== start || !declaration.test(text.slice(begin, end + 2))))
+          fail('malformed log', openLine)
+        advanceRange(pos, end)
         pos = end + 2
         continue
       }
@@ -280,7 +283,7 @@ function parseXml(text, handlers) {
       }
       const raw = text.slice(textStart, pos)
       if (stack.length === 0) {
-        if (raw.trim().length > 0) fail('malformed log', textLine)
+        if (/[^ \t\r\n]/.test(raw)) fail('malformed log', textLine)
       } else {
         if (raw.includes(']]>')) fail('malformed log', textLine)
         handlers.onText(stack, decodeEntities(raw, textLine))
@@ -294,6 +297,14 @@ function parseXml(text, handlers) {
 
 export function parseXesInternal(text, parsedOptions) {
   checkLogBytes(text)
+  // XML character restrictions apply even inside comments and CDATA.
+  let line = 1
+  for (let i = 0; i < text.length; i++) {
+    const cp = text.codePointAt(i)
+    if (!isValidXmlCodePoint(cp)) fail('malformed log', line)
+    if (cp === 13 || (cp === 10 && text.charCodeAt(i - 1) !== 13)) line++
+    if (cp > 0xffff) i++
+  }
   const {order, lifecycle} = parsedOptions
   const tracker = createTimeTracker()
   const rawTraces = []
@@ -354,7 +365,7 @@ export function parseXesInternal(text, parsedOptions) {
             if (!isCode(ev.transition)) fail('invalid record', ev.line)
             const lower = ev.transition.toLowerCase()
             if (lifecycle === undefined) {
-              if (lower !== 'complete') fail('lifecycle required')
+              if (lower !== 'complete') fail('lifecycle required', ev.transitionLine)
             } else if (lifecycle !== 'all' && !lifecycle.has(lower)) {
               skippedLifecycle++
               return
@@ -405,6 +416,7 @@ export function parseXesInternal(text, parsedOptions) {
         } else if (key === 'lifecycle:transition') {
           if (currentEvent.transition !== undefined) fail('invalid record', node.line)
           currentEvent.transition = value.trim()
+          currentEvent.transitionLine = node.line
         }
         return
       }

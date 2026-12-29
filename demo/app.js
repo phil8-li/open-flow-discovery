@@ -64,6 +64,10 @@
   }
 
   function choose(sample, {focus = false} = {}) {
+    loadId++
+    csvText = ''
+    $('csv').hidden = true
+    $('replay').hidden = false
     const {events, missing = [], policy = POLICY} = SAMPLES[sample]
     Object.assign(state, {sample, phase: 'ready', failure: '', events: events.map(e => ({...e})), missing, policy, retired: null,
       rollback: null, inserted: new Set(), selected: null, undo: [], proposal: 0, recovery: null})
@@ -308,7 +312,7 @@
     fit = null
     if (state.phase === 'loading') return view.replaceChildren(h('div', {class: 'panel', 'aria-busy': 'true'}, h('div', {class: 'skeleton'}, h('i'), h('i'), h('i'), h('i'), h('i'))))
     if (state.phase === 'failed') return view.replaceChildren(h('div', {class: 'panel state'}, icon('triangle-alert', 'large bad'), h('h2', {}, 'Open another file'),
-      h('p', {}, 'The file needs one JSON object with “events” and “policy”, and “missing” if events were lost. example.json in the repository has this form.'),
+      h('p', {}, 'Choose a CSV with three columns or one JSON object with “events” and “policy”, and “missing” if events were lost. example.json in the repository has this form.'),
       h('div', {class: 'actions'}, button('Open a file', 'folder-open', clickEvent => promptFile(clickEvent.currentTarget)), button('Back to the sample', 'arrow-right', () => choose('approved', {focus: true}), {quiet: true}))))
     if (!state.events.length) return view.replaceChildren(h('div', {class: 'panel state'}, icon('file-text', 'large'), h('h2', {}, 'No events yet'),
       h('p', {}, 'When something is edited, reviewed or published, it appears here in order.'),
@@ -801,7 +805,96 @@
     $('file').click()
   }
 
+  const fields = ['case', 'activity', 'timestamp']
+  const form = $('csv-form')
+  const results = $('csv-result')
+  let csvText = ''
+  let loadId = 0
+  for (const [value, rule] of Object.entries(flow.PRESETS))
+    $('csv-preset').append(h('option', {value}, `${capital(rule.require[0])} before ${rule.before}`))
+
+  function csvError(error) {
+    const where = error.line ? `Line ${error.line}. ` : ''
+    results.textContent = where + (error.code ? error.message : 'Choose a UTF-8 CSV file.')
+    results.focus()
+  }
+
+  async function openCsv(file, id) {
+    $('csv').hidden = false
+    $('replay').hidden = true
+    form.hidden = true
+    results.textContent = 'Reading the file…'
+    try {
+      const text = new TextDecoder('utf-8', {fatal: true}).decode(await file.arrayBuffer())
+      if (id !== loadId) return
+      const {headers, columns, line} = globalThis.csvMapping(text)
+      if (headers.length < 3 || headers.length > 1000 || headers.includes('') || new Set(headers).size !== headers.length) {
+        results.textContent = `Line ${line}. Use 3 to 1,000 distinct, named columns.`
+        results.focus()
+        return
+      }
+      csvText = text
+      for (const field of fields) {
+        const select = $('csv-' + field)
+        select.replaceChildren(...headers.map(name => h('option', {value: name}, name)))
+        select.value = columns[field] ?? ''
+      }
+      form.hidden = false
+      results.textContent = 'Confirm the columns and preset, then check the rows.'
+      $('csv-case').focus()
+    } catch (error) {
+      if (id === loadId) csvError(error)
+    }
+  }
+
+  form.addEventListener('change', () => { results.textContent = 'Check the rows again to update the results.' })
+  form.addEventListener('submit', event => {
+    event.preventDefault()
+    const columns = Object.fromEntries(fields.map(key => [key, $('csv-' + key).value]))
+    if (new Set(Object.values(columns)).size !== fields.length) {
+      results.textContent = 'Choose a different column for each field.'
+      results.focus()
+      return
+    }
+    try {
+      const log = flow.parseCsv(csvText, {columns})
+      const policy = {rules: [flow.presetRule($('csv-preset').value)]}
+      const report = flow.inspectLog(log, policy)
+      const explained = flow.explainLog(report, log, policy)
+      const rows = []
+      let total = 0
+      let checks = 0
+      for (const [index, entry] of explained.cases.entries()) {
+        for (const item of [...entry.checks, ...entry.rules]) {
+          total++
+          if (item.kind !== 'rule' && checks++ >= MAX_SHOWN) continue
+          const events = log.cases[index].events
+          const line = item.kind === 'rule' ? item.reset?.line : item.trigger?.line
+          const resets = new Set(item.causes.flatMap(cause =>
+            cause.tied?.filter(tie => tie.role === 'reset').flatMap(tie => tie.ids) ?? []))
+          const lines = line ? [line] : resets.size ? events.filter(e => resets.has(e.id)).map(e => e.line)
+            : [item.trigger?.line ?? events.at(-1)?.line]
+          const location = lines[0] ? ` · ${lines.length > 1 ? 'Lines' : 'Line'} ${lines.join(', ')}` : ''
+          rows.push(h('li', {}, h('strong', {}, entry.stream, location), h('p', {}, item.sentence)))
+        }
+      }
+      results.replaceChildren(h('h2', {}, total ? `${plural(report.totals.cases, 'case')} · Completeness unknown` : 'No events to check'),
+        ...(total > rows.length ? [h('p', {}, `Showing ${rows.length} of ${total} results, including all pending findings.`)] : []), h('ul', {}, rows))
+      results.focus()
+    } catch (error) { csvError(error) }
+  })
+  document.addEventListener('dragover', event => event.preventDefault())
+  document.addEventListener('drop', event => {
+    event.preventDefault()
+    const file = event.dataTransfer.files[0]
+    if (file) openFile(file)
+  })
+
   async function openFile(file) {
+    const id = ++loadId
+    csvText = ''
+    $('csv').hidden = true
+    $('replay').hidden = false
     const opener = fileOpener ?? document.activeElement
     fileOpener = null
     Object.assign(state, {phase: 'loading', sample: null, undo: [], recovery: null, retired: null, rollback: null, inserted: new Set()})
@@ -814,7 +907,9 @@
     }
     try {
       if (file.size > flow.LIMITS.maxInputBytes) return refuse('It is larger than 1 MB. Take a shorter part of the history.')
+      if (/\.csv$/i.test(file.name) || file.type === 'text/csv') return openCsv(file, id)
       const [text] = await Promise.all([file.text(), new Promise(done => setTimeout(done, 250))])
+      if (id !== loadId) return
       const data = JSON.parse(text)
       if (!Array.isArray(data?.events) || data.policy === null || typeof data.policy !== 'object') return refuse('It has no list of “events” or no “policy”.')
       flow.policyDigest(data.policy)
@@ -825,6 +920,7 @@
     } catch (error) {
       refuse(error instanceof SyntaxError ? 'It is not valid JSON.' : (error?.code === 'ERR_INVALID_RANGE' || error?.code === 'ERR_RANGE_LIMIT') ? 'The list of missing ranges is not valid.' : 'Its rules are not valid.')
     } finally {
+      if (id !== loadId || !$('csv').hidden) return
       render()
       const lost = opener && opener !== document.body && !opener.isConnected
       if (lost && (!document.activeElement || document.activeElement === document.body)) {

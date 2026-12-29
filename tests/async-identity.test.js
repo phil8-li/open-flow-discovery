@@ -11,7 +11,7 @@ import {
   policyDigest,
 } from '../index.js'
 import {crashStore} from './support/crash-store.js'
-import {batches, makeBatches, policy} from './support/durable-input.js'
+import {batches, legacyCheckpoint, makeBatches, policy} from './support/durable-input.js'
 import {rng} from './support/random.js'
 
 const plain = value => JSON.parse(JSON.stringify(value))
@@ -1797,8 +1797,8 @@ test('FL-13: stateDigest covers report and identity with asyncIdentityIndex and 
 })
 
 // A host store with one row for each batch, inside a transaction that can roll back. It follows the digest contract of the README.
-function transactionalStore() {
-  let db = {checkpoint: null, batch: 0, digest: null, rows: []}
+function transactionalStore(initial) {
+  let db = initial ?? {checkpoint: null, batch: 0, digest: null, rows: []}
   let before = null
   const tip = () => db.rows.at(-1) ?? {batch: db.batch, digest: db.digest}
   return {
@@ -1869,17 +1869,16 @@ test('FL-13: a flow without its index still writes its own entries with a checkp
 })
 
 test('FL-09: the state digest covers what is known about identity', async () => {
-  const store = transactionalStore()
+  const store = transactionalStore(await legacyCheckpoint(gate, ev(1, 'edit', 0)))
   const open = () => openFlow({policy: gate, store, maxIdentityEntries: 0})
-  const last = [ev(40, 'note', 3), ev(60, 'note', 4), ev(70, 'note', 5)]
+  const last = [ev(40, 'note', 4), ev(60, 'note', 5), ev(70, 'note', 6)]
   const stale = await open()
-  await stale.append([ev(1, 'edit', 0)])
   store.begin()
-  await stale.append([ev(50, 'note', 1), ev(5, 'note', 2)])
+  await stale.append([ev(50, 'note', 2), ev(5, 'note', 3)])
   const lost = await stale.append(last)
   store.rollback()
   const other = await open()
-  await other.append([ev(3, 'note', 1), ev(5, 'note', 2)])
+  await other.append([ev(3, 'note', 2), ev(5, 'note', 3)])
   const stored = await other.append(last)
   assert.deepEqual([stale.snapshot, lost.report], [other.snapshot, stored.report], 'only the identity differs')
   assert.notDeepEqual(lost.identity, stored.identity)

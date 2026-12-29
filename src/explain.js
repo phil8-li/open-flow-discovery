@@ -1,19 +1,15 @@
 // Additive human- and machine-readable explanations for checks, reports, discover results and logs.
 // Every output is deeply frozen and never mutates or echoes raw caller metadata.
+import {fingerprint, requireHistory} from './history.js'
 import {fail, guard} from './errors.js'
-import {codeList, compilePolicy, deepFreeze, exactKeys, isCode, isKey, isRecord, isSeq, onlyKeys, own} from './input.js'
+import {codeList, compilePolicy, deepFreeze, isCode, isKey, isRecord, isSeq, onlyKeys, own} from './input.js'
 import {parseRanges} from './ranges.js'
-import {compileLogPolicy} from './log.js'
+import {compileLogPolicy, validateLog, runInspectLog, referenceBudget} from './log.js'
+import {checkPositions} from './engine.js'
 
 const CONTEXT_KEYS = new Set(['events', 'snapshot', 'missing'])
 const DISCOVER_OPTION_KEYS = new Set(['expected'])
-const LOG_KEYS = new Set(['format', 'order', 'cases', 'skipped'])
-const CASE_KEYS = new Set(['stream', 'events'])
-const LOG_EVENT_KEYS = new Set(['id', 'stream', 'step', 'seq', 'line'])
-const SKIPPED_KEYS = new Set(['replayed', 'lifecycle', 'unrelated'])
 const STATUSES = new Set(['observed', 'gap', 'unknown'])
-const FORMATS = new Set(['csv', 'xes', 'ocel'])
-const ORDERS = new Set(['time', 'document'])
 const UNSAFE_CHARS = /[\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g
 
 // Quote strings with JSON.stringify and escape DEL, C1 controls, line separators and bidi controls.
@@ -138,7 +134,7 @@ function readCompactedSummary(value, err = 'invalid report') {
   return {precisionLoss: true, width: width + 0, envelopes}
 }
 
-function readCheck(raw, ruleById) {
+function readCheck(raw, ruleById, reserve) {
   if (!isRecord(raw)) fail('invalid report')
   const ruleId = own(raw, 'rule')
   const trigger = own(raw, 'trigger')
@@ -196,17 +192,22 @@ function readCheck(raw, ruleById) {
       if ((role !== 'reset' && role !== 'evidence') || !isCode(step) ||
           (conflict !== 'trigger' && conflict !== 'peer' && conflict !== 'reset' && conflict !== 'reset-trigger'))
         fail('invalid report')
+      const ids = own(t, 'ids')
+      const peers = own(t, 'with')
+      if (!Array.isArray(ids) || !Array.isArray(peers)) fail('invalid report')
+      reserve(ids.length + peers.length)
       tied.push({
         role,
         step,
-        ids: readKeyArray(own(t, 'ids'), 'invalid report'),
+        ids: readKeyArray(ids, 'invalid report'),
         conflict,
-        with: readKeyArray(own(t, 'with'), 'invalid report'),
+        with: readKeyArray(peers, 'invalid report'),
       })
     }
     order = {reason: 'ambiguous-order', tied}
   }
   return {
+    positions: checkPositions.get(raw),
     rule: ruleId,
     trigger: typeof trigger === 'number' ? trigger + 0 : trigger,
     reset: typeof reset === 'number' ? reset + 0 : reset,
@@ -241,8 +242,11 @@ function indexSnapshot(snapshot, compiled) {
   const byRule = new Map()
   const record = ref => {
     if (ref === null) return
+    const previous = byId.get(ref.id)
+    if (previous && (previous.seq !== ref.seq || previous.step !== ref.step))
+      fail('history mismatch; make a new report')
     byId.set(ref.id, {step: ref.step, id: ref.id, seq: ref.seq})
-    verifiedById.set(ref.id, ref.verified)
+    if (ref.verified !== undefined) verifiedById.set(ref.id, ref.verified)
   }
   for (let i = 0; i < compiled.rules.length; i++) {
     const rule = compiled.rules[i]
@@ -289,12 +293,13 @@ function indexSnapshot(snapshot, compiled) {
     const seq = own(rawLast, 'seq')
     if (!isKey(id) || !isCode(step) || !isSeq(seq)) fail('invalid snapshot')
     const normId = typeof id === 'number' ? id + 0 : id
-    if (!byId.has(normId)) byId.set(normId, {step, id: normId, seq: seq + 0})
+    record({step, id: normId, seq: seq + 0})
   }
+  const rawCoverage = own(snapshot, 'coverage')
+  if (!isRecord(rawCoverage)) fail('invalid snapshot')
+  const missing = parseRanges(own(rawCoverage, 'missing'))
   let compacted = null
   if (version === 2) {
-    const rawCoverage = own(snapshot, 'coverage')
-    if (!isRecord(rawCoverage)) fail('invalid snapshot')
     compacted = readCompactedSummary(own(rawCoverage, 'compacted'), 'invalid snapshot')
     const rawIdentity = own(snapshot, 'identity')
     if (!isRecord(rawIdentity)) fail('invalid snapshot')
@@ -308,10 +313,13 @@ function indexSnapshot(snapshot, compiled) {
       const step = own(tuple, 2)
       if (!isSeq(seq) || !isKey(id) || !isCode(step)) fail('invalid snapshot')
       const normId = typeof id === 'number' ? id + 0 : id
-      if (!byId.has(normId)) byId.set(normId, {step, id: normId, seq: seq + 0})
+      record({step, id: normId, seq: seq + 0})
     }
   }
-  return {byId, verifiedById, byRule, compacted}
+  // Only a complete retained event set can be compared with a report.
+  const history = version === 2 && snapshot.identity.forgotten === null
+    ? fingerprint([...byId.values()].sort((a, b) => a.seq - b.seq)) : null
+  return {byId, verifiedById, byRule, missing, compacted, history}
 }
 
 function indexEvents(rawEvents, scope, allowTies, includeLine) {
@@ -356,14 +364,24 @@ function indexEvents(rawEvents, scope, allowTies, includeLine) {
   return {byId: seen, byStep, sorted: list, allowTies, includeLine}
 }
 
+function priorIndex(list, cutoff) {
+  let lo = 0
+  let hi = list.length
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2)
+    if (list[mid].seq < cutoff) lo = mid + 1
+    else hi = mid
+  }
+  return lo - 1
+}
+
 // Find the latest event(s) of `step` with seq < cutoff.
 // In untied histories returns at most one ref; in tied logs returns every event of the step in its
 // latest group strictly below cutoff, preserving file order.
-function findStaleForStep(events, step, cutoff) {
+function findStaleForStep(events, step, cutoff, reserve) {
   const list = events.byStep.get(step)
   if (list === undefined) return []
-  let idx = list.length - 1
-  while (idx >= 0 && list[idx].seq >= cutoff) idx--
+  const idx = priorIndex(list, cutoff)
   if (idx < 0) return []
   if (!events.allowTies) {
     const r = list[idx]
@@ -372,6 +390,7 @@ function findStaleForStep(events, step, cutoff) {
   const targetSeq = list[idx].seq
   let start = idx
   while (start > 0 && list[start - 1].seq === targetSeq) start--
+  reserve(idx - start + 1)
   const out = []
   for (let i = start; i <= idx; i++) {
     const r = list[i]
@@ -448,21 +467,56 @@ function coverageSentence(complete, missing, compacted) {
   return `${parts.join('; ')}.`
 }
 
-function lookupRef(id, fallbackStep, events, snap) {
-  if (events !== null) {
-    const rec = events.byId.get(id)
-    if (rec !== undefined) return makeRef(rec.step, rec.id, rec.seq, rec.line)
-  }
-  if (snap !== null) {
-    const rec = snap.byId.get(id)
-    if (rec !== undefined) return makeRef(rec.step, rec.id, rec.seq, undefined)
+function lookupRef(id, fallbackStep, {events, snap, legacy}) {
+  const event = events?.byId.get(id)
+  const held = snap?.byId.get(id)
+  if (!legacy && events && !event) fail('invalid report')
+  if (!legacy && event && held && (event.step !== held.step || event.seq !== held.seq)) fail('invalid report')
+  const rec = event ?? held
+  if (rec) {
+    if (!legacy && fallbackStep !== null && rec.step !== fallbackStep) fail('invalid report')
+    return makeRef(rec.step, rec.id, rec.seq, rec.line)
   }
   return makeRef(fallbackStep, id, null, undefined)
 }
 
+function validateWitnesses(check, rule, trigger, reset, evidence, ctx) {
+  const {events} = ctx
+  if (events && check.identity) {
+    for (const ref of check.identity.unverified) lookupRef(ref.id, ref.step, ctx)
+  }
+  const pos = check.positions
+  if (pos && ((trigger.seq !== null && trigger.seq !== pos.trigger) ||
+      (reset?.seq != null && (reset.seq !== pos.reset || reset.step !== pos.resetStep)) ||
+      evidence.some((ref, i) => ref.seq !== null && ref.seq !== pos.evidence[i])))
+    fail('history mismatch; make a new report')
+  if (events && check.order && !events.allowTies) fail('invalid report')
+  if (reset && reset.step !== null && !rule.resets.includes(reset.step)) fail('invalid report')
+  const reversed = (a, b) => a?.seq != null && b?.seq != null && a.seq >= b.seq
+  if (reversed(reset, trigger) || evidence.some(e => reversed(e, trigger) || reversed(reset, e)))
+    fail('invalid report')
+  if (events && trigger.seq !== null && !check.order) {
+    const prior = step => {
+      const list = events.byStep.get(step)
+      return list?.[priorIndex(list, trigger.seq)]
+    }
+    for (const step of rule.resets) {
+      const seen = prior(step)
+      if (seen && (!reset || (reset.seq !== null && seen.seq > reset.seq))) fail('invalid report')
+    }
+    for (const ref of evidence) {
+      if (ref.seq !== null && prior(ref.step)?.seq > ref.seq) fail('invalid report')
+    }
+    for (const step of check.missing) {
+      const seen = prior(step)
+      if (seen && (!reset || (reset.seq !== null && seen.seq > reset.seq))) fail('invalid report')
+    }
+  }
+}
+
 function buildCheckExplanation(check, rule, complete, ctx) {
   const {events, snap, missing, hasMissing, compacted} = ctx
-  const trigger = lookupRef(check.trigger, rule.before, events, snap)
+  const trigger = lookupRef(check.trigger, rule.before, ctx)
   let reset = null
   if (check.reset !== null) {
     let fallbackStep = rule.resets.length === 1 ? rule.resets[0] : null
@@ -470,12 +524,13 @@ function buildCheckExplanation(check, rule, complete, ctx) {
       const hit = check.identity.unverified.find(u => u.role === 'reset' && u.id === check.reset)
       if (hit !== undefined) fallbackStep = hit.step
     }
-    reset = lookupRef(check.reset, fallbackStep, events, snap)
+    reset = lookupRef(check.reset, fallbackStep, ctx)
   }
-  const evidence = check.evidence.map(ev => lookupRef(ev.id, ev.step, events, snap))
+  const evidence = check.evidence.map(ev => lookupRef(ev.id, ev.step, ctx))
+  if (!ctx.legacy) validateWitnesses(check, rule, trigger, reset, evidence, ctx)
   const causes = []
   const resolve = []
-  let exhaustive = true
+  let exhaustive = !snap?.missing.length && !snap?.compacted
 
   if (check.missing.length > 0) {
     let stale
@@ -485,7 +540,7 @@ function buildCheckExplanation(check, rule, complete, ctx) {
       const cutoff = reset !== null ? reset.seq : trigger.seq
       stale = []
       for (let i = 0; i < check.missing.length; i++)
-        stale.push(...findStaleForStep(events, check.missing[i], cutoff))
+        for (const ref of findStaleForStep(events, check.missing[i], cutoff, ctx.reserve)) stale.push(ref)
     } else {
       stale = null
       exhaustive = false
@@ -539,13 +594,7 @@ function buildCheckExplanation(check, rule, complete, ctx) {
   }
 
   if (check.order !== null && check.order.tied.length > 0) {
-    const tied = check.order.tied.map(t => ({
-      role: t.role,
-      step: t.step,
-      ids: t.ids.slice(),
-      conflict: t.conflict,
-      with: t.with.slice(),
-    }))
+    const tied = check.order.tied
     causes.push({cause: 'ambiguous-order', tied})
     resolve.push({action: 'add-order', ids: collectOrderIds(tied)})
   }
@@ -618,13 +667,14 @@ function buildRuleExplanation(rule, status, ctx) {
       const trigger = trigGroup.length === 1
         ? makeRef(trigGroup[0].step, trigGroup[0].id, trigGroup[0].seq, trigGroup[0].line)
         : null
-      const trigIds = trigGroup.map(e => e.id)
       const tied = []
       for (let i = 0; i < rule.resets.length; i++) {
         const rStep = rule.resets[i]
         const list = resetsByStep.get(rStep)
-        if (list !== undefined)
-          tied.push({role: 'reset', step: rStep, ids: list.map(e => e.id), conflict: 'trigger', with: trigIds.slice()})
+        if (list !== undefined) {
+          ctx.reserve(list.length + trigGroup.length)
+          tied.push({role: 'reset', step: rStep, ids: list.map(e => e.id), conflict: 'trigger', with: trigGroup.map(e => e.id)})
+        }
       }
       causes.push({cause: 'ambiguous-order', tied})
       resolve.push({action: 'add-order', ids: collectOrderIds(tied)})
@@ -640,15 +690,28 @@ function buildRuleExplanation(rule, status, ctx) {
         exhaustive: true,
       }
     }
-    const trigger = trigGroup.length === 1
-      ? makeRef(trigGroup[0].step, trigGroup[0].id, trigGroup[0].seq, trigGroup[0].line)
-      : trigGroup.length > 1
-        ? makeRef(trigGroup[trigGroup.length - 1].step, trigGroup[trigGroup.length - 1].id, trigGroup[trigGroup.length - 1].seq, trigGroup[trigGroup.length - 1].line)
-        : null
-    let reset = null
-    for (const list of resetsByStep.values()) {
-      const last = list[list.length - 1]
-      reset = makeRef(last.step, last.id, last.seq, last.line)
+    const ref = group => group.length === 1
+      ? makeRef(group[0].step, group[0].id, group[0].seq, group[0].line) : null
+    let resetCount = 0
+    for (const list of resetsByStep.values()) resetCount += list.length
+    ctx.reserve((resetCount > 1 ? resetCount : 0) + (trigGroup.length > 1 ? trigGroup.length : 0))
+    const resetGroup = [...resetsByStep.values()].flat()
+    const trigger = ref(trigGroup)
+    const reset = ref(resetGroup)
+    if (trigGroup.length > 1 || resetGroup.length > 1) {
+      // A peer group has no last row. Keep every candidate without constructing
+      // pairwise lists or assigning a trigger the role of evidence.
+      const tied = []
+      if (resetGroup.length > 1) for (const [step, list] of resetsByStep)
+        tied.push({role: 'reset', step, ids: list.map(e => e.id), conflict: 'peer', with: []})
+      const triggers = trigGroup.length > 1 ? trigGroup.map(e => e.id) : []
+      causes.push({cause: 'ambiguous-order', tied, ...(triggers.length ? {triggers} : {})})
+      resolve.push({action: 'add-order', ids: [...triggers, ...collectOrderIds(tied)]})
+      const after = reset ? formatRef(reset) : resetGroup.map(e => formatToken(e.id)).join(', ')
+      const earlier = trigger ? [trigger.id] : triggers
+      const detail = earlier.length ? ' following ' + earlier.map(formatToken).join(', ') : ''
+      const sentence = `${formatToken(rule.id)} is pending because no ${formatToken(rule.before)} is recorded after ${after}${detail} (ambiguous order).`
+      return {kind: 'rule', rule: rule.id, trigger, reset, status, sentence, causes, resolve, exhaustive: false}
     }
     if (trigger === null) causes.push({cause: 'no-trigger', step: rule.before})
     else if (reset === null) fail('invalid report')
@@ -704,7 +767,7 @@ function buildRuleExplanation(rule, status, ctx) {
 
   const causes = []
   const resolve = []
-  let exhaustive = true
+  let exhaustive = !snap?.missing.length && !snap?.compacted
   const isPending = trigger === null || (reset !== null && reset.seq > trigger.seq)
   if (status === 'undetermined') {
     const steps = [rule.before, ...rule.resets]
@@ -765,6 +828,11 @@ function buildRuleExplanation(rule, status, ctx) {
 
 function explainCaseReport(rawReport, compiled, ruleById, ctx) {
   if (!isRecord(rawReport)) fail('invalid report')
+  const history = ctx.events?.allowTies ? ctx.history : own(rawReport, 'historyFingerprint')
+  if (!ctx.events?.allowTies) {
+    if (history && ctx.events) requireHistory(history, fingerprint(ctx.events.sorted))
+    if (history && ctx.snap?.history) requireHistory(history, ctx.snap.history)
+  }
   const complete = own(rawReport, 'complete')
   const rawChecks = own(rawReport, 'checks')
   const rawUntriggered = own(rawReport, 'untriggered')
@@ -783,23 +851,31 @@ function explainCaseReport(rawReport, compiled, ruleById, ctx) {
   const rawCoverage = own(rawReport, 'coverage')
   if (rawCoverage !== undefined) {
     if (!isRecord(rawCoverage) || own(rawCoverage, 'missing') === undefined) fail('invalid report')
-    const reportMissing = parseRanges(own(rawCoverage, 'missing'))
-    if (!hasMissing) {
-      missing = reportMissing
-      hasMissing = true
-    }
+    missing = parseRanges(own(rawCoverage, 'missing'))
+    hasMissing = true
     const reportCompacted = readCompactedSummary(own(rawCoverage, 'compacted'))
-    compacted = reportCompacted ?? ctx.compacted
+    compacted = reportCompacted
   } else if (!hasMissing) {
     missing = []
     hasMissing = true
   }
 
-  const effectiveCtx = {...ctx, missing, hasMissing, compacted}
+  const verified = history && (!ctx.snap || ctx.snap.history)
+  if (verified && ctx.snap && (JSON.stringify(missing) !== JSON.stringify(ctx.snap.missing) ||
+      JSON.stringify(compacted) !== JSON.stringify(ctx.snap.compacted))) fail('history mismatch; make a new report')
+  if (!verified && ctx.snap && (ctx.snap.missing.length || ctx.snap.compacted)) {
+    missing = ctx.snap.missing
+    compacted = ctx.snap.compacted
+  }
+  const effectiveCtx = {...ctx, missing, hasMissing, compacted, legacy: !history || (!ctx.events && !verified)}
   const summary = {observed: 0, gap: 0, unknown: 0, untriggered: 0, undetermined: 0}
   const checks = []
   for (let i = 0; i < rawChecks.length; i++) {
-    const check = readCheck(own(rawChecks, i), ruleById)
+    // A log replay already validated and charged these frozen tie arrays.
+    const raw = own(rawChecks, i)
+    const check = ctx.events?.allowTies
+      ? {...raw, identity: null, order: own(raw, 'order') ?? null}
+      : readCheck(raw, ruleById, ctx.reserve)
     const item = buildCheckExplanation(check, ruleById.get(check.rule), complete, effectiveCtx)
     checks.push(item)
     summary[item.status]++
@@ -847,8 +923,8 @@ export function explainCheck(check, policy, context) {
     const compiled = compilePolicy(policy)
     if (!isCode(compiled.scope)) fail('invalid stream')
     const ruleById = new Map(compiled.rules.map(r => [r.id, r]))
-    const ctx = parseContext(context, compiled)
-    const parsed = readCheck(check, ruleById)
+    const ctx = {...parseContext(context, compiled), reserve: referenceBudget()}
+    const parsed = readCheck(check, ruleById, ctx.reserve)
     return deepFreeze(buildCheckExplanation(parsed, ruleById.get(parsed.rule), compiled.complete, ctx))
   })
 }
@@ -858,7 +934,7 @@ export function explainReport(report, policy, context) {
     const compiled = compilePolicy(policy)
     if (!isCode(compiled.scope)) fail('invalid stream')
     const ruleById = new Map(compiled.rules.map(r => [r.id, r]))
-    const ctx = parseContext(context, compiled)
+    const ctx = {...parseContext(context, compiled), reserve: referenceBudget()}
     return deepFreeze(explainCaseReport(report, compiled, ruleById, ctx))
   })
 }
@@ -923,47 +999,41 @@ export function explainDiscover(result, options) {
   })
 }
 
+// Compare against the bounded replay, independent of JSON object key order.
+function matchesReport(actual, expected) {
+  if (actual === expected) return true
+  if (Array.isArray(expected)) return Array.isArray(actual) && actual.length === expected.length &&
+    expected.every((value, i) => matchesReport(own(actual, i), value))
+  if (!isRecord(expected) || !isRecord(actual)) return false
+  const keys = Object.keys(expected)
+  return keys.length === Object.keys(actual).length && keys.every(key => matchesReport(own(actual, key), expected[key]))
+}
+
 export function explainLog(logReport, log, policy) {
   return guard(() => {
     const compiled = compileLogPolicy(policy)
     const ruleById = new Map(compiled.rules.map(r => [r.id, r]))
-    if (!isRecord(log) || !exactKeys(log, LOG_KEYS)) fail('invalid stream')
-    const format = own(log, 'format')
-    const order = own(log, 'order')
-    const rawLogCases = own(log, 'cases')
-    const rawSkipped = own(log, 'skipped')
-    if (!FORMATS.has(format) || !ORDERS.has(order) || !Array.isArray(rawLogCases) ||
-        !isRecord(rawSkipped) || !exactKeys(rawSkipped, SKIPPED_KEYS) ||
-        !isSeq(own(rawSkipped, 'replayed')) || !isSeq(own(rawSkipped, 'lifecycle')) || !isSeq(own(rawSkipped, 'unrelated')))
-      fail('invalid stream')
+    const validated = validateLog(log)
     if (!isRecord(logReport)) fail('invalid report')
-    const rawReportCases = own(logReport, 'cases')
-    if (!Array.isArray(rawReportCases) || rawReportCases.length !== rawLogCases.length) fail('invalid report')
+    const reports = own(logReport, 'cases')
+    if (!Array.isArray(reports) || reports.length !== validated.cases.length) fail('invalid report')
 
-    const seenStreams = new Set()
+    const reserve = referenceBudget()
+    const replay = runInspectLog(validated, compiled, undefined, reserve)
     const cases = []
-    for (let i = 0; i < rawLogCases.length; i++) {
-      const logEntry = own(rawLogCases, i)
-      const repEntry = own(rawReportCases, i)
-      if (!isRecord(logEntry) || !exactKeys(logEntry, CASE_KEYS)) fail('invalid stream')
-      if (!isRecord(repEntry)) fail('invalid report')
-      const stream = own(logEntry, 'stream')
-      const rawEvents = own(logEntry, 'events')
-      if (!isCode(stream) || seenStreams.has(stream) || !Array.isArray(rawEvents)) fail('invalid stream')
-      seenStreams.add(stream)
-      if (own(repEntry, 'stream') !== stream) fail('invalid report')
-      let prevSeq = -1
-      for (let j = 0; j < rawEvents.length; j++) {
-        const ev = own(rawEvents, j)
-        if (!isRecord(ev) || !onlyKeys(ev, LOG_EVENT_KEYS)) fail('invalid stream')
-        const seq = own(ev, 'seq')
-        if (!isSeq(seq) || seq + 0 < prevSeq) fail('invalid stream')
-        prevSeq = seq + 0
-      }
-      const events = indexEvents(rawEvents, stream, true, true)
-      const ctx = {events, snap: null, missing: [], hasMissing: true, compacted: null}
-      const explained = explainCaseReport(own(repEntry, 'report'), compiled, ruleById, ctx)
-      cases.push({stream, ...explained})
+    for (let i = 0; i < validated.cases.length; i++) {
+      const {stream, events: rows} = validated.cases[i]
+      const entry = own(reports, i)
+      if (!isRecord(entry) || own(entry, 'stream') !== stream) fail('invalid report')
+      const report = own(entry, 'report')
+      const expected = replay.cases[i].report
+      const history = isRecord(report) && own(report, 'historyFingerprint')
+      const {historyFingerprint, ...legacy} = expected
+      if (history) requireHistory(history, historyFingerprint)
+      if (!matchesReport(report, history ? expected : legacy)) fail('invalid report')
+      const events = indexEvents(rows, stream, true, true)
+      const ctx = {reserve, events, history, snap: null, missing: [], hasMissing: true, compacted: null}
+      cases.push({stream, ...explainCaseReport(expected, compiled, ruleById, ctx)})
     }
     return deepFreeze({cases})
   })

@@ -1,10 +1,12 @@
 // Goal 4: bounded-memory JSON Lines streaming processor with atomic crash-resume checkpointing.
 // Node.js only; exported via open-flow-discovery/stream (never imported by index.js or browser.js).
-import {createHash} from 'node:crypto'
-import {open, rename} from 'node:fs/promises'
-import {dirname} from 'node:path'
+import {constants, fstatSync} from 'node:fs'
+import {createHash, randomUUID} from 'node:crypto'
+import {open, realpath, rename, stat, unlink} from 'node:fs/promises'
+import {basename, dirname, join} from 'node:path'
 import {FlowError, fail, guardAsync} from './errors.js'
 import {compilePolicy, deepFreeze, exactKeys, isCode, isKey, isObject, isRecord, isSeq, onlyKeys, own} from './input.js'
+import {encodeReport} from './encode.js'
 import {LIMITS, SNAPSHOT_VERSION} from './limits.js'
 import {contains, covers, parseRanges, union} from './ranges.js'
 import {compact} from './compact.js'
@@ -116,22 +118,35 @@ class SnapshotSlab {
   }
 
   _compact(extraNeeded) {
-    let required = extraNeeded
-    for (const e of this.entries.values()) required += e.len + SLAB_SLACK_BYTES
-    const headroom = Math.min(2 * 1024 * 1024, Math.max(256 * 1024, required >> 3))
-    const rawTarget = required + headroom
-    const targetSize = Math.ceil(rawTarget / (256 * 1024)) * (256 * 1024)
-    const dst = Buffer.allocUnsafe(targetSize)
+    // Move live slots toward the start in offset order. Repeated growth of many
+    // interleaved streams must not leave whole retired slabs awaiting collection.
+    const entries = [...this.entries.values()].sort((a, b) => a.off - b.off)
     let p = 0
-    for (const e of this.entries.values()) {
-      this.slab.copy(dst, p, e.off, e.off + e.len)
+    for (const e of entries) {
+      this.slab.copyWithin(p, e.off, e.off + e.len)
       e.off = p
-      const cap = e.len + SLAB_SLACK_BYTES
-      e.cap = cap
-      p += cap
+      e.cap = e.len ? Math.min(e.cap, e.len + SLAB_SLACK_BYTES) : 0
+      p += e.cap
     }
-    this.slab = dst
     this.pos = p
+    if (p + extraNeeded > this.slab.length) {
+      const size = Math.max(p + extraNeeded, this.slab.length * 2)
+      const dst = Buffer.allocUnsafe(Math.min(size, LIMITS.maxStreamStateBytes + LIMITS.maxStreams * SLAB_SLACK_BYTES))
+      this.slab.copy(dst, 0, 0, p)
+      this.slab = dst
+    }
+  }
+
+  writeSnapshot(stream, digest, snapshot, line) {
+    const available = LIMITS.maxStreamStateBytes - this.totalBytes + (this.get(stream)?.len ?? 0)
+    if (!available) fail('log limit', line)
+    try {
+      // The encoder counts escaped UTF-8 incrementally before allocating text.
+      return this.set(stream, digest, encodeReport(snapshot, {maxOutputBytes: available}), line)
+    } catch (error) {
+      if (error.code === 'ERR_OUTPUT_LIMIT') fail('log limit', line)
+      throw error
+    }
   }
 
   set(stream, digest, snapText, errorLine) {
@@ -150,6 +165,8 @@ class SnapshotSlab {
     }
     const allocCap = byteLen + SLAB_SLACK_BYTES
     if (this.pos + allocCap > this.slab.length) {
+      // The old slot is no longer live once its replacement text is ready.
+      if (existing) existing.len = 0
       this._compact(allocCap)
     }
     const off = this.pos
@@ -188,12 +205,21 @@ class CheckOutputSlab {
     this.count = 0
   }
 
-  push(line, order, text) {
+  push(line, order, stream, check) {
+    const remaining = LIMITS.maxOutputBytes - this.pos - 1
+    if (remaining < 0) fail('output limit', line)
+    let text
+    try {
+      text = encodeReport({type: 'check', stream, line, check}, {maxOutputBytes: remaining}) + '\n'
+    } catch (error) {
+      if (error.code === 'ERR_OUTPUT_LIMIT') fail('output limit', line)
+      throw error
+    }
     const byteLen = Buffer.byteLength(text, 'utf8')
     if (this.pos + byteLen > this.buf.length) {
       let next = this.buf.length + Math.max(this.buf.length >> 1, 256 * 1024)
       while (next < this.pos + byteLen) next += Math.max(next >> 1, 256 * 1024)
-      const grown = Buffer.allocUnsafe(next)
+      const grown = Buffer.allocUnsafe(Math.min(next, LIMITS.maxOutputBytes))
       this.buf.copy(grown, 0, 0, this.pos)
       this.buf = grown
     }
@@ -464,7 +490,7 @@ function addStreamEntry(slab, stream, scratchCompiled, maxRanges, maxIdentityEnt
     }
     snapText = snapTextOverride
   } else {
-    snapText = JSON.stringify(createSnapshotCompiled(scratchCompiled, digest, maxRanges, maxIdentityEntries))
+    return slab.writeSnapshot(stream, digest, createSnapshotCompiled(scratchCompiled, digest, maxRanges, maxIdentityEntries), errorLine)
   }
   return slab.set(stream, digest, snapText, errorLine)
 }
@@ -481,7 +507,8 @@ function parseInputLine(text, lineNo, scope, stepIntern) {
   const hasMissing = Object.hasOwn(obj, 'missing')
   const hasEventKey = Object.hasOwn(obj, 'id') || Object.hasOwn(obj, 'step') || Object.hasOwn(obj, 'seq')
 
-  if (hasMissing && !hasEventKey) {
+  if (hasMissing) {
+    if (hasEventKey) fail('invalid record', lineNo)
     if (!onlyKeys(obj, RANGE_LINE_KEYS)) fail('invalid record', lineNo)
     let targetStream
     if (scope !== null) {
@@ -757,7 +784,7 @@ function stepStreamSnapshot(snapObj, source, compiled, digest, bounds, onlyRevie
       else if (st === 'gap') gap++
       else unknown++
       if (onlyReview && st === 'observed') continue
-      checkSlab.push(ev.line, j, JSON.stringify({type: 'check', stream: streamName, line: ev.line, check}) + '\n')
+      checkSlab.push(ev.line, j, streamName, check)
     }
   }
 
@@ -995,7 +1022,7 @@ class SingleStreamChunk {
       else if (st === 'gap') this.gap++
       else this.unknown++
       if (this.onlyReview && st === 'observed') continue
-      this.checkSlab.push(item.line, j, JSON.stringify({type: 'check', stream: streamName, line: item.line, check}) + '\n')
+      this.checkSlab.push(item.line, j, streamName, check)
     }
   }
 
@@ -1251,7 +1278,7 @@ async function loadCheckpointFile(ckptPath, cfg, scratchCompiled) {
   }
 }
 
-async function writeCheckpointFile(ckptPath, cfg, state, inputHandle, outputHandle, done) {
+async function writeCheckpointFile(ckptPath, cfg, state, inputHandle, outputHandle, done, publish) {
   await outputHandle.sync()
   const inputTail = await hashTail(inputHandle, state.inputBytes)
   const outputTail = await hashTail(outputHandle, state.outputBytes)
@@ -1270,9 +1297,9 @@ async function writeCheckpointFile(ckptPath, cfg, state, inputHandle, outputHand
     done,
   }) + '\n', 'utf8')
 
-  const tmpPath = `${ckptPath}.tmp`
+  const tmpPath = `${ckptPath}.${randomUUID()}.tmp`
   const hasher = createHash('sha256')
-  const tmpHandle = await open(tmpPath, 'w')
+  const tmpHandle = await open(tmpPath, 'wx')
   const stage = Buffer.allocUnsafe(WRITE_FLUSH_BYTES)
   let stagePos = 0
 
@@ -1307,15 +1334,29 @@ async function writeCheckpointFile(ckptPath, cfg, state, inputHandle, outputHand
     const closingLine = JSON.stringify({streams: state.slab.size, sha256: hasher.digest('hex')}) + '\n'
     await tmpHandle.writeFile(closingLine, 'utf8')
     await tmpHandle.sync()
-  } finally {
-    await tmpHandle.close()
+  } catch (error) {
+    await tmpHandle.close().catch(() => {})
+    await unlink(tmpPath).catch(() => {})
+    throw error
   }
-  await rename(tmpPath, ckptPath)
+  let published = false
+  try {
+    await tmpHandle.close()
+    if (done) {
+      await publish()
+      published = true
+    }
+    await rename(tmpPath, ckptPath)
+  } catch (error) {
+    // The new output is in place: its complete checkpoint stays for a manual rename.
+    if (!published) await unlink(tmpPath).catch(() => {})
+    throw error
+  }
   await syncDirectory(dirname(ckptPath))
 }
 
-function buildFinalStreamData(slab, counts, scratchCompiled, lines) {
-  const streamLines = []
+async function buildFinalStreamData(slab, counts, scratchCompiled, lines, write) {
+  let tail = ''
   let untriggered = 0
   let undetermined = 0
   let incomplete = 0
@@ -1326,13 +1367,17 @@ function buildFinalStreamData(slab, counts, scratchCompiled, lines) {
     untriggered += rep.untriggered.length
     undetermined += rep.undetermined.length
     if (rep.coverage.missing.length > 0 || rep.coverage.compacted !== undefined) incomplete++
-    streamLines.push({
+    if (write) tail += JSON.stringify({
       type: 'stream',
       stream: entry.stream,
       untriggered: rep.untriggered,
       undetermined: rep.undetermined,
       coverage: rep.coverage,
-    })
+    }) + '\n'
+    if (tail.length >= WRITE_FLUSH_BYTES) {
+      await write(tail)
+      tail = ''
+    }
   }
   const summary = {
     type: 'summary',
@@ -1347,10 +1392,57 @@ function buildFinalStreamData(slab, counts, scratchCompiled, lines) {
     incomplete,
     unverified: counts.unverified,
   }
-  return {streamLines, summary}
+  if (write) await write(tail + JSON.stringify(summary) + '\n')
+  return summary
+}
+
+// Compare existing links by identity and absent destinations by their real parent.
+async function checkDestinations(cfg, inputs, partial) {
+  const seen = new Set()
+  async function identity(path) {
+    try {
+      const {dev, ino} = await stat(path, {bigint: true})
+      return dev + '/' + ino
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+      // Conservatively reserve case variants even before either name exists.
+      const name = String(path)
+      return join(await realpath(dirname(name)), basename(name).toLowerCase())
+    }
+  }
+  async function streamKeys({path, fd}) {
+    const keys = []
+    if (typeof path === 'string' || Buffer.isBuffer(path)) keys.push(await identity(path))
+    if (Number.isInteger(fd)) {
+      const info = fstatSync(fd, {bigint: true})
+      if (info.isFile()) keys.push(info.dev + '/' + info.ino)
+    }
+    return keys
+  }
+  if (cfg.inputIsPath) seen.add(await identity(cfg.input))
+  else for (const key of await streamKeys(cfg.input)) seen.add(key)
+  if (inputs !== undefined || cfg.input === process.stdin) {
+    const info = fstatSync(0, {bigint: true})
+    if (info.isFile()) seen.add(info.dev + '/' + info.ino)
+  }
+  for (const file of inputs ?? []) seen.add(await identity(file))
+  if (!cfg.outputIsPath) {
+    for (const key of await streamKeys(cfg.output)) if (seen.has(key)) fail('invalid options')
+    return
+  }
+  for (const file of [cfg.output, cfg.checkpoint, partial]) {
+    if (!file) continue
+    const key = await identity(file)
+    if (seen.has(key)) fail('invalid options')
+    seen.add(key)
+  }
 }
 
 export function streamInspect(options) {
+  return inspectStreamFiles(options)
+}
+
+export function inspectStreamFiles(options, inputs) {
   return guardAsync(async () => {
     const cfg = parseStreamOptions(options)
     if (cfg.signal?.aborted) fail('storage failure')
@@ -1362,6 +1454,25 @@ export function streamInspect(options) {
 
     let inputHandle = null
     let outputHandle = null
+    let temporary = null
+    let preservePartial = false
+    const partial = cfg.checkpoint && cfg.output + '.partial'
+    await checkDestinations(cfg, inputs, partial)
+    const stage = async () => {
+      const path = cfg.output + '.' + randomUUID() + '.tmp'
+      outputHandle = await open(path, 'wx+', 0o600)
+      temporary = path
+    }
+    const publish = async () => {
+      if (!cfg.checkpoint) await outputHandle.sync()
+      await outputHandle.close()
+      await rename(temporary, cfg.output)
+      const removePartial = partial && temporary !== partial
+      temporary = null
+      if (removePartial) await unlink(partial).catch(error => {
+        if (error.code !== 'ENOENT') throw error
+      })
+    }
     const state = {
       slab: new SnapshotSlab(),
       inputBytes: 0,
@@ -1393,16 +1504,44 @@ export function streamInspect(options) {
         const actualInputTail = await hashTail(inputHandle, header.input.bytes)
         if (actualInputTail !== header.input.tail) fail('checkpoint mismatch')
 
+        let source = cfg.output
         try {
-          outputHandle = await open(cfg.output, 'r+')
+          if (!header.done) {
+            try {
+              outputHandle = await open(partial, constants.O_RDONLY | constants.O_NOFOLLOW)
+              source = partial
+            } catch (error) {
+              if (error.code !== 'ENOENT') throw error
+            }
+          }
+          if (!outputHandle) outputHandle = await open(cfg.output, 'r')
         } catch (error) {
           if (error?.code === 'ENOENT') fail('corrupt storage')
           fail('storage failure')
         }
         const outputStat = await outputHandle.stat()
         if (outputStat.size < header.output.bytes) fail('corrupt storage')
-        const actualOutputTail = await hashTail(outputHandle, header.output.bytes)
-        if (actualOutputTail !== header.output.tail) fail('checkpoint mismatch')
+        if (header.done && outputStat.size > header.output.bytes) fail('checkpoint mismatch')
+        preservePartial = source === partial && outputStat.size > header.output.bytes
+        // Stage unfinished output separately so resume never writes into the original inode.
+        if (!header.done) {
+          const previous = outputHandle
+          try {
+            await stage()
+            const buf = Buffer.allocUnsafe(Math.min(READ_BUFFER_BYTES, header.output.bytes))
+            for (let offset = 0; offset < header.output.bytes;) {
+              const length = Math.min(buf.length, header.output.bytes - offset)
+              const {bytesRead} = await previous.read(buf, 0, length, offset)
+              if (!bytesRead) fail('corrupt storage')
+              await outputHandle.writeFile(buf.subarray(0, bytesRead))
+              offset += bytesRead
+            }
+          } finally {
+            await previous.close()
+          }
+        }
+        if ((await outputHandle.stat()).size !== header.output.bytes ||
+            await hashTail(outputHandle, header.output.bytes) !== header.output.tail) fail('checkpoint mismatch')
 
         state.slab = loaded.slab
         state.inputBytes = header.input.bytes
@@ -1412,29 +1551,14 @@ export function streamInspect(options) {
         resumedFromLine = header.input.lines
 
         if (header.done) {
-          if (outputStat.size > header.output.bytes) {
-            await outputHandle.truncate(header.output.bytes)
-            await outputHandle.sync()
-          }
-          const {summary} = buildFinalStreamData(state.slab, state.counts, scratchCompiled, state.lines)
+          const summary = await buildFinalStreamData(state.slab, state.counts, scratchCompiled, state.lines)
           return deepFreeze({summary, resumedFromLine})
-        }
-
-        if (outputStat.size !== header.output.bytes) {
-          await outputHandle.truncate(header.output.bytes)
-          await outputHandle.sync()
         }
       } else {
         if (!cfg.multiStream) {
           addStreamEntry(state.slab, cfg.scope, scratchCompiled, cfg.maxRanges, cfg.maxIdentityEntries)
         }
-        if (cfg.outputIsPath) {
-          try {
-            outputHandle = await open(cfg.output, 'w+')
-          } catch {
-            fail('storage failure')
-          }
-        }
+        if (cfg.outputIsPath) await stage()
       }
 
       const writeOutputBuf = async buf => {
@@ -1535,8 +1659,7 @@ export function streamInspect(options) {
               }
             }
           }
-          const newSnapText = JSON.stringify(res.snapshot)
-          state.slab.set(cfg.scope, entry.digest, newSnapText, chunkLineEnd)
+          state.slab.writeSnapshot(cfg.scope, entry.digest, res.snapshot, chunkLineEnd)
           await checkSlab.flushTo(writeOutputBuf, false)
           checkSlab.reset()
 
@@ -1591,8 +1714,7 @@ export function streamInspect(options) {
               const snapObj = JSON.parse(state.slab.readText(entry))
               sourceRef.slot = slot
               const res = evaluateStreamItems(snapObj, sourceRef, scratchCompiled, entry.digest, bounds, cfg.onlyReview, checkSlab)
-              const newSnapText = JSON.stringify(res.snapshot)
-              state.slab.set(stream, entry.digest, newSnapText, lastLine)
+              state.slab.writeSnapshot(stream, entry.digest, res.snapshot, lastLine)
               chunkEvents += res.acceptedEvents
               chunkReplayed += res.replayed
               chunkObserved += res.observed
@@ -1624,7 +1746,12 @@ export function streamInspect(options) {
           chunkBytes = 0
         }
 
-        if (cfg.checkpoint !== undefined && linesSinceCheckpoint >= cfg.checkpointEveryLines) {
+        if (cfg.checkpoint !== undefined && !preservePartial && linesSinceCheckpoint >= cfg.checkpointEveryLines) {
+          // Keep unfinished output discoverable after a crash without changing checkpoint bytes.
+          if (temporary !== partial) {
+            await rename(temporary, partial)
+            temporary = partial
+          }
           await writeCheckpointFile(cfg.checkpoint, cfg, state, inputHandle, outputHandle, false)
           linesSinceCheckpoint = 0
         }
@@ -1740,32 +1867,19 @@ export function streamInspect(options) {
 
       await flushChunk()
 
-      const {streamLines, summary} = buildFinalStreamData(state.slab, state.counts, scratchCompiled, state.lines)
-      const tailParts = []
-      let tailLen = 0
-      for (let i = 0; i < streamLines.length; i++) {
-        const line = JSON.stringify(streamLines[i]) + '\n'
-        tailParts.push(line)
-        tailLen += line.length
-        if (tailLen >= WRITE_FLUSH_BYTES) {
-          await writeOutputText(tailParts.join(''))
-          tailParts.length = 0
-          tailLen = 0
-        }
-      }
-      tailParts.push(JSON.stringify(summary) + '\n')
-      await writeOutputText(tailParts.join(''))
+      const summary = await buildFinalStreamData(state.slab, state.counts, scratchCompiled, state.lines, writeOutputText)
 
       if (cfg.checkpoint !== undefined) {
-        await writeCheckpointFile(cfg.checkpoint, cfg, state, inputHandle, outputHandle, true)
+        await writeCheckpointFile(cfg.checkpoint, cfg, state, inputHandle, outputHandle, true, publish)
       } else if (outputHandle !== null) {
-        await outputHandle.sync()
+        await publish()
       }
 
       return deepFreeze({summary, resumedFromLine})
     } finally {
       await inputHandle?.close().catch(() => {})
       await outputHandle?.close().catch(() => {})
+      if (temporary && temporary !== partial) await unlink(temporary).catch(() => {})
     }
   }, 'storage failure')
 }

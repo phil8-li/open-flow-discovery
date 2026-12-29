@@ -1,10 +1,10 @@
 # Benchmarks
 
-All inputs are synthetic. Times are single runs without warm-up, on a machine that also ran other work, so read them as orders of magnitude. Bytes and counts are deterministic.
+All inputs are synthetic. Unless specified, times are single runs without warm-up, on a machine that also ran other work, so read them as orders of magnitude. Bytes and counts are deterministic.
 
 ## Streaming & 0.6.1+ core benchmarks
 
-Measured on 2026-12-29 on Linux x86_64 (64-core AMD EPYC 7B13, 117 GiB RAM), Node.js v24.23.0, default V8 flags.
+Measured on 2026-12-29 on Linux x86_64 (64 cores, 117 GiB RAM), Node.js v24.23.0, default V8 flags.
 
 **Same-machine core comparison** — before (`d651f6a`) vs after (`975caab`), 5 interleaved trials via `node scripts/bench.mjs <scenario>`:
 
@@ -14,14 +14,21 @@ Measured on 2026-12-29 on Linux x86_64 (64-core AMD EPYC 7B13, 117 GiB RAM), Nod
 | `window-100k-events-6k-ranges` | 100k events, 6,249 ranges, 25k checks | 158.0 / 162.6 ms (149 MiB) | 154.1 / 158.3 ms (156 MiB) |
 | `resume-100k-events-in-100-chunks` | 100k events, 100 chunks, 25k checks | 507.8 / 532.1 ms (171 MiB) | 477.6 / 494.8 ms (170 MiB) |
 
-**10M-line JSONL streaming CLI** (`/usr/bin/time -v node stream-cli.js --preset release-review --complete ...`, single run, default V8 flags, commit `975caab`):
+**10M-line JSONL streaming CLI**
 
-| Workload | Lines / flows | Input / output (avg B/line) | Observed checks | Wall time (throughput) | Peak maxRSS |
+~~~sh
+node scripts/bench.mjs stream-10m-single
+node scripts/bench.mjs stream-10m-10k-streams
+~~~
+
+Each command generates its input in a temporary directory, then runs the CLI in a fresh process with the release preset, complete coverage and a checkpoint every million lines. Each stream cycles through review, publish and edit, starting at sequence zero. The single stream produces 3,333,333 observed checks. The interleaved workload has 10,000 streams of 1,000 lines each, giving 333 checks per stream or 3,330,000 total. Both end with pending work (exit 1). The command fails on incorrect counts or CLI peak RSS above 262,144 KiB. Fixture generation is excluded.
+
+Local working tree based on `d5578ff`, macOS arm64, 18 logical CPUs, 48 GiB RAM, Node.js 26.8.2, default flags. Three trials per command, nearest-rank percentiles. RSS is the highest CLI peak across the three trials. These measurements describe the generated workloads only.
+
+| Streams | Input bytes | Mean bytes per line | Output bytes | Time p50 / p95 | Peak RSS |
 | --- | --- | --- | --- | --- | --- |
-| Single stream | 10,000,000 / 1 | 625,277,787 B / 521,389,209 B (62.53 B/line) | 2,500,000 | 20.90 s (478,469 lines/s) | 212.8 MiB (217,936 KiB) |
-| Interleaved multi-stream | 10,000,000 / 10,000 | 534,220,000 B / 489,621,604 B (53.42 B/line) | 2,500,000 | 65.11 s (153,586 lines/s) | 215.8 MiB (221,028 KiB) |
-
-Both 10M-line runs stayed comfortably under the 256 MiB (262,144 KiB) ceiling. Note that the in-process `bench.mjs` helpers (`stream-10m-single` and `stream-10m-10k-streams`) also generate the 534–614 MB input file inside the same Node process, so their single-run RSS is higher (245 MiB for 1 flow, 275 MiB for 10,000 flows) while a clean `stream-cli.js` process stays at 212.8 MiB and 215.8 MiB.
+| 1 | 614,444,454 | 61.44 | 691,852,109 | 17.974 / 19.435 s | 162,576 KiB |
+| 10,000 | 533,390,000 | 53.34 | 651,999,476 | 40.423 / 41.344 s | 221,280 KiB |
 
 **Random-ID and crash-resume streaming** (`node scripts/bench.mjs <scenario>`, 3 trials each, default V8 flags, commit `975caab`):
 

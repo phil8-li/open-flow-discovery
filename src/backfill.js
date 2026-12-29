@@ -2,10 +2,11 @@
 // Keeps every accepted event, id and exact missing range (no compaction or identity horizon),
 // so every revision's report matches a fresh inspectWindow over the full history byte-for-byte.
 // resumeInspect and openFlow remain strict; backfill is opt-in through these two entry points.
+import {fingerprint, withHistory} from './history.js'
 import {fail, guard} from './errors.js'
 import {compilePolicy, isCode, isKey, isObject, isRecord, isSeq, onlyKeys, own} from './input.js'
 import {contains, covers, parseRanges, union} from './ranges.js'
-import {evaluateEvent, pending} from './engine.js'
+import {effectiveReset, evaluateEvent, pending} from './engine.js'
 import {parseOptions} from './window.js'
 import {LIMITS} from './limits.js'
 
@@ -39,11 +40,11 @@ function freezeRanges(ranges) {
   return Object.freeze(ranges)
 }
 
-function freezeReport(complete, checks, untriggered, undetermined, missing) {
+function freezeReport(complete, checks, untriggered, undetermined, missing, history = fingerprint([])) {
   Object.freeze(checks)
   Object.freeze(untriggered)
   Object.freeze(undetermined)
-  return Object.freeze({complete, checks, untriggered, undetermined, coverage: Object.freeze({missing})})
+  return Object.freeze(withHistory({complete, checks, untriggered, undetermined, coverage: Object.freeze({missing})}, history))
 }
 
 function sameRanges(a, b) {
@@ -398,6 +399,29 @@ function makeInitialState(compiled, checkpointEvery) {
   }
 }
 
+// Pending state belongs to the whole rule, not to any one historical check.
+function pendingChanges(rules, prior, report, latest, freshById) {
+  const statusOf = value => {
+    const pending = new Set(value.untriggered)
+    const uncertain = new Set(value.undetermined)
+    return id => pending.has(id) ? 'untriggered' : uncertain.has(id) ? 'undetermined' : 'triggered'
+  }
+  const oldStatus = statusOf(prior)
+  const newStatus = statusOf(report)
+  const changes = []
+  for (const rule of rules) {
+    const before = oldStatus(rule.id)
+    const after = newStatus(rule.id)
+    if (before === after) continue
+    const witness = after === 'triggered' ? latest.get(rule.before) : effectiveReset(rule, latest)
+    const reason = after !== 'undetermined' && witness && freshById?.has(witness.id)
+      ? {cause: after === 'triggered' ? 'trigger' : 'reset', ...eventRef(witness)}
+      : {cause: 'coverage-changed'}
+    changes.push(Object.freeze({rule: rule.id, before, after, reason: Object.freeze(reason)}))
+  }
+  return Object.freeze(changes)
+}
+
 function applyBatch(state, delivered, options, enforceRevisionLimit, skipNoOp, rejectFreshInMissing = false) {
   const {compiled, checkpointEvery} = state
   const {addedMissing, resolved, maxChecks} = parseAddOptions(options)
@@ -505,12 +529,16 @@ function applyBatch(state, delivered, options, enforceRevisionLimit, skipNoOp, r
   }
 
   const {untriggered, undetermined} = pending(compiled, latest, afterRanges)
-  const report = freezeReport(compiled.complete, nextChecks, untriggered, undetermined, afterRanges)
+  const history = isAppend ? fingerprint(fresh, state.latestRevision.report.historyFingerprint) : fingerprint(mergedEvents)
+  const report = freezeReport(compiled.complete, nextChecks, untriggered, undetermined, afterRanges, history)
   const coverage = rangesChanged
     ? Object.freeze({before: oldRanges, after: afterRanges})
     : Object.freeze({before: oldRanges, after: oldRanges})
+  const changes = pendingChanges(compiled.rules, state.latestRevision.report, report, latest, freshById)
+  const sentence = formatSentence(fresh.length, lateCount, replayed, corrections.length, added.length)
   const summary = Object.freeze({
-    sentence: formatSentence(fresh.length, lateCount, replayed, corrections.length, added.length),
+    ...(changes.length ? {pendingChanges: changes} : {}),
+    sentence: changes.length ? sentence + ' Pending state changed for ' + plural(changes.length, 'rule') + '.' : sentence,
     events: Object.freeze({new: newCount, late: lateCount, replayed}),
     rewoundTo,
     changed: corrections.length,
@@ -537,6 +565,7 @@ function applyBatch(state, delivered, options, enforceRevisionLimit, skipNoOp, r
   state.latestRevision = revision
   state.records.push({
     revision: revNumber,
+    history,
     checksNode: nextChecksNode,
     checkCount: nextChecks.length,
     untriggered: report.untriggered,
@@ -569,7 +598,7 @@ export function createFlowHistory(policy, options) {
       if (index === state.records.length - 1) return state.latestRevision
       const meta = state.records[index]
       const checks = materializeChecks(meta.checksNode, meta.checkCount)
-      const report = freezeReport(compiled.complete, checks, meta.untriggered, meta.undetermined, meta.missing)
+      const report = freezeReport(compiled.complete, checks, meta.untriggered, meta.undetermined, meta.missing, meta.history)
       return Object.freeze({
         revision: meta.revision,
         report,

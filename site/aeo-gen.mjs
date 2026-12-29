@@ -1,6 +1,6 @@
 // Deterministic AEO & SEO generator for Open Flow Discovery.
 // Updates JSON-LD inside site/index.html and generates index.md, compare/, llms.txt, llms-full.txt, robots.txt, sitemap.xml.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync } from 'node:fs'
 import { parseArgs } from 'node:util'
 import entity from './entity.json' with { type: 'json' }
 import pkg from '../package.json' with { type: 'json' }
@@ -370,7 +370,7 @@ export function generatedPages() {
   }
 }
 
-if (import.meta.main) {
+if (realpathSync(process.argv[1] || '.') === import.meta.filename) {
   const { values } = parseArgs({ options: { check: { type: 'boolean' } } })
   for (const [path, body] of Object.entries(generatedPages())) {
     const target = file(path)

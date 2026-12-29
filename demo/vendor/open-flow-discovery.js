@@ -19,6 +19,7 @@ const CODES = new Map([
   ['event inside missing range', 'ERR_EVENT_IN_MISSING_RANGE'],
   ['check limit', 'ERR_CHECK_LIMIT'],
   ['output limit', 'ERR_OUTPUT_LIMIT'],
+  ['history mismatch; make a new report', 'ERR_INVALID_REPORT'],
   ['invalid report', 'ERR_INVALID_REPORT'],
   ['invalid snapshot', 'ERR_INVALID_SNAPSHOT'],
   ['snapshot version', 'ERR_SNAPSHOT_VERSION'],
@@ -102,8 +103,93 @@ const LIMITS = Object.freeze({
 const SNAPSHOT_VERSION = 2
 return {LIMITS, SNAPSHOT_VERSION}
 })()
-// src/input.js
+// src/sha256.js
 const m2 = (() => {
+const K = new Uint32Array(64)
+const START = new Uint32Array(8)
+{
+  let count = 0
+  for (let n = 2; count < 64; n++) {
+    let prime = true
+    for (let d = 2; d * d <= n; d++) if (n % d === 0) prime = false
+    if (!prime) continue
+    if (count < 8) START[count] = Math.floor((Math.sqrt(n) % 1) * 4294967296)
+    K[count++] = Math.floor((Math.cbrt(n) % 1) * 4294967296)
+  }
+}
+function sha256(text) {
+  const bytes = new TextEncoder().encode(text)
+  const length = bytes.length
+  const data = new Uint8Array(((length + 72) >> 6) << 6)
+  data.set(bytes)
+  data[length] = 0x80
+  const view = new DataView(data.buffer)
+  view.setUint32(data.length - 8, Math.floor(length / 536870912))
+  view.setUint32(data.length - 4, (length << 3) >>> 0)
+  const h = Uint32Array.from(START)
+  const w = new Uint32Array(64)
+  for (let at = 0; at < data.length; at += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getUint32(at + i * 4)
+    for (let i = 16; i < 64; i++) {
+      const x = w[i - 15]
+      const y = w[i - 2]
+      const s0 = ((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3)
+      const s1 = ((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10)
+      w[i] = w[i - 16] + s0 + w[i - 7] + s1
+    }
+    let [a, b, c, d, e, f, g, k] = h
+    for (let i = 0; i < 64; i++) {
+      const s1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7))
+      const t1 = (k + s1 + ((e & f) ^ (~e & g)) + K[i] + w[i]) | 0
+      const s0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10))
+      const t2 = (s0 + ((a & b) ^ (a & c) ^ (b & c))) | 0
+      k = g
+      g = f
+      f = e
+      e = (d + t1) | 0
+      d = c
+      c = b
+      b = a
+      a = (t1 + t2) | 0
+    }
+    h[0] += a
+    h[1] += b
+    h[2] += c
+    h[3] += d
+    h[4] += e
+    h[5] += f
+    h[6] += g
+    h[7] += k
+  }
+  return Array.from(h, x => x.toString(16).padStart(8, '0')).join('')
+}
+return {sha256}
+})()
+// src/history.js
+const m3 = (() => {
+const {sha256} = m2
+const {fail} = m0
+function fingerprint(events, prior) {
+  let count = prior?.count ?? 0
+  let hash = prior?.hash ?? ''
+  for (const {id, step, seq} of events) {
+    hash = sha256(hash + JSON.stringify([id, step, seq]))
+    count++
+  }
+  return Object.freeze({count, hash})
+}
+function withHistory(report, history) {
+  if (history) report.historyFingerprint = history
+  return report
+}
+function requireHistory(expected, actual) {
+  if (!actual || expected.count !== actual.count || expected.hash !== actual.hash)
+    fail('history mismatch; make a new report')
+}
+return {fingerprint, withHistory, requireHistory}
+})()
+// src/input.js
+const m4 = (() => {
 const {fail} = m0
 const isCode = x => typeof x === 'string' && x.trim().length > 0
 const isKey = x => isCode(x) || (Number.isSafeInteger(x) && x > 0)
@@ -216,9 +302,9 @@ function deepFreeze(value) {
 return {isCode, isKey, isSeq, isObject, isRecord, own, onlyKeys, exactKeys, codeList, normalize, compilePolicy, deepFreeze}
 })()
 // src/ranges.js
-const m3 = (() => {
+const m5 = (() => {
 const {fail} = m0
-const {isSeq, own} = m2
+const {isSeq, own} = m4
 const {LIMITS} = m1
 function parseRanges(input) {
   if (input === undefined) return []
@@ -278,9 +364,9 @@ const anyAfter = (ranges, x) => ranges.length > 0 && ranges[ranges.length - 1][1
 return {parseRanges, merge, union, contains, covers, latestWithin, anyAfter}
 })()
 // src/engine.js
-const m4 = (() => {
+const m6 = (() => {
 const {fail} = m0
-const {latestWithin, anyAfter} = m3
+const {latestWithin, anyAfter} = m5
 const {LIMITS} = m1
 function effectiveReset(rule, latest) {
   let reset
@@ -290,6 +376,7 @@ function effectiveReset(rule, latest) {
   }
   return reset
 }
+const checkPositions = new WeakMap()
 function evaluateEvent(compiled, latest, event, mode, budget, baseChecks, out) {
   const rules = compiled.triggers.get(event.step)
   if (rules !== undefined) for (const rule of rules) {
@@ -319,6 +406,8 @@ function evaluateEvent(compiled, latest, event, mode, budget, baseChecks, out) {
         check.identity = {reason: 'identity-horizon', unverified: doubts}
       }
     }
+    checkPositions.set(check, {trigger: event.seq, reset: reset?.seq, resetStep: reset?.step,
+      evidence: evidence.map(e => latest.get(e.step).seq)})
     out.push(check)
   }
   if (compiled.steps.has(event.step))
@@ -354,13 +443,14 @@ function pending(compiled, latest, ranges) {
   }
   return {untriggered, undetermined}
 }
-return {effectiveReset, evaluateEvent, evaluate, pending}
+return {effectiveReset, checkPositions, evaluateEvent, evaluate, pending}
 })()
 // src/inspect.js
-const m5 = (() => {
+const m7 = (() => {
+const {fingerprint, withHistory} = m3
 const {fail, guard} = m0
-const {codeList, compilePolicy, isObject, normalize, own} = m2
-const {evaluate, pending} = m4
+const {codeList, compilePolicy, isObject, normalize, own} = m4
+const {evaluate, pending} = m6
 function discover(events, options) {
   return guard(() => {
     if (!isObject(options)) fail('invalid plan')
@@ -395,17 +485,18 @@ function inspectLimited(events, policy, maxChecks) {
     const trace = normalize(events, compiled.scope)
     const latest = new Map()
     const checks = evaluate(compiled, latest, trace, {window: false, ranges: [], maxChecks})
-    return {complete: compiled.complete, checks, untriggered: pending(compiled, latest, []).untriggered}
+    return withHistory({complete: compiled.complete, checks, untriggered: pending(compiled, latest, []).untriggered}, fingerprint(trace))
   })
 }
 return {discover, inspect, inspectLimited}
 })()
 // src/window.js
-const m6 = (() => {
+const m8 = (() => {
+const {fingerprint, withHistory} = m3
 const {fail, guard} = m0
-const {compilePolicy, deepFreeze, isRecord, normalize, onlyKeys, own} = m2
-const {contains, parseRanges} = m3
-const {evaluate, pending} = m4
+const {compilePolicy, deepFreeze, isRecord, normalize, onlyKeys, own} = m4
+const {contains, parseRanges} = m5
+const {evaluate, pending} = m6
 const {LIMITS} = m1
 const OPTION_KEYS = new Set(['missing', 'maxChecks'])
 function parseOptions(options, allowed = OPTION_KEYS) {
@@ -429,7 +520,7 @@ function inspectWindow(events, policy, options) {
     for (const event of trace) if (contains(ranges, event.seq)) fail('event inside missing range')
     const latest = new Map()
     const checks = evaluate(compiled, latest, trace, {window: true, ranges, maxChecks})
-    return deepFreeze(buildReport(compiled, latest, ranges, checks))
+    return deepFreeze(withHistory(buildReport(compiled, latest, ranges, checks), fingerprint(trace)))
   })
 }
 function normalizeRanges(ranges) {
@@ -441,9 +532,9 @@ function normalizeRanges(ranges) {
 return {parseOptions, buildReport, inspectWindow, normalizeRanges}
 })()
 // src/encode.js
-const m7 = (() => {
+const m9 = (() => {
 const {fail, guard} = m0
-const {isRecord, onlyKeys, own, isSeq} = m2
+const {isRecord, onlyKeys, own, isSeq} = m4
 const {LIMITS} = m1
 const OVER = Symbol('over budget')
 function utf8Length(text) {
@@ -573,7 +664,7 @@ function encodeReport(value, options) {
 return {utf8Length, encodedLength, encodeReport}
 })()
 // src/time.js
-const m8 = (() => {
+const m10 = (() => {
 const {fail} = m0
 const NS_SEC = 1000000000n
 const NS_MIN = 60n * NS_SEC
@@ -725,12 +816,12 @@ function orderByDocument(items) {
 return {parseTimestamp, createTimeTracker, groupByTime, orderByDocument}
 })()
 // src/csv.js
-const m9 = (() => {
+const m11 = (() => {
 const {fail, guard} = m0
-const {deepFreeze, isCode, isRecord, onlyKeys, own} = m2
+const {deepFreeze, isCode, isRecord, onlyKeys, own} = m4
 const {LIMITS} = m1
-const {utf8Length} = m7
-const {createTimeTracker, groupByTime, orderByDocument} = m8
+const {utf8Length} = m9
+const {createTimeTracker, groupByTime, orderByDocument} = m10
 const OPTION_KEYS = new Set(['order', 'delimiter', 'columns'])
 const COLUMN_KEYS = new Set(['case', 'activity', 'timestamp', 'id'])
 const DELIMITERS = new Set([',', ';', '\t', '|'])
@@ -977,15 +1068,15 @@ function parseCsvInternal(text, parsedOptions) {
 function parseCsv(text, options) {
   return guard(() => deepFreeze(parseCsvInternal(text, parseCsvOptions(options))))
 }
-return {parseCsvOptions, parseCsvInternal, parseCsv}
+return {parseCsvOptions, readRecord, parseCsvInternal, parseCsv}
 })()
 // src/xes.js
-const m10 = (() => {
+const m12 = (() => {
 const {fail, guard} = m0
-const {codeList, deepFreeze, isCode, isRecord, onlyKeys, own} = m2
+const {codeList, deepFreeze, isCode, isRecord, onlyKeys, own} = m4
 const {LIMITS} = m1
-const {utf8Length} = m7
-const {createTimeTracker, groupByTime, orderByDocument} = m8
+const {utf8Length} = m9
+const {createTimeTracker, groupByTime, orderByDocument} = m10
 const OPTION_KEYS = new Set(['order', 'lifecycle'])
 const MAX_XML_DEPTH = 256
 const ATTR_TAGS = new Set(['string', 'date', 'int', 'float', 'boolean', 'id'])
@@ -1013,12 +1104,8 @@ function parseXesOptions(options) {
   }
   return {order, lifecycle}
 }
-function isNameStart(c) {
-  return (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || c === 0x5f || c === 0x3a || c >= 0xc0
-}
-function isNameChar(c) {
-  return isNameStart(c) || (c >= 0x30 && c <= 0x39) || c === 0x2d || c === 0x2e || c === 0xb7
-}
+const nameStart = /[:A-Z_a-z\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u02ff\u0370-\u037d\u037f-\u1fff\u200c-\u200d\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd\u{10000}-\u{effff}]/u
+const xmlName = new RegExp(nameStart.source + '(?:' + nameStart.source + '|[-.0-9·\\u0300-\\u036f\\u203f-\\u2040])*', 'uy')
 function isWs(c) {
   return c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d
 }
@@ -1084,7 +1171,8 @@ function decodeEntities(raw, startLine) {
   return out
 }
 function parseXml(text, handlers) {
-  let pos = text.charCodeAt(0) === 0xfeff ? 1 : 0
+  const start = text.charCodeAt(0) === 0xfeff ? 1 : 0
+  let pos = start
   const len = text.length
   let line = 1
   const stack = []
@@ -1117,11 +1205,11 @@ function parseXml(text, handlers) {
     }
   }
   const readName = () => {
-    const start = pos
-    if (pos >= len || !isNameStart(text.charCodeAt(pos))) fail('malformed log', line)
-    pos++
-    while (pos < len && isNameChar(text.charCodeAt(pos))) pos++
-    return text.slice(start, pos)
+    xmlName.lastIndex = pos
+    const match = xmlName.exec(text)
+    if (!match) fail('malformed log', line)
+    pos = xmlName.lastIndex
+    return match[0]
   }
   while (pos < len) {
     const c = text.charCodeAt(pos)
@@ -1131,8 +1219,14 @@ function parseXml(text, handlers) {
       const next = text.charCodeAt(pos + 1)
       if (next === 0x3f) { // <? processing instruction / xml decl
         const end = text.indexOf('?>', pos + 2)
-        if (end === -1) fail('malformed log', openLine)
-        advanceRange(pos + 2, end)
+        const declaration = /^<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(["'])1\.0\1(?:[ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*(["'])[A-Za-z][A-Za-z0-9._-]*\2)?(?:[ \t\r\n]+standalone[ \t\r\n]*=[ \t\r\n]*(["'])(?:yes|no)\3)?[ \t\r\n]*\?>$/
+        const begin = pos
+        pos += 2
+        const target = readName()
+        if (end === -1 || (pos !== end && !isWs(text.charCodeAt(pos)))) fail('malformed log', openLine)
+        if (target.toLowerCase() === 'xml' && (begin !== start || !declaration.test(text.slice(begin, end + 2))))
+          fail('malformed log', openLine)
+        advanceRange(pos, end)
         pos = end + 2
         continue
       }
@@ -1243,7 +1337,7 @@ function parseXml(text, handlers) {
       }
       const raw = text.slice(textStart, pos)
       if (stack.length === 0) {
-        if (raw.trim().length > 0) fail('malformed log', textLine)
+        if (/[^ \t\r\n]/.test(raw)) fail('malformed log', textLine)
       } else {
         if (raw.includes(']]>')) fail('malformed log', textLine)
         handlers.onText(stack, decodeEntities(raw, textLine))
@@ -1255,6 +1349,13 @@ function parseXml(text, handlers) {
 }
 function parseXesInternal(text, parsedOptions) {
   checkLogBytes(text)
+  let line = 1
+  for (let i = 0; i < text.length; i++) {
+    const cp = text.codePointAt(i)
+    if (!isValidXmlCodePoint(cp)) fail('malformed log', line)
+    if (cp === 13 || (cp === 10 && text.charCodeAt(i - 1) !== 13)) line++
+    if (cp > 0xffff) i++
+  }
   const {order, lifecycle} = parsedOptions
   const tracker = createTimeTracker()
   const rawTraces = []
@@ -1311,7 +1412,7 @@ function parseXesInternal(text, parsedOptions) {
             if (!isCode(ev.transition)) fail('invalid record', ev.line)
             const lower = ev.transition.toLowerCase()
             if (lifecycle === undefined) {
-              if (lower !== 'complete') fail('lifecycle required')
+              if (lower !== 'complete') fail('lifecycle required', ev.transitionLine)
             } else if (lifecycle !== 'all' && !lifecycle.has(lower)) {
               skippedLifecycle++
               return
@@ -1362,6 +1463,7 @@ function parseXesInternal(text, parsedOptions) {
         } else if (key === 'lifecycle:transition') {
           if (currentEvent.transition !== undefined) fail('invalid record', node.line)
           currentEvent.transition = value.trim()
+          currentEvent.transitionLine = node.line
         }
         return
       }
@@ -1393,7 +1495,7 @@ function parseXes(text, options) {
 return {parseXesOptions, parseXesInternal, parseXes}
 })()
 // src/json-lines.js
-const m11 = (() => {
+const m13 = (() => {
 const {fail} = m0
 const HEX = /^[0-9a-fA-F]{4}$/
 function parseJsonWithLines(text, maxDepth = 64) {
@@ -1598,13 +1700,13 @@ function parseJsonWithLines(text, maxDepth = 64) {
 return {parseJsonWithLines}
 })()
 // src/ocel.js
-const m12 = (() => {
+const m14 = (() => {
 const {fail, guard} = m0
-const {deepFreeze, isCode, isKey, isRecord, onlyKeys, own} = m2
+const {deepFreeze, isCode, isKey, isRecord, onlyKeys, own} = m4
 const {LIMITS} = m1
-const {utf8Length} = m7
-const {parseJsonWithLines} = m11
-const {createTimeTracker, groupByTime} = m8
+const {utf8Length} = m9
+const {parseJsonWithLines} = m13
+const {createTimeTracker, groupByTime} = m10
 const OPTION_KEYS = new Set(['objectType'])
 function checkLogBytes(text) {
   if (typeof text !== 'string') fail('invalid input')
@@ -1732,13 +1834,14 @@ function parseOcel(text, options) {
 return {parseOcelOptions, parseOcelInternal, parseOcel}
 })()
 // src/log.js
-const m13 = (() => {
+const m15 = (() => {
+const {fingerprint, withHistory} = m3
 const {fail, guard} = m0
-const {compilePolicy, deepFreeze, exactKeys, isCode, isKey, isRecord, isSeq, onlyKeys, own} = m2
+const {compilePolicy, deepFreeze, exactKeys, isCode, isKey, isRecord, isSeq, onlyKeys, own} = m4
 const {LIMITS} = m1
-const {parseCsvInternal, parseCsvOptions} = m9
-const {parseXesInternal, parseXesOptions} = m10
-const {parseOcelInternal, parseOcelOptions} = m12
+const {parseCsvInternal, parseCsvOptions} = m11
+const {parseXesInternal, parseXesOptions} = m12
+const {parseOcelInternal, parseOcelOptions} = m14
 const LOG_POLICY_KEYS = new Set(['rules', 'complete', 'version'])
 const LOG_OPTION_KEYS = new Set(['maxChecks'])
 const LOG_KEYS = new Set(['format', 'order', 'cases', 'skipped'])
@@ -1826,7 +1929,7 @@ function validateLog(log) {
       prevSeq = normSeq
       totalEvents++
       if (totalEvents > LIMITS.maxLogEvents) fail('log limit')
-      events.push({id: typeof id === 'number' ? id + 0 : id, stream, step, seq: normSeq})
+      events.push({id: typeof id === 'number' ? id + 0 : id, stream, step, seq: normSeq, line})
     }
     cases.push({stream, events})
   }
@@ -1839,7 +1942,9 @@ function validateLog(log) {
 }
 function evaluateCase(compiled, events, seenSteps, counters, maxChecks) {
   const groups = []
+  const positions = new Map()
   for (const event of events) {
+    positions.set(event, positions.size)
     seenSteps.add(event.step)
     const last = groups[groups.length - 1]
     if (last !== undefined && last[0].seq === event.seq) last.push(event)
@@ -1847,7 +1952,7 @@ function evaluateCase(compiled, events, seenSteps, counters, maxChecks) {
   }
   const prevGroup = new Map()
   const checks = []
-  let budget = LIMITS.maxEvaluations
+  const chargeTies = counters.reserve
   for (let g = 0; g < groups.length; g++) {
     const group = groups[g]
     if (group.length > 1) counters.tied += group.length
@@ -1865,44 +1970,56 @@ function evaluateCase(compiled, events, seenSteps, counters, maxChecks) {
       const triggeredRules = compiled.triggers.get(ev.step)
       if (triggeredRules === undefined) continue
       for (const rule of triggeredRules) {
-        budget -= rule.require.length + Math.max(0, rule.resets.length - 1)
-        if (budget < 0) fail('evaluation limit')
+        counters.budget -= rule.require.length + Math.max(0, rule.resets.length - 1)
+        if (counters.budget < 0) fail('evaluation limit')
         if (counters.totalChecks >= maxChecks) fail('check limit')
         const tied = []
-        const resetSet = rule.resets.length > 0 ? new Set(rule.resets) : null
-        const kResetEvents = resetSet === null ? [] : group.filter(e => resetSet.has(e.step))
+        const resetsIn = get => {
+          const lists = rule.resets.map(get).filter(Boolean)
+          const size = lists.reduce((n, list) => n + list.length, 0)
+          let merged
+          const events = () => merged ??= lists.length === 1 ? lists[0]
+            : lists.flat().sort((a, b) => positions.get(a) - positions.get(b))
+          return {size, events}
+        }
+        const current = resetsIn(step => inK.get(step))
         let kr = -1
         for (const rStep of rule.resets) {
           const rec = prevGroup.get(rStep)
           if (rec !== undefined && rec.groupIndex > kr) kr = rec.groupIndex
         }
-        const krResetEvents = kr >= 0 ? groups[kr].filter(e => resetSet.has(e.step)) : []
-        const krResetIds = krResetEvents.map(e => e.id)
-        const kResetIds = kResetEvents.map(e => e.id)
+        const previous = kr < 0 ? {size: 0} : resetsIn(step => {
+          const rec = prevGroup.get(step)
+          return rec?.groupIndex === kr ? rec.events : undefined
+        })
+        let krResetIds, kResetIds
         let resetId = null
-        if (kResetEvents.length > 0) {
+        if (current.size > 0) {
           for (const rStep of rule.resets) {
             const list = inK.get(rStep)
             if (list !== undefined) {
+              chargeTies(list.length + 1)
               tied.push({role: 'reset', step: rStep, ids: list.map(e => e.id), conflict: 'trigger', with: [ev.id]})
             }
           }
-        } else if (krResetEvents.length >= 2) {
+        } else if (previous.size >= 2) {
           for (const rStep of rule.resets) {
             const rec = prevGroup.get(rStep)
             if (rec !== undefined && rec.groupIndex === kr) {
-              const otherIds = krResetEvents.filter(e => e.step !== rStep).map(e => e.id)
+              chargeTies(previous.size)
+              const otherIds = previous.events().filter(e => e.step !== rStep).map(e => e.id)
               tied.push({role: 'reset', step: rStep, ids: rec.events.map(e => e.id), conflict: 'peer', with: otherIds})
             }
           }
-        } else if (krResetEvents.length === 1) {
-          resetId = krResetEvents[0].id
+        } else if (previous.size === 1) {
+          resetId = previous.events()[0].id
         }
         const evidence = []
         const missing = []
         for (const step of rule.require) {
           const kStep = inK.get(step)
           if (kStep !== undefined) {
+            chargeTies(kStep.length + 1)
             tied.push({role: 'evidence', step, ids: kStep.map(e => e.id), conflict: 'trigger', with: [ev.id]})
             continue
           }
@@ -1914,19 +2031,24 @@ function evaluateCase(compiled, events, seenSteps, counters, maxChecks) {
           if (ks === -1 || ks < kr) {
             earlierKind = 'missing'
           } else if (ks === kr) {
+            chargeTies(prev.events.length + previous.size)
+            krResetIds ??= previous.events().map(e => e.id)
             earlierKind = 'ambiguous'
             earlierEntry = {role: 'evidence', step, ids: prev.events.map(e => e.id), conflict: 'reset', with: krResetIds}
           } else if (prev.events.length >= 2) {
+            chargeTies(prev.events.length)
             earlierKind = 'ambiguous'
             earlierEntry = {role: 'evidence', step, ids: prev.events.map(e => e.id), conflict: 'peer', with: []}
           } else {
             earlierKind = 'evidence'
             earlierEvent = prev.events[0]
           }
-          if (kResetEvents.length > 0) {
+          if (current.size > 0) {
             if (earlierKind === 'missing') {
               missing.push(step)
             } else if (earlierKind === 'evidence') {
+              chargeTies(1 + current.size)
+              kResetIds ??= current.events().map(e => e.id)
               tied.push({role: 'evidence', step, ids: [earlierEvent.id], conflict: 'reset-trigger', with: kResetIds})
             } else {
               tied.push(earlierEntry)
@@ -1973,14 +2095,22 @@ function evaluateCase(compiled, events, seenSteps, counters, maxChecks) {
     coverage: {missing: []},
   }
 }
-function runInspectLog(validatedLog, compiled, maxChecks) {
+function referenceBudget() {
+  let remaining = LIMITS.maxEvaluations
+  return count => {
+    remaining -= count
+    if (remaining < 0) fail('evaluation limit')
+  }
+}
+function runInspectLog(validatedLog, compiled, maxChecks = LIMITS.maxChecks, reserve = referenceBudget()) {
   const seenSteps = new Set()
-  const counters = {totalChecks: 0, tied: 0, observed: 0, gap: 0, unknown: 0}
+  const counters = {budget: LIMITS.maxEvaluations, reserve, totalChecks: 0, tied: 0, observed: 0, gap: 0, unknown: 0}
   let totalEvents = 0
   const cases = []
   for (const entry of validatedLog.cases) {
     totalEvents += entry.events.length
     const report = evaluateCase(compiled, entry.events, seenSteps, counters, maxChecks)
+    withHistory(report, fingerprint(entry.events))
     cases.push({stream: entry.stream, report})
   }
   const unseenSteps = []
@@ -2049,23 +2179,19 @@ function inspectOcel(text, policy, options) {
     return runInspectLog(log, compiled, maxChecks)
   })
 }
-return {compileLogPolicy, inspectLog, inspectCsv, inspectXes, inspectOcel}
+return {compileLogPolicy, validateLog, referenceBudget, runInspectLog, inspectLog, inspectCsv, inspectXes, inspectOcel}
 })()
 // src/explain.js
-const m14 = (() => {
+const m16 = (() => {
+const {fingerprint, requireHistory} = m3
 const {fail, guard} = m0
-const {codeList, compilePolicy, deepFreeze, exactKeys, isCode, isKey, isRecord, isSeq, onlyKeys, own} = m2
-const {parseRanges} = m3
-const {compileLogPolicy} = m13
+const {codeList, compilePolicy, deepFreeze, isCode, isKey, isRecord, isSeq, onlyKeys, own} = m4
+const {parseRanges} = m5
+const {compileLogPolicy, validateLog, runInspectLog, referenceBudget} = m15
+const {checkPositions} = m6
 const CONTEXT_KEYS = new Set(['events', 'snapshot', 'missing'])
 const DISCOVER_OPTION_KEYS = new Set(['expected'])
-const LOG_KEYS = new Set(['format', 'order', 'cases', 'skipped'])
-const CASE_KEYS = new Set(['stream', 'events'])
-const LOG_EVENT_KEYS = new Set(['id', 'stream', 'step', 'seq', 'line'])
-const SKIPPED_KEYS = new Set(['replayed', 'lifecycle', 'unrelated'])
 const STATUSES = new Set(['observed', 'gap', 'unknown'])
-const FORMATS = new Set(['csv', 'xes', 'ocel'])
-const ORDERS = new Set(['time', 'document'])
 const UNSAFE_CHARS = /[\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g
 function formatToken(value) {
   if (typeof value === 'number') return String(value + 0)
@@ -2175,7 +2301,7 @@ function readCompactedSummary(value, err = 'invalid report') {
   }
   return {precisionLoss: true, width: width + 0, envelopes}
 }
-function readCheck(raw, ruleById) {
+function readCheck(raw, ruleById, reserve) {
   if (!isRecord(raw)) fail('invalid report')
   const ruleId = own(raw, 'rule')
   const trigger = own(raw, 'trigger')
@@ -2233,17 +2359,22 @@ function readCheck(raw, ruleById) {
       if ((role !== 'reset' && role !== 'evidence') || !isCode(step) ||
           (conflict !== 'trigger' && conflict !== 'peer' && conflict !== 'reset' && conflict !== 'reset-trigger'))
         fail('invalid report')
+      const ids = own(t, 'ids')
+      const peers = own(t, 'with')
+      if (!Array.isArray(ids) || !Array.isArray(peers)) fail('invalid report')
+      reserve(ids.length + peers.length)
       tied.push({
         role,
         step,
-        ids: readKeyArray(own(t, 'ids'), 'invalid report'),
+        ids: readKeyArray(ids, 'invalid report'),
         conflict,
-        with: readKeyArray(own(t, 'with'), 'invalid report'),
+        with: readKeyArray(peers, 'invalid report'),
       })
     }
     order = {reason: 'ambiguous-order', tied}
   }
   return {
+    positions: checkPositions.get(raw),
     rule: ruleId,
     trigger: typeof trigger === 'number' ? trigger + 0 : trigger,
     reset: typeof reset === 'number' ? reset + 0 : reset,
@@ -2276,8 +2407,11 @@ function indexSnapshot(snapshot, compiled) {
   const byRule = new Map()
   const record = ref => {
     if (ref === null) return
+    const previous = byId.get(ref.id)
+    if (previous && (previous.seq !== ref.seq || previous.step !== ref.step))
+      fail('history mismatch; make a new report')
     byId.set(ref.id, {step: ref.step, id: ref.id, seq: ref.seq})
-    verifiedById.set(ref.id, ref.verified)
+    if (ref.verified !== undefined) verifiedById.set(ref.id, ref.verified)
   }
   for (let i = 0; i < compiled.rules.length; i++) {
     const rule = compiled.rules[i]
@@ -2324,12 +2458,13 @@ function indexSnapshot(snapshot, compiled) {
     const seq = own(rawLast, 'seq')
     if (!isKey(id) || !isCode(step) || !isSeq(seq)) fail('invalid snapshot')
     const normId = typeof id === 'number' ? id + 0 : id
-    if (!byId.has(normId)) byId.set(normId, {step, id: normId, seq: seq + 0})
+    record({step, id: normId, seq: seq + 0})
   }
+  const rawCoverage = own(snapshot, 'coverage')
+  if (!isRecord(rawCoverage)) fail('invalid snapshot')
+  const missing = parseRanges(own(rawCoverage, 'missing'))
   let compacted = null
   if (version === 2) {
-    const rawCoverage = own(snapshot, 'coverage')
-    if (!isRecord(rawCoverage)) fail('invalid snapshot')
     compacted = readCompactedSummary(own(rawCoverage, 'compacted'), 'invalid snapshot')
     const rawIdentity = own(snapshot, 'identity')
     if (!isRecord(rawIdentity)) fail('invalid snapshot')
@@ -2343,10 +2478,12 @@ function indexSnapshot(snapshot, compiled) {
       const step = own(tuple, 2)
       if (!isSeq(seq) || !isKey(id) || !isCode(step)) fail('invalid snapshot')
       const normId = typeof id === 'number' ? id + 0 : id
-      if (!byId.has(normId)) byId.set(normId, {step, id: normId, seq: seq + 0})
+      record({step, id: normId, seq: seq + 0})
     }
   }
-  return {byId, verifiedById, byRule, compacted}
+  const history = version === 2 && snapshot.identity.forgotten === null
+    ? fingerprint([...byId.values()].sort((a, b) => a.seq - b.seq)) : null
+  return {byId, verifiedById, byRule, missing, compacted, history}
 }
 function indexEvents(rawEvents, scope, allowTies, includeLine) {
   if (!Array.isArray(rawEvents)) fail('invalid stream')
@@ -2389,11 +2526,20 @@ function indexEvents(rawEvents, scope, allowTies, includeLine) {
   }
   return {byId: seen, byStep, sorted: list, allowTies, includeLine}
 }
-function findStaleForStep(events, step, cutoff) {
+function priorIndex(list, cutoff) {
+  let lo = 0
+  let hi = list.length
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2)
+    if (list[mid].seq < cutoff) lo = mid + 1
+    else hi = mid
+  }
+  return lo - 1
+}
+function findStaleForStep(events, step, cutoff, reserve) {
   const list = events.byStep.get(step)
   if (list === undefined) return []
-  let idx = list.length - 1
-  while (idx >= 0 && list[idx].seq >= cutoff) idx--
+  const idx = priorIndex(list, cutoff)
   if (idx < 0) return []
   if (!events.allowTies) {
     const r = list[idx]
@@ -2402,6 +2548,7 @@ function findStaleForStep(events, step, cutoff) {
   const targetSeq = list[idx].seq
   let start = idx
   while (start > 0 && list[start - 1].seq === targetSeq) start--
+  reserve(idx - start + 1)
   const out = []
   for (let i = start; i <= idx; i++) {
     const r = list[i]
@@ -2473,20 +2620,54 @@ function coverageSentence(complete, missing, compacted) {
   if (compacted !== null) parts.push('older missing ranges are compacted')
   return `${parts.join('; ')}.`
 }
-function lookupRef(id, fallbackStep, events, snap) {
-  if (events !== null) {
-    const rec = events.byId.get(id)
-    if (rec !== undefined) return makeRef(rec.step, rec.id, rec.seq, rec.line)
-  }
-  if (snap !== null) {
-    const rec = snap.byId.get(id)
-    if (rec !== undefined) return makeRef(rec.step, rec.id, rec.seq, undefined)
+function lookupRef(id, fallbackStep, {events, snap, legacy}) {
+  const event = events?.byId.get(id)
+  const held = snap?.byId.get(id)
+  if (!legacy && events && !event) fail('invalid report')
+  if (!legacy && event && held && (event.step !== held.step || event.seq !== held.seq)) fail('invalid report')
+  const rec = event ?? held
+  if (rec) {
+    if (!legacy && fallbackStep !== null && rec.step !== fallbackStep) fail('invalid report')
+    return makeRef(rec.step, rec.id, rec.seq, rec.line)
   }
   return makeRef(fallbackStep, id, null, undefined)
 }
+function validateWitnesses(check, rule, trigger, reset, evidence, ctx) {
+  const {events} = ctx
+  if (events && check.identity) {
+    for (const ref of check.identity.unverified) lookupRef(ref.id, ref.step, ctx)
+  }
+  const pos = check.positions
+  if (pos && ((trigger.seq !== null && trigger.seq !== pos.trigger) ||
+      (reset?.seq != null && (reset.seq !== pos.reset || reset.step !== pos.resetStep)) ||
+      evidence.some((ref, i) => ref.seq !== null && ref.seq !== pos.evidence[i])))
+    fail('history mismatch; make a new report')
+  if (events && check.order && !events.allowTies) fail('invalid report')
+  if (reset && reset.step !== null && !rule.resets.includes(reset.step)) fail('invalid report')
+  const reversed = (a, b) => a?.seq != null && b?.seq != null && a.seq >= b.seq
+  if (reversed(reset, trigger) || evidence.some(e => reversed(e, trigger) || reversed(reset, e)))
+    fail('invalid report')
+  if (events && trigger.seq !== null && !check.order) {
+    const prior = step => {
+      const list = events.byStep.get(step)
+      return list?.[priorIndex(list, trigger.seq)]
+    }
+    for (const step of rule.resets) {
+      const seen = prior(step)
+      if (seen && (!reset || (reset.seq !== null && seen.seq > reset.seq))) fail('invalid report')
+    }
+    for (const ref of evidence) {
+      if (ref.seq !== null && prior(ref.step)?.seq > ref.seq) fail('invalid report')
+    }
+    for (const step of check.missing) {
+      const seen = prior(step)
+      if (seen && (!reset || (reset.seq !== null && seen.seq > reset.seq))) fail('invalid report')
+    }
+  }
+}
 function buildCheckExplanation(check, rule, complete, ctx) {
   const {events, snap, missing, hasMissing, compacted} = ctx
-  const trigger = lookupRef(check.trigger, rule.before, events, snap)
+  const trigger = lookupRef(check.trigger, rule.before, ctx)
   let reset = null
   if (check.reset !== null) {
     let fallbackStep = rule.resets.length === 1 ? rule.resets[0] : null
@@ -2494,12 +2675,13 @@ function buildCheckExplanation(check, rule, complete, ctx) {
       const hit = check.identity.unverified.find(u => u.role === 'reset' && u.id === check.reset)
       if (hit !== undefined) fallbackStep = hit.step
     }
-    reset = lookupRef(check.reset, fallbackStep, events, snap)
+    reset = lookupRef(check.reset, fallbackStep, ctx)
   }
-  const evidence = check.evidence.map(ev => lookupRef(ev.id, ev.step, events, snap))
+  const evidence = check.evidence.map(ev => lookupRef(ev.id, ev.step, ctx))
+  if (!ctx.legacy) validateWitnesses(check, rule, trigger, reset, evidence, ctx)
   const causes = []
   const resolve = []
-  let exhaustive = true
+  let exhaustive = !snap?.missing.length && !snap?.compacted
   if (check.missing.length > 0) {
     let stale
     if (check.reset === null && check.order === null) {
@@ -2508,7 +2690,7 @@ function buildCheckExplanation(check, rule, complete, ctx) {
       const cutoff = reset !== null ? reset.seq : trigger.seq
       stale = []
       for (let i = 0; i < check.missing.length; i++)
-        stale.push(...findStaleForStep(events, check.missing[i], cutoff))
+        for (const ref of findStaleForStep(events, check.missing[i], cutoff, ctx.reserve)) stale.push(ref)
     } else {
       stale = null
       exhaustive = false
@@ -2558,13 +2740,7 @@ function buildCheckExplanation(check, rule, complete, ctx) {
     resolve.push({action: 'verify-ids', ids: unverified.map(u => u.id)})
   }
   if (check.order !== null && check.order.tied.length > 0) {
-    const tied = check.order.tied.map(t => ({
-      role: t.role,
-      step: t.step,
-      ids: t.ids.slice(),
-      conflict: t.conflict,
-      with: t.with.slice(),
-    }))
+    const tied = check.order.tied
     causes.push({cause: 'ambiguous-order', tied})
     resolve.push({action: 'add-order', ids: collectOrderIds(tied)})
   }
@@ -2633,13 +2809,14 @@ function buildRuleExplanation(rule, status, ctx) {
       const trigger = trigGroup.length === 1
         ? makeRef(trigGroup[0].step, trigGroup[0].id, trigGroup[0].seq, trigGroup[0].line)
         : null
-      const trigIds = trigGroup.map(e => e.id)
       const tied = []
       for (let i = 0; i < rule.resets.length; i++) {
         const rStep = rule.resets[i]
         const list = resetsByStep.get(rStep)
-        if (list !== undefined)
-          tied.push({role: 'reset', step: rStep, ids: list.map(e => e.id), conflict: 'trigger', with: trigIds.slice()})
+        if (list !== undefined) {
+          ctx.reserve(list.length + trigGroup.length)
+          tied.push({role: 'reset', step: rStep, ids: list.map(e => e.id), conflict: 'trigger', with: trigGroup.map(e => e.id)})
+        }
       }
       causes.push({cause: 'ambiguous-order', tied})
       resolve.push({action: 'add-order', ids: collectOrderIds(tied)})
@@ -2655,15 +2832,26 @@ function buildRuleExplanation(rule, status, ctx) {
         exhaustive: true,
       }
     }
-    const trigger = trigGroup.length === 1
-      ? makeRef(trigGroup[0].step, trigGroup[0].id, trigGroup[0].seq, trigGroup[0].line)
-      : trigGroup.length > 1
-        ? makeRef(trigGroup[trigGroup.length - 1].step, trigGroup[trigGroup.length - 1].id, trigGroup[trigGroup.length - 1].seq, trigGroup[trigGroup.length - 1].line)
-        : null
-    let reset = null
-    for (const list of resetsByStep.values()) {
-      const last = list[list.length - 1]
-      reset = makeRef(last.step, last.id, last.seq, last.line)
+    const ref = group => group.length === 1
+      ? makeRef(group[0].step, group[0].id, group[0].seq, group[0].line) : null
+    let resetCount = 0
+    for (const list of resetsByStep.values()) resetCount += list.length
+    ctx.reserve((resetCount > 1 ? resetCount : 0) + (trigGroup.length > 1 ? trigGroup.length : 0))
+    const resetGroup = [...resetsByStep.values()].flat()
+    const trigger = ref(trigGroup)
+    const reset = ref(resetGroup)
+    if (trigGroup.length > 1 || resetGroup.length > 1) {
+      const tied = []
+      if (resetGroup.length > 1) for (const [step, list] of resetsByStep)
+        tied.push({role: 'reset', step, ids: list.map(e => e.id), conflict: 'peer', with: []})
+      const triggers = trigGroup.length > 1 ? trigGroup.map(e => e.id) : []
+      causes.push({cause: 'ambiguous-order', tied, ...(triggers.length ? {triggers} : {})})
+      resolve.push({action: 'add-order', ids: [...triggers, ...collectOrderIds(tied)]})
+      const after = reset ? formatRef(reset) : resetGroup.map(e => formatToken(e.id)).join(', ')
+      const earlier = trigger ? [trigger.id] : triggers
+      const detail = earlier.length ? ' following ' + earlier.map(formatToken).join(', ') : ''
+      const sentence = `${formatToken(rule.id)} is pending because no ${formatToken(rule.before)} is recorded after ${after}${detail} (ambiguous order).`
+      return {kind: 'rule', rule: rule.id, trigger, reset, status, sentence, causes, resolve, exhaustive: false}
     }
     if (trigger === null) causes.push({cause: 'no-trigger', step: rule.before})
     else if (reset === null) fail('invalid report')
@@ -2717,7 +2905,7 @@ function buildRuleExplanation(rule, status, ctx) {
   }
   const causes = []
   const resolve = []
-  let exhaustive = true
+  let exhaustive = !snap?.missing.length && !snap?.compacted
   const isPending = trigger === null || (reset !== null && reset.seq > trigger.seq)
   if (status === 'undetermined') {
     const steps = [rule.before, ...rule.resets]
@@ -2776,6 +2964,11 @@ function buildRuleExplanation(rule, status, ctx) {
 }
 function explainCaseReport(rawReport, compiled, ruleById, ctx) {
   if (!isRecord(rawReport)) fail('invalid report')
+  const history = ctx.events?.allowTies ? ctx.history : own(rawReport, 'historyFingerprint')
+  if (!ctx.events?.allowTies) {
+    if (history && ctx.events) requireHistory(history, fingerprint(ctx.events.sorted))
+    if (history && ctx.snap?.history) requireHistory(history, ctx.snap.history)
+  }
   const complete = own(rawReport, 'complete')
   const rawChecks = own(rawReport, 'checks')
   const rawUntriggered = own(rawReport, 'untriggered')
@@ -2793,22 +2986,29 @@ function explainCaseReport(rawReport, compiled, ruleById, ctx) {
   const rawCoverage = own(rawReport, 'coverage')
   if (rawCoverage !== undefined) {
     if (!isRecord(rawCoverage) || own(rawCoverage, 'missing') === undefined) fail('invalid report')
-    const reportMissing = parseRanges(own(rawCoverage, 'missing'))
-    if (!hasMissing) {
-      missing = reportMissing
-      hasMissing = true
-    }
+    missing = parseRanges(own(rawCoverage, 'missing'))
+    hasMissing = true
     const reportCompacted = readCompactedSummary(own(rawCoverage, 'compacted'))
-    compacted = reportCompacted ?? ctx.compacted
+    compacted = reportCompacted
   } else if (!hasMissing) {
     missing = []
     hasMissing = true
   }
-  const effectiveCtx = {...ctx, missing, hasMissing, compacted}
+  const verified = history && (!ctx.snap || ctx.snap.history)
+  if (verified && ctx.snap && (JSON.stringify(missing) !== JSON.stringify(ctx.snap.missing) ||
+      JSON.stringify(compacted) !== JSON.stringify(ctx.snap.compacted))) fail('history mismatch; make a new report')
+  if (!verified && ctx.snap && (ctx.snap.missing.length || ctx.snap.compacted)) {
+    missing = ctx.snap.missing
+    compacted = ctx.snap.compacted
+  }
+  const effectiveCtx = {...ctx, missing, hasMissing, compacted, legacy: !history || (!ctx.events && !verified)}
   const summary = {observed: 0, gap: 0, unknown: 0, untriggered: 0, undetermined: 0}
   const checks = []
   for (let i = 0; i < rawChecks.length; i++) {
-    const check = readCheck(own(rawChecks, i), ruleById)
+    const raw = own(rawChecks, i)
+    const check = ctx.events?.allowTies
+      ? {...raw, identity: null, order: own(raw, 'order') ?? null}
+      : readCheck(raw, ruleById, ctx.reserve)
     const item = buildCheckExplanation(check, ruleById.get(check.rule), complete, effectiveCtx)
     checks.push(item)
     summary[item.status]++
@@ -2852,8 +3052,8 @@ function explainCheck(check, policy, context) {
     const compiled = compilePolicy(policy)
     if (!isCode(compiled.scope)) fail('invalid stream')
     const ruleById = new Map(compiled.rules.map(r => [r.id, r]))
-    const ctx = parseContext(context, compiled)
-    const parsed = readCheck(check, ruleById)
+    const ctx = {...parseContext(context, compiled), reserve: referenceBudget()}
+    const parsed = readCheck(check, ruleById, ctx.reserve)
     return deepFreeze(buildCheckExplanation(parsed, ruleById.get(parsed.rule), compiled.complete, ctx))
   })
 }
@@ -2862,7 +3062,7 @@ function explainReport(report, policy, context) {
     const compiled = compilePolicy(policy)
     if (!isCode(compiled.scope)) fail('invalid stream')
     const ruleById = new Map(compiled.rules.map(r => [r.id, r]))
-    const ctx = parseContext(context, compiled)
+    const ctx = {...parseContext(context, compiled), reserve: referenceBudget()}
     return deepFreeze(explainCaseReport(report, compiled, ruleById, ctx))
   })
 }
@@ -2923,46 +3123,38 @@ function explainDiscover(result, options) {
     return deepFreeze({findings})
   })
 }
+function matchesReport(actual, expected) {
+  if (actual === expected) return true
+  if (Array.isArray(expected)) return Array.isArray(actual) && actual.length === expected.length &&
+    expected.every((value, i) => matchesReport(own(actual, i), value))
+  if (!isRecord(expected) || !isRecord(actual)) return false
+  const keys = Object.keys(expected)
+  return keys.length === Object.keys(actual).length && keys.every(key => matchesReport(own(actual, key), expected[key]))
+}
 function explainLog(logReport, log, policy) {
   return guard(() => {
     const compiled = compileLogPolicy(policy)
     const ruleById = new Map(compiled.rules.map(r => [r.id, r]))
-    if (!isRecord(log) || !exactKeys(log, LOG_KEYS)) fail('invalid stream')
-    const format = own(log, 'format')
-    const order = own(log, 'order')
-    const rawLogCases = own(log, 'cases')
-    const rawSkipped = own(log, 'skipped')
-    if (!FORMATS.has(format) || !ORDERS.has(order) || !Array.isArray(rawLogCases) ||
-        !isRecord(rawSkipped) || !exactKeys(rawSkipped, SKIPPED_KEYS) ||
-        !isSeq(own(rawSkipped, 'replayed')) || !isSeq(own(rawSkipped, 'lifecycle')) || !isSeq(own(rawSkipped, 'unrelated')))
-      fail('invalid stream')
+    const validated = validateLog(log)
     if (!isRecord(logReport)) fail('invalid report')
-    const rawReportCases = own(logReport, 'cases')
-    if (!Array.isArray(rawReportCases) || rawReportCases.length !== rawLogCases.length) fail('invalid report')
-    const seenStreams = new Set()
+    const reports = own(logReport, 'cases')
+    if (!Array.isArray(reports) || reports.length !== validated.cases.length) fail('invalid report')
+    const reserve = referenceBudget()
+    const replay = runInspectLog(validated, compiled, undefined, reserve)
     const cases = []
-    for (let i = 0; i < rawLogCases.length; i++) {
-      const logEntry = own(rawLogCases, i)
-      const repEntry = own(rawReportCases, i)
-      if (!isRecord(logEntry) || !exactKeys(logEntry, CASE_KEYS)) fail('invalid stream')
-      if (!isRecord(repEntry)) fail('invalid report')
-      const stream = own(logEntry, 'stream')
-      const rawEvents = own(logEntry, 'events')
-      if (!isCode(stream) || seenStreams.has(stream) || !Array.isArray(rawEvents)) fail('invalid stream')
-      seenStreams.add(stream)
-      if (own(repEntry, 'stream') !== stream) fail('invalid report')
-      let prevSeq = -1
-      for (let j = 0; j < rawEvents.length; j++) {
-        const ev = own(rawEvents, j)
-        if (!isRecord(ev) || !onlyKeys(ev, LOG_EVENT_KEYS)) fail('invalid stream')
-        const seq = own(ev, 'seq')
-        if (!isSeq(seq) || seq + 0 < prevSeq) fail('invalid stream')
-        prevSeq = seq + 0
-      }
-      const events = indexEvents(rawEvents, stream, true, true)
-      const ctx = {events, snap: null, missing: [], hasMissing: true, compacted: null}
-      const explained = explainCaseReport(own(repEntry, 'report'), compiled, ruleById, ctx)
-      cases.push({stream, ...explained})
+    for (let i = 0; i < validated.cases.length; i++) {
+      const {stream, events: rows} = validated.cases[i]
+      const entry = own(reports, i)
+      if (!isRecord(entry) || own(entry, 'stream') !== stream) fail('invalid report')
+      const report = own(entry, 'report')
+      const expected = replay.cases[i].report
+      const history = isRecord(report) && own(report, 'historyFingerprint')
+      const {historyFingerprint, ...legacy} = expected
+      if (history) requireHistory(history, historyFingerprint)
+      if (!matchesReport(report, history ? expected : legacy)) fail('invalid report')
+      const events = indexEvents(rows, stream, true, true)
+      const ctx = {reserve, events, history, snap: null, missing: [], hasMissing: true, compacted: null}
+      cases.push({stream, ...explainCaseReport(expected, compiled, ruleById, ctx)})
     }
     return deepFreeze({cases})
   })
@@ -2970,9 +3162,9 @@ function explainLog(logReport, log, policy) {
 return {explainCheck, explainReport, explainDiscover, explainLog}
 })()
 // src/compact.js
-const m15 = (() => {
+const m17 = (() => {
 const {fail} = m0
-const {exactKeys, isRecord, isSeq, own} = m2
+const {exactKeys, isRecord, isSeq, own} = m4
 const {LIMITS} = m1
 const bucket = (start, width) => Math.floor(start / width)
 function coarsen(envelopes, width) {
@@ -3028,9 +3220,9 @@ function readCompacted(value, ranges, lastSeq) {
 return {compact, readCompacted}
 })()
 // src/identity.js
-const m16 = (() => {
+const m18 = (() => {
 const {fail, FlowError} = m0
-const {exactKeys, isCode, isKey, isObject, isRecord, isSeq, own} = m2
+const {exactKeys, isCode, isKey, isObject, isRecord, isSeq, own} = m4
 const {LIMITS} = m1
 const IDENTITY_KEYS = new Set(['limit', 'entries', 'forgotten', 'indexed'])
 const FORGOTTEN_KEYS = new Set(['events', 'throughSeq', 'maxNumber', 'maxString'])
@@ -3305,79 +3497,18 @@ function createMemoryAsyncIdentityIndex() {
 }
 return {validLimit, validTimeout, isSignal, emptyIdentity, unknownHistory, provablyNew, retire, dumpIdentity, readIdentity, openIndex, openAsyncIndex, createMemoryAsyncIdentityIndex}
 })()
-// src/sha256.js
-const m17 = (() => {
-const K = new Uint32Array(64)
-const START = new Uint32Array(8)
-{
-  let count = 0
-  for (let n = 2; count < 64; n++) {
-    let prime = true
-    for (let d = 2; d * d <= n; d++) if (n % d === 0) prime = false
-    if (!prime) continue
-    if (count < 8) START[count] = Math.floor((Math.sqrt(n) % 1) * 4294967296)
-    K[count++] = Math.floor((Math.cbrt(n) % 1) * 4294967296)
-  }
-}
-function sha256(text) {
-  const bytes = new TextEncoder().encode(text)
-  const length = bytes.length
-  const data = new Uint8Array(((length + 72) >> 6) << 6)
-  data.set(bytes)
-  data[length] = 0x80
-  const view = new DataView(data.buffer)
-  view.setUint32(data.length - 8, Math.floor(length / 536870912))
-  view.setUint32(data.length - 4, (length << 3) >>> 0)
-  const h = Uint32Array.from(START)
-  const w = new Uint32Array(64)
-  for (let at = 0; at < data.length; at += 64) {
-    for (let i = 0; i < 16; i++) w[i] = view.getUint32(at + i * 4)
-    for (let i = 16; i < 64; i++) {
-      const x = w[i - 15]
-      const y = w[i - 2]
-      const s0 = ((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3)
-      const s1 = ((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10)
-      w[i] = w[i - 16] + s0 + w[i - 7] + s1
-    }
-    let [a, b, c, d, e, f, g, k] = h
-    for (let i = 0; i < 64; i++) {
-      const s1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7))
-      const t1 = (k + s1 + ((e & f) ^ (~e & g)) + K[i] + w[i]) | 0
-      const s0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10))
-      const t2 = (s0 + ((a & b) ^ (a & c) ^ (b & c))) | 0
-      k = g
-      g = f
-      f = e
-      e = (d + t1) | 0
-      d = c
-      c = b
-      b = a
-      a = (t1 + t2) | 0
-    }
-    h[0] += a
-    h[1] += b
-    h[2] += c
-    h[3] += d
-    h[4] += e
-    h[5] += f
-    h[6] += g
-    h[7] += k
-  }
-  return Array.from(h, x => x.toString(16).padStart(8, '0')).join('')
-}
-return {sha256}
-})()
 // src/snapshot.js
-const m18 = (() => {
+const m19 = (() => {
+const {fingerprint, withHistory} = m3
 const {fail, guard} = m0
-const {compilePolicy, deepFreeze, exactKeys, isCode, isKey, isRecord, isSeq, normalize, onlyKeys, own,} = m2
-const {contains, covers, union} = m3
-const {compact, readCompacted} = m15
-const {dumpIdentity, emptyIdentity, openIndex, provablyNew, readIdentity, retire, unknownHistory, validLimit,} = m16
-const {effectiveReset, evaluate} = m4
-const {buildReport, parseOptions} = m6
+const {compilePolicy, deepFreeze, exactKeys, isCode, isKey, isRecord, isSeq, normalize, onlyKeys, own,} = m4
+const {contains, covers, union} = m5
+const {compact, readCompacted} = m17
+const {dumpIdentity, emptyIdentity, openIndex, provablyNew, readIdentity, retire, unknownHistory, validLimit,} = m18
+const {effectiveReset, evaluate} = m6
+const {buildReport, parseOptions} = m8
 const {LIMITS, SNAPSHOT_VERSION} = m1
-const {sha256} = m17
+const {sha256} = m2
 const FORMAT = 'open-flow-discovery/snapshot'
 const V1_KEYS = ['format', 'snapshotVersion', 'stream', 'policyVersion', 'policyDigest', 'lastSeq',
   'last', 'rules', 'coverage']
@@ -3577,7 +3708,7 @@ function createSnapshot(policy, options) {
     return deepFreeze(createSnapshotCompiled(compiled, digestOf(compiled), maxRanges, maxIdentityEntries))
   })
 }
-function resumeInspectCompiled(snapshot, events, compiled, digest, options) {
+function resumeInspectCompiled(snapshot, events, compiled, digest, options, includeHistory = false) {
   const {ranges: declared, maxChecks} = parseOptions(options, RESUME_KEYS)
   const bounds = parseBounds(options ?? {})
   const adapter = own(options ?? {}, 'identityIndex')
@@ -3641,8 +3772,10 @@ function resumeInspectCompiled(snapshot, events, compiled, digest, options) {
   if (state.last !== null) holds.add(state.last.id)
   Object.assign(identity, retire(forgotten, all, keep, id => holds.has(id)))
   for (const {id} of identity.entries) holds.add(id)
+  const report = buildReport(compiled, state.latest, kept.ranges, checks, kept.compacted)
+  if (includeHistory && forgotten === null) withHistory(report, fingerprint(all))
   return {
-    report: buildReport(compiled, state.latest, kept.ranges, checks, kept.compacted),
+    report,
     snapshot: dumpSnapshot(compiled, digest, state),
     identity: {
       source: index === null ? 'window' : 'index',
@@ -3657,7 +3790,7 @@ function resumeInspect(snapshot, events, policy, options) {
   return guard(() => {
     const compiled = compilePolicy(policy, true)
     const digest = digestOf(compiled)
-    return deepFreeze(resumeInspectCompiled(snapshot, events, compiled, digest, options))
+    return deepFreeze(resumeInspectCompiled(snapshot, events, compiled, digest, options, true))
   })
 }
 function consult(index, state) {
@@ -3810,14 +3943,14 @@ function planAsyncBatch(snapshot, events, policy, options, asyncAnswers) {
 return {canonicalPolicy, digestOf, policyDigest, parseBounds, createSnapshotCompiled, validateSnapshotCompiled, snapshotPendingCompiled, createSnapshot, resumeInspectCompiled, resumeInspect, collectQueryIds, planAsyncBatch}
 })()
 // src/durable.js
-const m19 = (() => {
+const m20 = (() => {
 const {fail, FlowError, guardAsync} = m0
-const {compilePolicy, deepFreeze, exactKeys, isCode, isKey, isObject, isRecord, isSeq, onlyKeys, own} = m2
-const {collectQueryIds, createSnapshot, digestOf, parseBounds, planAsyncBatch, resumeInspect} = m18
-const {parseOptions} = m6
-const {isSignal, openAsyncIndex, openIndex, validLimit, validTimeout} = m16
+const {compilePolicy, deepFreeze, exactKeys, isCode, isKey, isObject, isRecord, isSeq, onlyKeys, own} = m4
+const {collectQueryIds, createSnapshot, digestOf, parseBounds, planAsyncBatch, resumeInspect, resumeInspectCompiled} = m19
+const {parseOptions} = m8
+const {isSignal, openAsyncIndex, openIndex, validLimit, validTimeout} = m18
 const {LIMITS} = m1
-const {sha256} = m17
+const {sha256} = m2
 const OPEN_KEYS = new Set([
   'store', 'policy', 'checkpointEvery', 'maxIdentityEntries', 'maxRanges',
   'identityIndex', 'asyncIdentityIndex', 'indexTimeoutMs', 'signal',
@@ -4063,7 +4196,8 @@ function openFlow(options) {
     const evaluateOn = (snap, content, limits, index) => {
       const events = content.events.map(([seq, id, step]) => ({id, stream, step, seq}))
       const {missing, maxChecks} = content
-      return resumeInspect(snap, events, policy, {missing, maxChecks, ...limits, identityIndex: index})
+      return deepFreeze(resumeInspectCompiled(snap, events, compiled, digest,
+        {missing, maxChecks, ...limits, identityIndex: index}))
     }
     const evaluateAsyncOn = (snap, content, limits, answers) => {
       const events = content.events.map(([seq, id, step]) => ({id, stream, step, seq}))
@@ -4464,10 +4598,10 @@ function createMemoryStore() {
 return {openFlow, createMemoryStore}
 })()
 // src/process.js
-const m20 = (() => {
+const m21 = (() => {
 const {fail, guard} = m0
-const {codeList, deepFreeze, isCode, isKey, isObject, isSeq, normalize, onlyKeys, own} = m2
-const {latestWithin, parseRanges} = m3
+const {codeList, deepFreeze, isCode, isKey, isObject, isSeq, normalize, onlyKeys, own} = m4
+const {latestWithin, parseRanges} = m5
 const OPTION_KEYS = new Set(['scope', 'complete', 'expected', 'missing', 'maxWitnesses'])
 const TIMING = ['startedAt', 'endedAt', 'phase', 'at', 'work']
 const MAX_WITNESSES = 100
@@ -4761,12 +4895,13 @@ function correlate(moves, {returns, uncertain}, idle, some, pair, ranges) {
 return {REASONS, analyzeFlow}
 })()
 // src/backfill.js
-const m21 = (() => {
+const m22 = (() => {
+const {fingerprint, withHistory} = m3
 const {fail, guard} = m0
-const {compilePolicy, isCode, isKey, isObject, isRecord, isSeq, onlyKeys, own} = m2
-const {contains, covers, parseRanges, union} = m3
-const {evaluateEvent, pending} = m4
-const {parseOptions} = m6
+const {compilePolicy, isCode, isKey, isObject, isRecord, isSeq, onlyKeys, own} = m4
+const {contains, covers, parseRanges, union} = m5
+const {effectiveReset, evaluateEvent, pending} = m6
+const {parseOptions} = m8
 const {LIMITS} = m1
 const DEFAULT_CHECKPOINT_EVERY = 1024
 const HISTORY_OPTIONS = new Set(['checkpointEvery'])
@@ -4793,11 +4928,11 @@ function freezeRanges(ranges) {
   for (let i = 0; i < ranges.length; i++) Object.freeze(ranges[i])
   return Object.freeze(ranges)
 }
-function freezeReport(complete, checks, untriggered, undetermined, missing) {
+function freezeReport(complete, checks, untriggered, undetermined, missing, history = fingerprint([])) {
   Object.freeze(checks)
   Object.freeze(untriggered)
   Object.freeze(undetermined)
-  return Object.freeze({complete, checks, untriggered, undetermined, coverage: Object.freeze({missing})})
+  return Object.freeze(withHistory({complete, checks, untriggered, undetermined, coverage: Object.freeze({missing})}, history))
 }
 function sameRanges(a, b) {
   if (a === b) return true
@@ -5126,6 +5261,27 @@ function makeInitialState(compiled, checkpointEvery) {
     latestRevision: rev0,
   }
 }
+function pendingChanges(rules, prior, report, latest, freshById) {
+  const statusOf = value => {
+    const pending = new Set(value.untriggered)
+    const uncertain = new Set(value.undetermined)
+    return id => pending.has(id) ? 'untriggered' : uncertain.has(id) ? 'undetermined' : 'triggered'
+  }
+  const oldStatus = statusOf(prior)
+  const newStatus = statusOf(report)
+  const changes = []
+  for (const rule of rules) {
+    const before = oldStatus(rule.id)
+    const after = newStatus(rule.id)
+    if (before === after) continue
+    const witness = after === 'triggered' ? latest.get(rule.before) : effectiveReset(rule, latest)
+    const reason = after !== 'undetermined' && witness && freshById?.has(witness.id)
+      ? {cause: after === 'triggered' ? 'trigger' : 'reset', ...eventRef(witness)}
+      : {cause: 'coverage-changed'}
+    changes.push(Object.freeze({rule: rule.id, before, after, reason: Object.freeze(reason)}))
+  }
+  return Object.freeze(changes)
+}
 function applyBatch(state, delivered, options, enforceRevisionLimit, skipNoOp, rejectFreshInMissing = false) {
   const {compiled, checkpointEvery} = state
   const {addedMissing, resolved, maxChecks} = parseAddOptions(options)
@@ -5220,12 +5376,16 @@ function applyBatch(state, delivered, options, enforceRevisionLimit, skipNoOp, r
     }
   }
   const {untriggered, undetermined} = pending(compiled, latest, afterRanges)
-  const report = freezeReport(compiled.complete, nextChecks, untriggered, undetermined, afterRanges)
+  const history = isAppend ? fingerprint(fresh, state.latestRevision.report.historyFingerprint) : fingerprint(mergedEvents)
+  const report = freezeReport(compiled.complete, nextChecks, untriggered, undetermined, afterRanges, history)
   const coverage = rangesChanged
     ? Object.freeze({before: oldRanges, after: afterRanges})
     : Object.freeze({before: oldRanges, after: oldRanges})
+  const changes = pendingChanges(compiled.rules, state.latestRevision.report, report, latest, freshById)
+  const sentence = formatSentence(fresh.length, lateCount, replayed, corrections.length, added.length)
   const summary = Object.freeze({
-    sentence: formatSentence(fresh.length, lateCount, replayed, corrections.length, added.length),
+    ...(changes.length ? {pendingChanges: changes} : {}),
+    sentence: changes.length ? sentence + ' Pending state changed for ' + plural(changes.length, 'rule') + '.' : sentence,
     events: Object.freeze({new: newCount, late: lateCount, replayed}),
     rewoundTo,
     changed: corrections.length,
@@ -5250,6 +5410,7 @@ function applyBatch(state, delivered, options, enforceRevisionLimit, skipNoOp, r
   state.latestRevision = revision
   state.records.push({
     revision: revNumber,
+    history,
     checksNode: nextChecksNode,
     checkCount: nextChecks.length,
     untriggered: report.untriggered,
@@ -5279,7 +5440,7 @@ function createFlowHistory(policy, options) {
       if (index === state.records.length - 1) return state.latestRevision
       const meta = state.records[index]
       const checks = materializeChecks(meta.checksNode, meta.checkCount)
-      const report = freezeReport(compiled.complete, checks, meta.untriggered, meta.undetermined, meta.missing)
+      const report = freezeReport(compiled.complete, checks, meta.untriggered, meta.undetermined, meta.missing, meta.history)
       return Object.freeze({
         revision: meta.revision,
         report,
@@ -5323,11 +5484,11 @@ function backfillInspect(history, late, policy, options) {
 return {createFlowHistory, backfillInspect}
 })()
 // src/policies.js
-const m22 = (() => {
+const m23 = (() => {
 const {fail, FlowError, guard} = m0
-const {compilePolicy, deepFreeze, isSeq, own} = m2
-const {digestOf, resumeInspect} = m18
-const {inspectWindow} = m6
+const {compilePolicy, deepFreeze, isSeq, own} = m4
+const {digestOf, resumeInspect} = m19
+const {inspectWindow} = m8
 const FIELDS = ['before', 'require', 'reset']
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 function side(compiled, report) {
@@ -5409,9 +5570,9 @@ function rollbackTo(policy, snapshots) {
 return {comparePolicies, rollbackTo}
 })()
 // src/presets.js
-const m23 = (() => {
+const m24 = (() => {
 const {fail, guard} = m0
-const {codeList, compilePolicy, deepFreeze, isCode, isRecord, onlyKeys, own} = m2
+const {codeList, compilePolicy, deepFreeze, isCode, isRecord, onlyKeys, own} = m4
 const PRESETS = deepFreeze({
   'release-review': {id: 'release-review', before: 'publish', require: ['review'], reset: 'edit'},
   'shipment-scan': {id: 'shipment-scan', before: 'ship', require: ['scan'], reset: 'repack'},
@@ -5448,14 +5609,43 @@ function presetRule(name, overrides) {
 return {PRESETS, presetRule}
 })()
 // index.js
-const m24 = (() => {
-
-return {FlowError: m0.FlowError, LIMITS: m1.LIMITS, SNAPSHOT_VERSION: m1.SNAPSHOT_VERSION, discover: m5.discover, inspect: m5.inspect, inspectWindow: m6.inspectWindow, normalizeRanges: m6.normalizeRanges, encodeReport: m7.encodeReport, encodedLength: m7.encodedLength, explainCheck: m14.explainCheck, explainDiscover: m14.explainDiscover, explainLog: m14.explainLog, explainReport: m14.explainReport, createSnapshot: m18.createSnapshot, policyDigest: m18.policyDigest, resumeInspect: m18.resumeInspect, createMemoryAsyncIdentityIndex: m16.createMemoryAsyncIdentityIndex, createMemoryStore: m19.createMemoryStore, openFlow: m19.openFlow, analyzeFlow: m20.analyzeFlow, backfillInspect: m21.backfillInspect, createFlowHistory: m21.createFlowHistory, comparePolicies: m22.comparePolicies, rollbackTo: m22.rollbackTo, PRESETS: m23.PRESETS, presetRule: m23.presetRule, parseCsv: m9.parseCsv, parseXes: m10.parseXes, parseOcel: m12.parseOcel, inspectCsv: m13.inspectCsv, inspectLog: m13.inspectLog, inspectOcel: m13.inspectOcel, inspectXes: m13.inspectXes}
-})()
-// browser.js
 const m25 = (() => {
 
-return {...m24}
+return {FlowError: m0.FlowError, LIMITS: m1.LIMITS, SNAPSHOT_VERSION: m1.SNAPSHOT_VERSION, discover: m7.discover, inspect: m7.inspect, inspectWindow: m8.inspectWindow, normalizeRanges: m8.normalizeRanges, encodeReport: m9.encodeReport, encodedLength: m9.encodedLength, explainCheck: m16.explainCheck, explainDiscover: m16.explainDiscover, explainLog: m16.explainLog, explainReport: m16.explainReport, createSnapshot: m19.createSnapshot, policyDigest: m19.policyDigest, resumeInspect: m19.resumeInspect, createMemoryAsyncIdentityIndex: m18.createMemoryAsyncIdentityIndex, createMemoryStore: m20.createMemoryStore, openFlow: m20.openFlow, analyzeFlow: m21.analyzeFlow, backfillInspect: m22.backfillInspect, createFlowHistory: m22.createFlowHistory, comparePolicies: m23.comparePolicies, rollbackTo: m23.rollbackTo, PRESETS: m24.PRESETS, presetRule: m24.presetRule, parseCsv: m11.parseCsv, parseXes: m12.parseXes, parseOcel: m14.parseOcel, inspectCsv: m15.inspectCsv, inspectLog: m15.inspectLog, inspectOcel: m15.inspectOcel, inspectXes: m15.inspectXes}
 })()
-return Object.freeze({...m25})
+// browser.js
+const m26 = (() => {
+
+return {...m25}
+})()
+// demo/csv-mapping.js
+const m27 = (() => {
+const {readRecord} = m11
+function csvMapping(text) {
+  const header = readRecord(text, text.charCodeAt(0) === 0xfeff ? 1 : 0, 1, 44)
+  const headers = header?.fields.map(name => name.trim()) ?? []
+  const names = headers.map(name => name.toLowerCase().replace(/[ .,_:-]/g, ''))
+  const columns = {}
+  const choices = {
+    case: ['case', 'caseid', 'caseconceptname', 'order', 'orderid', 'ticket', 'ticketid', 'stream'],
+    activity: ['activity', 'step', 'event', 'action', 'conceptname'],
+    timestamp: ['timestamp', 'time', 'timetimestamp', 'date', 'when', 'datetime'],
+  }
+  for (const [key, aliases] of Object.entries(choices)) {
+    const exact = headers.filter(name => name.toLowerCase() === key)
+    const known = headers.filter((_, i) => aliases.includes(names[i]))
+    const named = key === 'case' && names.includes('order')
+      ? headers.filter((_, i) => aliases.includes(names[i]) && /id$|^caseconceptname$/.test(names[i])) : []
+    const ids = key === 'case' && !named.length && names.includes('order')
+      ? headers.filter((name, i) => names[i] !== 'eventid' && (/[ .,_:-]id$/i.test(name) || /(?:Id|ID)$/.test(name)))
+      : []
+    const candidates = [exact, named, ids, known].find(list => list.length) ?? []
+    if (candidates.length === 1) columns[key] = candidates[0]
+  }
+  return {headers, columns, line: header?.startLine ?? 1}
+}
+return {csvMapping}
+})()
+globalThis.csvMapping = m27.csvMapping
+return Object.freeze({...m26})
 })()
