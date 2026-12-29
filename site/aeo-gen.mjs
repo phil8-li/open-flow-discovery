@@ -164,7 +164,7 @@ console.log(inspectWindow(late, policy, { missing: [[4, 5]] }).checks.map((c) =>
 
 ## Key facts & verified benchmarks
 
-- **Tests:** ${facts.tests} passing Node tests (\`npm test\`, verified ${updatedDate})
+- **Tests:** ${facts.tests} Node tests (\`npm test\`)
 - **Dependencies:** ${facts.dependencies} runtime dependencies, ${facts.exports} exports on \`.\` and \`./browser\` (zero \`node:*\` imports)
 - **Durable 1,000,000-event recovery:** 142 forced restarts produced bit-identical final snapshot SHA-256 (\`4b8e6f731571b393\`), 36,373 B max snapshot, ~5.9 MiB steady heap (Linux x64, Node 22.23.2)
 - **Async identity index (FL-13):** 10,000 random non-monotonic IDs in 100 batches with simulated RPC latency held at 2 RPC calls/batch, 0 unknown checks, 763 B final snapshot
@@ -214,7 +214,7 @@ const llms = `# ${name}
 
 > ${summary}
 
-Version ${pkg.version} · ${facts.tests} passing tests · ${facts.dependencies} runtime dependencies · MIT License · Author: ${owner.name} (${owner.url}). Not published to npm (\`"private": true\`).
+Version ${pkg.version} · ${facts.tests} Node tests · ${facts.dependencies} runtime dependencies · MIT License · Author: ${owner.name} (${owner.url}). Not published to npm (\`"private": true\`).
 
 Note on GitHub Pages: canonical URLs below target \`${url}\` (pending GitHub Pages enablement; all docs and the \`demo/\` replay also run locally from the repository checkout).
 

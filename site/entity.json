@@ -38,7 +38,7 @@
     ]
   },
   "facts": {
-    "tests": 176,
+    "tests": 178,
     "dependencies": 0,
     "exports": 18,
     "minNode": ">=22.12.0",
@@ -61,7 +61,7 @@
     [
       "Node.js 24.x (macOS arm64)",
       "Verified locally",
-      "176/176 tests passing on 2026-12-25; open-per-action and async index benchmarks measured locally"
+      "The earlier suite passed on 2026-12-25. Open-per-action and async index benchmarks were measured locally."
     ],
     [
       "Browsers — Chromium, Firefox, WebKit (./browser & demo/)",
