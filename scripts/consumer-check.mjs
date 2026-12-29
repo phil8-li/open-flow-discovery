@@ -23,7 +23,7 @@ const EXPECTED_FILES = ['CHANGELOG.md', 'LICENSE', 'README.md', 'browser.d.ts', 
   'docs/REQUIREMENTS.md', 'docs/ROADMAP.md', 'docs/TESTING.md', 'example.json', 'example.mjs',
   'file-store.d.ts', 'file-store.js', 'index.d.ts', 'index.js', 'package.json',
   'schema/snapshot-v1.schema.json', 'schema/snapshot-v2.schema.json', 'src/backfill.js', 'src/cli-core.js', 'src/compact.js',
-  'src/csv.js', 'src/durable.js', 'src/encode.js', 'src/engine.js', 'src/errors.js', 'src/file-store.js',
+  'src/csv.js', 'src/durable.js', 'src/encode.js', 'src/engine.js', 'src/errors.js', 'src/explain.js', 'src/file-store.js',
   'src/identity.js', 'src/input.js', 'src/inspect.js', 'src/json-lines.js', 'src/limits.js', 'src/log.js',
   'src/ocel.js', 'src/policies.js', 'src/presets.js', 'src/process.js', 'src/ranges.js', 'src/sha256.js',
   'src/snapshot.js', 'src/time.js', 'src/window.js', 'src/xes.js']
@@ -90,8 +90,10 @@ try {
   // 2. The README examples, imported by package name. The first runs verbatim in an empty
   // directory (no package.json) and its stdout must match the following ~~~text block.
   const readme = readFileSync(join(repo, 'README.md'), 'utf8')
-  const firstMatch = /^~~~js\n([\s\S]*?)^~~~\n+\n?^~~~text\n([\s\S]*?)^~~~$/m.exec(readme)
-  if (!firstMatch) throw new Error('README has no first ~~~js example followed by ~~~text output')
+  const jsMatches = [...readme.matchAll(/^~~~js\n((?:(?!^~~~$)[\s\S])*)^~~~$/gm)]
+  const firstMatch = /^~~~js\n((?:(?!^~~~$)[\s\S])*)^~~~\n+^~~~text\n((?:(?!^~~~$)[\s\S])*)^~~~$/m.exec(readme)
+  if (!firstMatch || !jsMatches.length || firstMatch.index !== jsMatches[0].index)
+    throw new Error('README has no first ~~~js example followed immediately by ~~~text output')
   const fresh = join(work, 'fresh')
   mkdirSync(fresh)
   execFileSync(npm, ['install', '--no-audit', '--no-fund', '--ignore-scripts', tarball], {cwd: fresh, stdio: 'inherit'})
@@ -100,8 +102,7 @@ try {
   if (firstOut !== firstMatch[2])
     throw new Error(`first README example output mismatch:\nactual:   ${JSON.stringify(firstOut)}\nexpected: ${JSON.stringify(firstMatch[2])}`)
   console.log('first README example ok (empty directory)')
-  const snippets = [...readme.matchAll(/^~~~js\n([\s\S]*?)^~~~$/gm)].map(m => m[1])
-  const snippet = snippets[1]
+  const snippet = jsMatches[1]?.[1]
   if (!snippet) throw new Error('README has no second ~~~js example')
   writeFileSync(join(app, 'smoke.mjs'), snippet)
   process.stdout.write(run(process.execPath, ['smoke.mjs'], app, 0))

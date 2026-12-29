@@ -2,6 +2,13 @@
 
 ## From 0.6.0 to 0.6.1
 
+- **CLI exit 1 stderr hint & `docs/HANDOFF.md` packaging**:
+  - `flow-check` keeps stdout byte-identical JSON on exit 1 and exit 0, and stderr empty on exit 0. On exit 1, stderr now prints one fixed hint line (`Review needed (exit code 1). The report is on stdout: look at checks, untriggered, undetermined and coverage.`). Scripts that only parse stdout are unaffected; scripts asserting empty stderr on exit 1 should allow that fixed line.
+  - `docs/HANDOFF.md` is excluded from the npm tarball (`!docs/HANDOFF.md` in `package.json`); links to it in `README.md` and `docs/TESTING.md` point to the repository on GitHub.
+- **Additive APIs (zero breaking changes to existing reports or snapshots)**:
+  - `Rule.reset` accepts either a single step string or a non-empty list of unique step strings (`['a']` canonicalizes to `'a'`; lists of 2+ sort by UTF-16 code unit). Single-reset and no-reset snapshot v2 payloads and `policyDigest` values are unchanged; multi-reset rules add `rules[].resets` between `reset` and `require` (rejected in snapshot v1).
+  - `FlowError` exposes an optional enumerable 1-based `line?: number` when an input line is known (never interpolated into `message`), plus 12 new `ERR_*` codes and 7 new `LIMITS` keys.
+  - `PRESETS`, `presetRule`, `parseCsv`/`parseXes`/`parseOcel`, `inspectLog`/`inspectCsv`/`inspectXes`/`inspectOcel`, `createFlowHistory`/`backfillInspect`, and `explainCheck`/`explainReport`/`explainDiscover`/`explainLog` (plus CLI `--format`, `--preset`, `--policy`, `--complete`, `--column`, `--delimiter`, `--object-type`, `--lifecycle`, `--order`, `--explain`) are purely additive. `resumeInspect` and `openFlow` stay strict; imported logs default to `complete: false`.
 - **`analyzeFlow` certainty fixes with partial timing, missing ranges, unpaired end events, and `complete: false`**:
   - Proven time overlaps with partial bounds (open `startedAt` or `phase: 'start'`, end-only `endedAt` or unpaired `phase: 'end'`, or point `at` inside an earlier piece's known end) are now treated as parallel work (`rework.total` decreases where 0.6.0 invented rework).
   - A repeat after another activity counts toward `rework.possible` if any earlier missing range could hide unfinished work of that step, even for untimed logs. The same applies to later pieces with only an end (`endedAt` alone or unpaired `phase: 'end'`) unless overlap is proven. These cases no longer contribute to `rework.total` or `rework.steps`.

@@ -2,6 +2,20 @@
 
 ## 0.6.1 (unreleased)
 
+Added:
+
+- **Multi-reset rules**: `Rule.reset` now accepts `string | readonly string[]` (one-element arrays canonicalize to the string; arrays of 2+ sort by UTF-16 code unit; extra evaluation budget `max(0, resets.length - 1)`). Snapshot version stays `2`, storing `rules[].resets` between `reset` and `require` for multi-reset rules (v1 snapshots with multi-reset rules are rejected; `collectQueryIds` reads all held reset steps).
+- **Error line metadata & new limits**: `FlowError` gains an optional enumerable 1-based `line` property (safe integer >= 1 only, never embedded in `message`), 12 new error codes (`ERR_MALFORMED_LOG`, `ERR_INVALID_RECORD`, `ERR_INVALID_TIMESTAMP`, `ERR_UNKNOWN_COLUMN`, `ERR_OBJECT_TYPE`, `ERR_LIFECYCLE`, `ERR_CONFLICTING_ORDER`, `ERR_UNKNOWN_PRESET`, `ERR_LOG_LIMIT`, `ERR_HISTORY_LIMIT`, `ERR_LINE_LIMIT`, `ERR_CHECKPOINT_MISMATCH`), and 7 new `LIMITS` keys (`maxLogBytes`, `maxLogEvents`, `maxHistoryEvents`, `maxRevisions`, `maxLineBytes`, `maxStreams`, `maxStreamStateBytes`).
+- **Common log parsers & presets**: browser-safe, zero-dependency `parseCsv`, `parseXes`, `parseOcel`, `inspectLog`, `inspectCsv`, `inspectXes`, `inspectOcel`, `PRESETS` (`release-review`, `shipment-scan`, `payment-approval`), and `presetRule`. Imported logs default to `complete: false`, track 1-based line numbers, and report overlapping timestamps as `unknown` with `order: {reason: 'ambiguous-order', tied}` (never guessed). Added `examples/release-log.csv` and CLI flags `--format`, `--preset`, `--policy`, `--complete`, `--column`, `--delimiter`, `--object-type`, `--lifecycle`, `--order`.
+- **Late-event backfill**: `createFlowHistory` and `backfillInspect` with checkpoint rewind, exact range splitting/resolution, atomic failure rollback, no-op replay stability, and immutable prefix-delta revision snapshots matching `inspectWindow` byte-for-byte (`resumeInspect` and `openFlow` stay strict).
+- **Causal explanations**: `explainCheck`, `explainReport`, `explainDiscover`, `explainLog`, and CLI `--explain` (wrapping output as `{report, explanation}`) producing safe single-line sentences, ordered structured causes, matching resolutions, and `exhaustive` flags across all check, pending-rule, and discover outcomes.
+- **Verdict proposal**: added `assessReport(report)` proposal (keeping `report.complete` unchanged) to `docs/ROADMAP.md` for owner review.
+
+Changed:
+
+- **CLI exit-1 stderr hint**: `flow-check` now writes one fixed hint line (`MESSAGES.review`) to stderr on exit 1 while keeping stdout pure, byte-identical JSON (stderr remains empty on exit 0).
+- **Onboarding & packaging**: updated `README.md` first sentence and cold-start 3-column CSV example (verified verbatim in an empty directory by `scripts/consumer-check.mjs`), and excluded `docs/HANDOFF.md` from the packed tarball (`!docs/HANDOFF.md`) with absolute GitHub links in `README.md` and `docs/TESTING.md`.
+
 Fixed:
 
 - `analyzeFlow` uses all known time bounds to exclude proven parallel work. It counts returns with only an end, returns in incomplete windows and returns after any missing range as `rework.possible` when overlap cannot be ruled out. Even an untimed repeat after a visible intervening step may have an unfinished start hidden in an earlier gap. Hiding that start no longer increases `rework.total` or adds a witness (FL-10).

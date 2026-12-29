@@ -8,12 +8,16 @@ import {inspectWindow} from './window.js'
 import {encodeReport} from './encode.js'
 import {LIMITS} from './limits.js'
 import {PRESETS, presetRule} from './presets.js'
-import {inspectCsv, inspectOcel, inspectXes} from './log.js'
+import {parseCsv} from './csv.js'
+import {parseXes} from './xes.js'
+import {parseOcel} from './ocel.js'
+import {compileLogPolicy, inspectCsv, inspectLog, inspectOcel, inspectXes} from './log.js'
+import {explainLog, explainReport} from './explain.js'
 
 const USAGE =
   'Usage: flow-check [--format json|csv|xes|ocel] [--preset NAME] [--policy FILE] [--complete] ' +
   '[--column key=name] [--delimiter ,|;|tab||] [--object-type NAME] [--lifecycle VALUE|all] ' +
-  '[--order time|document] [--max-output-bytes N] [--max-checks N] < input'
+  '[--order time|document] [--explain] [--max-output-bytes N] [--max-checks N] < input'
 
 export const MESSAGES = Object.freeze({
   usage: USAGE,
@@ -47,6 +51,7 @@ const FLAG_OPTIONS = {
   'object-type': {type: 'string'},
   lifecycle: {type: 'string', multiple: true},
   order: {type: 'string'},
+  explain: {type: 'boolean'},
   help: {type: 'boolean', short: 'h'},
 }
 
@@ -78,7 +83,9 @@ export function parseFlags(argv) {
 
   if (format === 'json') {
     if (hasLogFlag) return null
-    return {help: values.help === true, maxOutputBytes, maxChecks}
+    const parsed = {help: values.help === true, maxOutputBytes, maxChecks}
+    if (values.explain === true) parsed.explain = true
+    return parsed
   }
 
   const help = values.help === true
@@ -146,6 +153,7 @@ export function parseFlags(argv) {
   if (objectType !== undefined) parsed.objectType = objectType
   if (lifecycle !== undefined) parsed.lifecycle = lifecycle
   if (order !== undefined) parsed.order = order
+  if (values.explain === true) parsed.explain = true
   return parsed
 }
 
@@ -234,24 +242,32 @@ export function runCli(argv, input, policyText) {
     try {
       const policy = buildLogPolicy(flags, policyText)
       const text = decodeStrictUtf8(input, LIMITS.maxLogBytes, 'log limit', 'malformed log')
-      let report
+      const parseOpts = {}
       if (flags.format === 'csv') {
-        const opts = {maxChecks: flags.maxChecks}
-        if (flags.order !== undefined) opts.order = flags.order
-        if (flags.delimiter !== undefined) opts.delimiter = flags.delimiter
-        if (flags.columns !== undefined) opts.columns = flags.columns
-        report = inspectCsv(text, policy, opts)
+        if (flags.order !== undefined) parseOpts.order = flags.order
+        if (flags.delimiter !== undefined) parseOpts.delimiter = flags.delimiter
+        if (flags.columns !== undefined) parseOpts.columns = flags.columns
       } else if (flags.format === 'xes') {
-        const opts = {maxChecks: flags.maxChecks}
-        if (flags.order !== undefined) opts.order = flags.order
-        if (flags.lifecycle !== undefined) opts.lifecycle = flags.lifecycle
-        report = inspectXes(text, policy, opts)
-      } else {
-        const opts = {maxChecks: flags.maxChecks}
-        if (flags.objectType !== undefined) opts.objectType = flags.objectType
-        report = inspectOcel(text, policy, opts)
+        if (flags.order !== undefined) parseOpts.order = flags.order
+        if (flags.lifecycle !== undefined) parseOpts.lifecycle = flags.lifecycle
+      } else if (flags.objectType !== undefined) {
+        parseOpts.objectType = flags.objectType
       }
-      const out = encodeReport(report, {maxOutputBytes: flags.maxOutputBytes - 1, space: 2})
+      let report
+      let payload
+      if (flags.explain === true) {
+        compileLogPolicy(policy)
+        const log = flags.format === 'csv' ? parseCsv(text, parseOpts)
+          : flags.format === 'xes' ? parseXes(text, parseOpts) : parseOcel(text, parseOpts)
+        report = inspectLog(log, policy, {maxChecks: flags.maxChecks})
+        payload = {report, explanation: explainLog(report, log, policy)}
+      } else {
+        const opts = {maxChecks: flags.maxChecks, ...parseOpts}
+        report = flags.format === 'csv' ? inspectCsv(text, policy, opts)
+          : flags.format === 'xes' ? inspectXes(text, policy, opts) : inspectOcel(text, policy, opts)
+        payload = report
+      }
+      const out = encodeReport(payload, {maxOutputBytes: flags.maxOutputBytes - 1, space: 2})
       return logNeedsReview(report)
         ? {exitCode: 1, stdout: out + '\n', stderr: MESSAGES.review + '\n'}
         : {exitCode: 0, stdout: out + '\n', stderr: ''}
@@ -271,8 +287,9 @@ export function runCli(argv, input, policyText) {
     const report = Object.hasOwn(data, 'missing')
       ? inspectWindow(events, policy, {missing: own(data, 'missing'), maxChecks: flags.maxChecks})
       : inspectLimited(events, policy, flags.maxChecks)
+    const payload = flags.explain === true ? {report, explanation: explainReport(report, policy, {events})} : report
     // The budget covers every byte written to stdout, including the final newline.
-    const text = encodeReport(report, {maxOutputBytes: flags.maxOutputBytes - 1, space: 2})
+    const text = encodeReport(payload, {maxOutputBytes: flags.maxOutputBytes - 1, space: 2})
     return needsReview(report)
       ? {exitCode: 1, stdout: text + '\n', stderr: MESSAGES.review + '\n'}
       : {exitCode: 0, stdout: text + '\n', stderr: ''}

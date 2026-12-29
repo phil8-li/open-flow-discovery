@@ -2,15 +2,17 @@
 // scripts/consumer-check.mjs and type-checked there with tsc -p tsconfig.json (no emit).
 import {
   FlowError, LIMITS, PRESETS, SNAPSHOT_VERSION, analyzeFlow, backfillInspect, comparePolicies, createFlowHistory,
-  createMemoryAsyncIdentityIndex, createMemoryStore, createSnapshot, discover, encodeReport, encodedLength, inspect,
+  createMemoryAsyncIdentityIndex, createMemoryStore, createSnapshot, discover, encodeReport, encodedLength,
+  explainCheck, explainDiscover, explainLog, explainReport, inspect,
   inspectCsv, inspectLog, inspectOcel, inspectWindow, inspectXes, normalizeRanges, openFlow, parseCsv, parseOcel,
   parseXes, policyDigest, presetRule, resumeInspect, rollbackTo,
 } from 'open-flow-discovery'
 import type {
   ActivityEvent, AppendOptions, AppendResult, AsyncIdentityAnswer, AsyncIdentityIndex, BackfillHistory, BackfillResult,
-  BackfillRevision, CancelSignal, Check, CsvOptions, DurableFlow, Event, EventLog, FlowAnalysis, FlowErrorCode,
-  FlowHistory, FlowStore, FlowStoreWriteContext, IdentityEntry, IdentityIndex, IdentityRecord, Key, LogPolicy,
-  LogReport, OcelOptions, OrderDoubt, PolicyComparison, PresetName, Report, Resumed, Rollback, RuleState, SeqRange,
+  BackfillRevision, CancelSignal, Check, CheckExplanation, CsvOptions, DiscoverExplanation, DurableFlow, Event,
+  EventLog, ExplainContext, FlowAnalysis, FlowErrorCode, FlowHistory, FlowStore, FlowStoreWriteContext, IdentityEntry,
+  IdentityIndex, IdentityRecord, Key, LogExplanation, LogPolicy, LogReport, OcelOptions, OrderDoubt, PolicyComparison,
+  PresetName, Report, ReportExplanation, Resumed, Rollback, RuleState, SeqRange,
   Snapshot, SnapshotV1, WindowCheck, WindowPolicy, WindowReport, XesOptions,
 } from 'open-flow-discovery'
 import {inspectWindow as inspectInBrowser} from 'open-flow-discovery/browser'
@@ -170,6 +172,14 @@ const logRep3: LogReport = inspectXes('<log/>', logPolicy, {...xesOpts, maxCheck
 const logRep4: LogReport = inspectOcel('{"objectTypes":[{"name":"order"}],"eventTypes":[],"objects":[],"events":[]}', logPolicy, {...ocelOpts, maxChecks: 10})
 const orderDoubt: OrderDoubt | undefined = logRep1.cases[0]?.report.checks[0]?.order
 
+// Explanations
+const expCtx: ExplainContext = {events, snapshot, missing}
+const expReport: ReportExplanation = explainReport(report, policy, expCtx)
+const expPlain: ReportExplanation = explainReport(legacy, policy)
+const expCheck: CheckExplanation | undefined = check ? explainCheck(check, policy, expCtx) : undefined
+const expDiscover: DiscoverExplanation = explainDiscover(found, {expected: ['review', 'test', 'deploy']})
+const expLog: LogExplanation = explainLog(logRep1, parsedCsv, logPolicy)
+
 try {
   encodeReport(report, {maxOutputBytes: 1})
 } catch (error) {
@@ -221,8 +231,13 @@ const badLogPolicy: LogPolicy = {scope: 's', rules: [presetRule('release-review'
 const badOcelOpts: OcelOptions = {objectType: 'order', order: 'document'}
 // @ts-expect-error unknown preset name is rejected at compile time
 presetRule('unknown-preset')
+// @ts-expect-error explain context rejects unknown keys
+explainReport(report, policy, {extra: true})
+// @ts-expect-error explainLog requires a LogPolicy without scope
+explainLog(logRep1, parsedCsv, {scope: 's', rules: [presetRule('release-review')]})
 
 void [first, kinds, hidden, status, pending, version, constant, digest, text, size, ceiling, newLimits, multiResets,
   schemaVersion, wrong, v3, doubted, lost, migrate, stores, run, runAsync, concurrentCode, waiting, labels, flipped,
   replayFrom, same, rev0, rev1, revCount, revCov, rewound, unpaired, half, unversionedDigest, badResetNull, badResetNum,
-  badLogPolicy, badOcelOpts, parsedXes, parsedOcel, logRep2, logRep3, logRep4, orderDoubt]
+  badLogPolicy, badOcelOpts, parsedXes, parsedOcel, logRep2, logRep3, logRep4, orderDoubt,
+  expReport, expPlain, expCheck, expDiscover, expLog]

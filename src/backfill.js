@@ -238,7 +238,6 @@ function validateDelivery(delivered, scope, sortedEvents, byId, prevLastSeq) {
 function mergeSortedEvents(existing, fresh) {
   if (!fresh.length) return existing
   if (!existing.length) return fresh
-  if (fresh[0].seq > existing[existing.length - 1].seq) return [...existing, ...fresh]
   const out = new Array(existing.length + fresh.length)
   let i = 0
   let j = 0
@@ -460,18 +459,22 @@ function applyBatch(state, delivered, options, enforceRevisionLimit, skipNoOp, r
 
   if (keepCount > maxChecks) fail('check limit')
 
-  const nextEvents = mergeSortedEvents(oldEvents, fresh)
+  // Strictly-appending batches avoid copying `oldEvents`; `fresh` is pushed in-place at commit.
+  const isAppend = oldEvents.length > 0 && fresh.length > 0 && fresh[0].seq > oldEvents[oldEvents.length - 1].seq
+  const mergedEvents = isAppend ? null : mergeSortedEvents(oldEvents, fresh)
+  const totalEvents = isAppend ? oldEvents.length + fresh.length : mergedEvents.length
   const mode = {window: true, ranges: afterRanges, maxChecks}
   const suffix = []
   const addedCheckpoints = []
-  for (let i = startIndex; i < nextEvents.length; i++) {
+  for (let i = startIndex; i < totalEvents; i++) {
+    const event = isAppend ? (i < oldEvents.length ? oldEvents[i] : fresh[i - oldEvents.length]) : mergedEvents[i]
     const beforeLen = suffix.length
-    budget = evaluateEvent(compiled, latest, nextEvents[i], mode, budget, keepCount, suffix)
+    budget = evaluateEvent(compiled, latest, event, mode, budget, keepCount, suffix)
     for (let k = beforeLen; k < suffix.length; k++) freezeCheck(suffix[k])
     if (checkpointEvery !== Infinity && (i + 1) % checkpointEvery === 0) {
       addedCheckpoints.push({
         eventIndex: i + 1,
-        lastSeq: nextEvents[i].seq,
+        lastSeq: event.seq,
         checkCount: keepCount + suffix.length,
         evalUsed: LIMITS.maxEvaluations - budget,
         latest: new Map(latest),
@@ -518,7 +521,11 @@ function applyBatch(state, delivered, options, enforceRevisionLimit, skipNoOp, r
   const revision = Object.freeze({revision: revNumber, report, corrections, added, coverage, summary})
 
   // Commit state only after every validation and evaluation succeeded.
-  state.events = nextEvents
+  if (isAppend) {
+    for (let i = 0; i < fresh.length; i++) state.events.push(fresh[i])
+  } else {
+    state.events = mergedEvents
+  }
   for (let i = 0; i < fresh.length; i++) state.byId.set(fresh[i].id, fresh[i])
   state.ranges = afterRanges
   state.latest = latest
