@@ -14,11 +14,18 @@ Expected O(n log n + rules + evaluated requirements + r log r) time for n events
 | --- | --- |
 | `index.js` | Public exports only. |
 | `src/input.js` | Predicates, own-property reads, `normalize` (validate, deduplicate, sort, optionally together with the events a snapshot retains), `compilePolicy`, `deepFreeze`. |
-| `src/engine.js` | The forward scan shared by every entry point, and the pending-rule computation. |
+| `src/engine.js` | The forward scan (`evaluate`, `evaluateEvent`, `effectiveReset`) shared by every entry point, and pending-rule computation. |
 | `src/inspect.js` | `discover` and `inspect` (0.3 contracts). |
 | `src/ranges.js` | Range validation, merging and binary-search queries. |
 | `src/window.js` | `inspectWindow`, `normalizeRanges`, option parsing. |
 | `src/encode.js` | Exact encoded-size measurement and `encodeReport`. |
+| `src/explain.js` | `explainCheck`, `explainReport`, `explainDiscover`, `explainLog`: additive human- and machine-readable causal explanations. |
+| `src/backfill.js` | `createFlowHistory`, `backfillInspect`: checkpoint-rewind late-event backfill with immutable revisions. |
+| `src/presets.js` | Built-in `PRESETS` (`release-review`, `shipment-scan`, `payment-approval`) and `presetRule`. |
+| `src/time.js` | Strict ISO 8601 (up to 9 fractional digits, BigInt nanosecond precision intervals) and integer timestamp grouping. |
+| `src/json-lines.js` | Strict RFC 8259 JSON parser with 1-based lines, duplicate-key rejection and depth limit 64. |
+| `src/csv.js`, `src/xes.js`, `src/ocel.js` | Zero-dependency, browser-safe CSV (RFC 4180), XES (IEEE 1849 XML) and OCEL 2.0 (JSON) parsers. |
+| `src/log.js` | `inspectLog`, `inspectCsv`, `inspectXes`, `inspectOcel`: multi-case log inspection with sound tied-timestamp semantics. |
 | `src/snapshot.js` | Snapshot format, validation, `createSnapshot`, `resumeInspect`, `policyDigest`. |
 | `src/identity.js` | The bounded memory of accepted ids in a snapshot, and the host identity index. |
 | `src/compact.js` | The bounded summary of old missing ranges in a snapshot. |
@@ -30,7 +37,7 @@ Expected O(n log n + rules + evaluated requirements + r log r) time for n events
 | `file-store.js`, `src/file-store.js` | The file store for `openFlow`. Node.js only, never imported by the core. |
 | `src/cli-core.js` | The CLI as a pure function: flags and input bytes in, exit code and output text out. |
 | `src/errors.js`, `src/limits.js` | `FlowError` with fixed messages, and the resource limits. |
-| `cli.js` | Reads stdin up to the ceiling, calls `runCli`, writes once. |
+| `cli.js` | Reads stdin up to the ceiling (1 MiB for JSON, `LIMITS.maxLogBytes` for logs) and optional `--policy` file (1 MiB), calls `runCli`, writes once. |
 
 ## FL-05 coverage intervals
 
@@ -222,6 +229,12 @@ Colors, type and spacing come from open-design-system (MIT), copied unchanged in
 - Outside the store CAS contract (when a store lags behind the index or does not compare-and-set, so the index already holds a different event at the same sequence number), `getMany` queries by `id` and cannot see the sequence collision ahead of time; the batch is journaled, `commit` rejects with `ERR_CONCURRENT_WRITE`, and reopening with that index keeps failing closed with `ERR_CONCURRENT_WRITE` during recovery until the host reconciles the store with the authoritative index history.
 
 **Timeouts and cancellation.** Optional `indexTimeoutMs` (integer `1` to `2147483647`, i.e. 2^31 - 1, on `openFlow`, avoiding 32-bit `setTimeout` overflow) and `signal` (minimal `AbortSignal` shape on `openFlow` and `flow.append`) bound never-settling promises, forward an abort signal to the adapter when `AbortController` is available, clean up timers and listeners, and absorb late rejections.
+
+## Log ingestion, backfill and explanations
+
+- **Log ingestion (`src/csv.js`, `src/xes.js`, `src/ocel.js`, `src/time.js`, `src/json-lines.js`, `src/log.js`, `src/presets.js`):** browser-safe, zero-dependency parsers reporting exact 1-based line numbers via `FlowError.line`. In `order: 'time'`, each timestamp is converted to a BigInt nanosecond precision interval; overlapping intervals merge into one tied `seq` group so checks affected by unknown within-group order are marked `unknown` with `order: {reason: 'ambiguous-order', tied}` instead of guessing. Imported logs default to `complete: false`, and `scope` is forbidden on `LogPolicy` because each case is its own stream.
+- **Backfill (`src/backfill.js`):** `createFlowHistory` retains all accepted events, ids and exact missing ranges (no compaction or identity horizon) so every revision matches a fresh `inspectWindow` byte-for-byte. Strictly-appending batches push in-place on commit; out-of-order or range-changing batches rewind to the latest internal checkpoint with `lastSeq < rewoundTo` (the lowest late event `seq` or changed coverage position at or below the previous last `seq`). Prior revisions are stored as prefix-delta check chains reconstructed iteratively on `revision(n)`. `backfillInspect` offers the same semantics statelessly and rejects snapshot-only or compacted inputs.
+- **Explanations (`src/explain.js`):** purely additive (`explainCheck`, `explainReport`, `explainDiscover`, `explainLog`, and CLI `--explain`), leaving existing report outputs and `openFlow` `stateDigest` hashes unchanged. Each item includes a single-line safe `sentence` (strings quoted via `JSON.stringify` with DEL, C1 controls, line separators and bidi controls escaped; numbers unquoted), ordered `causes`, parallel `resolve` entries, `recorded` (for checks, `null` when order is ambiguous), and `exhaustive` (`false` when stale evidence, compacted/missing ranges, or pending history cannot be determined completely).
 
 ## Residual risks
 

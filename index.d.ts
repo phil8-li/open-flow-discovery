@@ -745,6 +745,96 @@ export function inspectCsv(text: string, policy: LogPolicy, options?: CsvOptions
 export function inspectXes(text: string, policy: LogPolicy, options?: XesOptions & LogInspectOptions): LogReport
 export function inspectOcel(text: string, policy: LogPolicy, options?: OcelOptions & LogInspectOptions): LogReport
 
+// ---- Explanations ----------------------------------------------------------------------------
+
+/** Event reference in an explanation. `seq` is null without context; `step` is null only for an unidentified multi-reset. */
+export type ExplainRef = Readonly<{step: string | null; id: Key; seq: number | null; line?: number}>
+
+export type ExplainContext = {
+  /** Full event history for the stream, used for sequence numbers, stale evidence and all missing ranges. */
+  events?: readonly Event[] | undefined
+  /** Snapshot supplying verified/unverified flags and held references. */
+  snapshot?: Snapshot | SnapshotV1 | undefined
+  /** Missing ranges when calling explainCheck directly. explainReport reads them from report.coverage. */
+  missing?: readonly SeqRange[] | undefined
+}
+
+export type ExplainCause =
+  | Readonly<{cause: 'missing-evidence'; steps: readonly string[]; reset: ExplainRef | null; stale: readonly ExplainRef[] | null}>
+  | Readonly<{cause: 'completeness-unknown'}>
+  | Readonly<{cause: 'missing-range'; ranges: readonly SeqRange[]}>
+  | Readonly<{cause: 'identity-horizon'; unverified: readonly Readonly<{role: 'trigger' | 'reset' | 'evidence'; step: string; id: Key}>[]}>
+  | Readonly<{cause: 'ambiguous-order'; tied: readonly TiedOrderEntry[]}>
+  | Readonly<{cause: 'no-trigger'; step: string}>
+  | Readonly<{cause: 'reset-after-trigger'; trigger: ExplainRef; reset: ExplainRef}>
+  | Readonly<{cause: 'pending'}>
+
+export type ExplainResolve =
+  | Readonly<{action: 'add-record'; steps: readonly string[]; after: ExplainRef | null; before: ExplainRef | null}>
+  | Readonly<{action: 'attest-complete'}>
+  | Readonly<{action: 'add-events'; ranges: readonly SeqRange[]; steps: readonly string[]}>
+  | Readonly<{action: 'verify-ids'; ids: readonly Key[]}>
+  | Readonly<{action: 'add-order'; ids: readonly Key[]}>
+
+export type CheckExplanation = Readonly<{
+  kind: 'check'
+  rule: string
+  trigger: ExplainRef
+  reset: ExplainRef | null
+  evidence: readonly ExplainRef[]
+  status: 'unknown' | 'gap' | 'observed'
+  /** What present records show ignoring completeness, ranges and ids; null when order is ambiguous. */
+  recorded: 'observed' | 'gap' | null
+  sentence: string
+  causes: readonly ExplainCause[]
+  /** One resolution per entry in `causes`, in the same order. */
+  resolve: readonly ExplainResolve[]
+  /** False when stale evidence, missing ranges or pending state could not be determined completely. */
+  exhaustive: boolean
+}>
+
+export type RuleExplanation = Readonly<{
+  kind: 'rule'
+  rule: string
+  trigger: ExplainRef | null
+  reset: ExplainRef | null
+  status: 'untriggered' | 'undetermined'
+  sentence: string
+  causes: readonly ExplainCause[]
+  resolve: readonly ExplainResolve[]
+  exhaustive: boolean
+}>
+
+export type ReportExplanation = Readonly<{
+  summary: Readonly<{observed: number; gap: number; unknown: number; untriggered: number; undetermined: number}>
+  checks: readonly CheckExplanation[]
+  rules: readonly RuleExplanation[]
+  coverage: Readonly<{complete: boolean; missing: readonly SeqRange[]; compacted: CompactedCoverage | null; sentence: string}>
+}>
+
+export type DiscoverExplanation = Readonly<{
+  findings: readonly Readonly<{
+    kind: 'repeat' | 'backtrack' | 'unexpected' | 'unobserved' | 'coverage_unknown'
+    step: string
+    index: number | null
+    related: number | null
+    sentence: string
+    resolve: readonly ExplainResolve[]
+  }>[]
+}>
+
+export type LogExplanation = Readonly<{
+  cases: readonly (Readonly<{stream: string}> & ReportExplanation)[]
+}>
+
+export function explainCheck(check: Check | WindowCheck, policy: Policy, context?: ExplainContext): CheckExplanation
+export function explainReport(report: Report | WindowReport, policy: Policy, context?: ExplainContext): ReportExplanation
+export function explainDiscover(
+  result: {complete: boolean; path: readonly string[]; findings: readonly {kind: string; step: string}[]},
+  options: {expected: readonly string[]},
+): DiscoverExplanation
+export function explainLog(logReport: LogReport, log: EventLog, policy: LogPolicy): LogExplanation
+
 // ---- Errors and limits -----------------------------------------------------------------------
 
 export type FlowErrorCode =
