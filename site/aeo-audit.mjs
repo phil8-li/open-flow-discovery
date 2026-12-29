@@ -177,7 +177,7 @@ const opening = mainText.split(' ').slice(0, 80).join(' ')
 for (const term of [name, entity.owner.alternateName, 'MIT', 'ESM', 'CLI']) {
   assert.ok(opening.includes(term), `Home introduction missing ${term}`)
 }
-assert.ok(mainText.includes(`${facts.tests} Passing Node tests`))
+assert.ok(mainText.includes(`${facts.tests} Node tests`))
 assert.ok(mainText.includes(`${facts.dependencies} Runtime dependencies`))
 assert.ok(readme.startsWith(`# ${name}\n`))
 assert.ok(readme.includes(`${packageName}-${pkg.version}.tgz`))

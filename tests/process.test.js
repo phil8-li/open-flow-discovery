@@ -128,6 +128,45 @@ test('handoffs across missing events are counted as uncertain and never support 
   assert.deepEqual([hypotheses.length, abstained[0].withHandoff.of], [0, 0])
 })
 
+test('possible returns count in neither handoff-rework group', () => {
+  // With x throughout the suffix, counting possible returns as negatives gave 1/3 vs 0/3.
+  for (const actors of ['xyxy_xxxx', 'xyxy_xyxy']) {
+    const events = [...'ABCA_BCAB'].flatMap((step, i) => step === '_' ? [] : [e(i + 1, step, {actor: actors[i]})])
+    const report = analyzeFlow(events, {scope: 'doc', complete: true, missing: [[5, 5]]})
+    assert.deepEqual([report.rework.total, report.rework.possible, report.rework.of], [1, 4, 7])
+    assert.deepEqual(report.hypotheses, [])
+    const comparison = report.abstained.find(a => a.kind === 'handoff-rework')
+    assert.deepEqual(comparison.withHandoff, {value: 1, of: 3})
+    assert.deepEqual(comparison.without, {value: 0, of: 0})
+  }
+})
+
+test('property: every partial handoff-rework hypothesis has a supporting completion', () => {
+  const config = {scope: 'doc', complete: true}
+  const claimsRework = report => report.hypotheses.some(h => h.kind === 'handoff-rework')
+  // One lost event among untimed activities. D and z stand for any new step and actor.
+  const fillings = []
+  for (const step of 'ABCD') for (const actor of ['x', 'y', 'z', undefined]) {
+    for (const timing of [{}, {at: 1}, {startedAt: 1}, {endedAt: 2}, {startedAt: 1, endedAt: 2},
+      {phase: 'start', at: 1, work: 'w'}, {phase: 'end', at: 2, work: 'w'}])
+      fillings.push({step, actor, ...timing})
+  }
+  let claims = 0
+  for (const prefix of ['ABCA', 'ABCAAAA']) for (const suffix of ['BCAB', 'BCABCABCA']) {
+    const gap = prefix.length + 1
+    for (let mask = 0; mask < 2 ** prefix.length; mask++) for (const tail of ['x', 'xy', 'xxy']) {
+      const events = [...(prefix + suffix)].map((step, i) => i < prefix.length
+        ? e(i + 1, step, {actor: 'xy'[(mask >> i) & 1]})
+        : e(i + 2, step, {actor: tail[(i - prefix.length) % tail.length]}))
+      if (!claimsRework(analyzeFlow(events, {...config, missing: [[gap, gap]]}))) continue
+      claims++
+      assert(fillings.some(({step, ...extra}) => claimsRework(analyzeFlow([...events, e(gap, step, extra)], config))),
+        `${prefix}_${suffix} with actors ${events.map(event => event.actor).join('')}`)
+    }
+  }
+  assert(claims > 0, 'some partial logs still support the comparison')
+})
+
 test('property: skipped steps match a direct count, and long paths stay fast', () => {
   const random = rng(77)
   for (let round = 0; round < 1500; round++) {
@@ -458,6 +497,20 @@ test('lost interval event before a timed repeat makes rework possible; interval 
     assert((P.handoffs.total ?? 0) - P.handoffs.uncertain <= (F.handoffs.total ?? 0),
       `mixed round ${round}: handoffs ${P.handoffs.total}-${P.handoffs.uncertain} > ${F.handoffs.total}`)
   }
+
+  // Hide each record in turn, including starts that never finish in the full history.
+  for (let round = 0; round < 500; round++) {
+    const full = Array.from({length: 7}, (_, i) => e(i + 1, pick(random, stepNames), pick(random, [
+      {}, {startedAt: i, endedAt: i + 1}, {startedAt: i}, {phase: 'start', at: i, work: i + 1},
+    ])))
+    const F = analyzeFlow(full, options)
+    const certain = new Set(F.rework.steps.flatMap(s => s.witnesses.map(w => w.again.seq)))
+    for (const {seq} of full) {
+      const P = analyzeFlow(full.filter(ev => ev.seq !== seq), {...options, missing: [[seq, seq]]})
+      assert(P.rework.total <= F.rework.total, `mixed starts round ${round}, lost ${seq}: rework ${P.rework.total} > ${F.rework.total}`)
+      for (const step of P.rework.steps) for (const w of step.witnesses) assert(certain.has(w.again.seq))
+    }
+  }
 })
 
 test('rework safety guards: incomplete untimed window, straddling gaps, gap before repeat, and later unpaired end', () => {
@@ -468,7 +521,17 @@ test('rework safety guards: incomplete untimed window, straddling gaps, gap befo
   const bareIncomplete = analyzeFlow(bare, {scope: 'doc', complete: false})
   assert.deepEqual([bareIncomplete.rework.total, bareIncomplete.rework.possible], [0, 2])
 
-  // FL-A1-07 guard 1 (hidesAfter): missing ranges before and after an untimed repeat can hold a straddling start/end pair.
+  // An earlier gap can hide unfinished work even when the repeat is untimed and the rest is in view.
+  const seen = [e(2, 'A'), span(3, 'B', 'ana', 1, 2), e(4, 'A')]
+  for (const start of [{startedAt: 0}, {phase: 'start', at: 0, work: 'w'}]) {
+    const full = analyzeFlow([e(1, 'A', start), ...seen], options)
+    assert.equal(full.rework.total, 0)
+  }
+  const partial = analyzeFlow(seen, {...options, missing: [[1, 1]]})
+  assert.deepEqual([partial.rework.total, partial.rework.possible, partial.rework.steps], [0, 1, []])
+  assert.equal(analyzeFlow(seen, {...options, missing: [[5, 5]]}).rework.total, 1)
+
+  // Missing ranges before and after an untimed repeat can hold a straddling start/end pair.
   const straddled = analyzeFlow([
     e(2, 'A', {seq: 1}),
     e(3, 'B', {seq: 2}),
@@ -476,7 +539,7 @@ test('rework safety guards: incomplete untimed window, straddling gaps, gap befo
   ], {scope: 'doc', complete: true, missing: [[0, 0], [4, 4]]})
   assert.deepEqual([straddled.rework.total, straddled.rework.possible], [0, 1])
 
-  // FL-A1-07 guard 2 (at < i - 1 && hides(units[i - 1].seq, unit.seq)): missing event right before repeat could be same step.
+  // A missing event right before the repeat could be the same step.
   const gapBeforeRepeat = analyzeFlow([
     e(1, 'A', {seq: 0}),
     e(2, 'B', {seq: 1}),
@@ -484,7 +547,7 @@ test('rework safety guards: incomplete untimed window, straddling gaps, gap befo
   ], {scope: 'doc', complete: true, missing: [[2, 2]]})
   assert.deepEqual([gapBeforeRepeat.rework.total, gapBeforeRepeat.rework.possible], [0, 1])
 
-  // Guard 3 (lastUnpairedEnd > i): missing range before untimed repeat + observed unpaired end after it.
+  // Missing range before an untimed repeat and an observed unpaired end after it.
   const laterUnpairedEnd = analyzeFlow([
     e(2, 'A', {seq: 1}),
     e(3, 'B', {seq: 2}),
@@ -493,7 +556,7 @@ test('rework safety guards: incomplete untimed window, straddling gaps, gap befo
   ], {scope: 'doc', complete: true, missing: [[0, 0]]})
   assert.deepEqual([laterUnpairedEnd.rework.total, laterUnpairedEnd.rework.possible], [0, 1])
 
-  // Guard 4 (betweenProven prefix sum): untimed repeat with only an unpaired end in between vs with a proven step too.
+  // Even a proven step in between cannot rule out a hidden start before the first A.
   const onlyUnpairedBetween = analyzeFlow([
     e(2, 'A', {seq: 1}),
     e(3, 'B', {seq: 2, phase: 'end', at: 20, work: 'w0'}),
@@ -506,5 +569,5 @@ test('rework safety guards: incomplete untimed window, straddling gaps, gap befo
     e(4, 'B', {seq: 3, phase: 'end', at: 20, work: 'w0'}),
     e(5, 'A', {seq: 4}),
   ], {scope: 'doc', complete: true, missing: [[0, 0]]})
-  assert.deepEqual([provenBetween.rework.total, provenBetween.rework.possible], [1, 0])
+  assert.deepEqual([provenBetween.rework.total, provenBetween.rework.possible], [0, 1])
 })

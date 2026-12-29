@@ -71,7 +71,7 @@ Types are in [index.d.ts](index.d.ts). The snapshot JSON Schemas are exported as
 
 ### Ids across calls
 
-A snapshot holds the latest 1,024 event ids and the highest id it has forgotten. Ids that increase (integers, ULID, UUIDv7) are therefore exact without a limit. For random ids on longer streams, pass a host index:
+By default, a snapshot holds the latest 1,024 event ids and the highest forgotten id of each type. This proves that strictly increasing ids are new. A proven exact retry is a no-op. A new id at a sequence number the snapshot still holds raises `ERR_AMBIGUOUS_SEQUENCE` before the stale check. At or below `lastSeq`, a known new event at any other sequence number raises `ERR_STALE_EVENT`. An unverifiable retry in forgotten history raises `ERR_EXPIRED_EVENT`. To verify older retries or random ids on longer streams, pass a host index:
 
 ~~~ts
 const index = {
@@ -117,6 +117,8 @@ const {time, rework, handoffs} = analyzeFlow([
 ~~~
 
 With one timestamp per event, `time.status` is `abstained` and the durations are null. When an event is missing or has no end, `time.waiting` is null. Waiting is never guessed.
+
+`rework.total` counts certain returns to a step after another activity. Any earlier missing range can hide an unfinished start of that step, even before the first visible occurrence. Such a return counts toward `rework.possible` even without timestamps. A gap only after the return does not change its classification.
 
 ### In a browser
 

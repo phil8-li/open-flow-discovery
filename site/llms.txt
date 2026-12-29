@@ -2,7 +2,7 @@
 
 > Open Flow Discovery by Haoyang (Phil) Li (phil8-li) is an open-source, MIT-licensed, zero-dependency JavaScript/ESM library and CLI that checks event prerequisites at each occurrence with revision resets, missing-range uncertainty, crash-safe durable recovery, and flow timing diagnostics.
 
-Version 0.6.1 · 176 passing tests · 0 runtime dependencies · MIT License · Author: Haoyang (Phil) Li (https://www.haoyangli.com). Not published to npm (`"private": true`).
+Version 0.6.1 · 178 Node tests · 0 runtime dependencies · MIT License · Author: Haoyang (Phil) Li (https://www.haoyangli.com). Not published to npm (`"private": true`).
 
 Note on GitHub Pages: canonical URLs below target `https://phil8-li.github.io/open-flow-discovery/` (pending GitHub Pages enablement; all docs and the `demo/` replay also run locally from the repository checkout).
 

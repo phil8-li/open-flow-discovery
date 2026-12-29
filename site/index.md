@@ -53,7 +53,7 @@ console.log(inspectWindow(late, policy, { missing: [[4, 5]] }).checks.map((c) =>
 
 ## Key facts & verified benchmarks
 
-- **Tests:** 176 passing Node tests (`npm test`, verified 2026-12-25)
+- **Tests:** 178 Node tests (`npm test`)
 - **Dependencies:** 0 runtime dependencies, 18 exports on `.` and `./browser` (zero `node:*` imports)
 - **Durable 1,000,000-event recovery:** 142 forced restarts produced bit-identical final snapshot SHA-256 (`4b8e6f731571b393`), 36,373 B max snapshot, ~5.9 MiB steady heap (Linux x64, Node 22.23.2)
 - **Async identity index (FL-13):** 10,000 random non-monotonic IDs in 100 batches with simulated RPC latency held at 2 RPC calls/batch, 0 unknown checks, 763 B final snapshot
@@ -64,7 +64,7 @@ console.log(inspectWindow(late, policy, { missing: [[4, 5]] }).checks.map((c) =>
 | Surface | Status | Verification source |
 | --- | --- | --- |
 | Node.js 22.12.0, 22.x, 24.x (Ubuntu Linux) | Verified | CI matrix (.github/workflows/ci.yml) including strict TypeScript 5.8.3 NodeNext consumer check |
-| Node.js 24.x (macOS arm64) | Verified locally | 176/176 tests passing on 2026-12-25; open-per-action and async index benchmarks measured locally |
+| Node.js 24.x (macOS arm64) | Verified locally | The earlier suite passed on 2026-12-25. Open-per-action and async index benchmarks were measured locally. |
 | Browsers — Chromium, Firefox, WebKit (./browser & demo/) | Verified on Linux | Playwright 1.53.0 and axe-core 4.10.3 (.github/workflows/browsers.yml); zero node:* imports |
 | open-flow-discovery/file-store & flow-check CLI | Node.js only | Uses node:fs and node:util parseArgs; excluded from core and browser exports |
 | Windows, native Safari, real screen readers | Untested in CI | Documented in docs/ARCHITECTURE.md Residual Risks |
@@ -72,7 +72,7 @@ console.log(inspectWindow(late, policy, { missing: [[4, 5]] }).checks.map((c) =>
 ## Honest limitations
 
 - Does not mine or learn process models from logs, compare many unrelated processes, or grant authorization. It evaluates explicit rules over one ordered event stream.
-- With random non-monotonic event IDs exceeding maxIdentityEntries (default 1,024) and no host identityIndex or asyncIdentityIndex, later checks conservatively return unknown (identity-horizon).
+- With random non-monotonic event IDs exceeding maxIdentityEntries (default 1,024) and no host identityIndex or asyncIdentityIndex, checks that rely on unverified IDs return unknown (identity-horizon).
 - createFileStore is single-writer with no lock or compare-and-set. Multi-writer deployments require a host CAS FlowStore (createMemoryStore demonstrates the contract).
 - If an outer database transaction rolls back after append resolved, discard the in-memory DurableFlow instance and call openFlow again against the committed store.
 - Sequence numbers already declared in missing cannot be filled retroactively; late events must be appended above lastSeq under a non-rule step name or followed by an explicit reset.

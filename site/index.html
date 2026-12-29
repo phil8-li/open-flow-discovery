@@ -219,7 +219,7 @@
         </figure>
 
         <ul class="stats" aria-label="Verified repository metrics">
-          <li><span class="stat-val">176</span><span class="stat-label">Passing Node tests</span></li>
+          <li><span class="stat-val">178</span><span class="stat-label">Node tests</span></li>
           <li><span class="stat-val">0</span><span class="stat-label">Runtime dependencies</span></li>
           <li><span class="stat-val">18</span><span class="stat-label">Browser &amp; Node exports</span></li>
           <li><span class="stat-val">36.4 KB</span><span class="stat-label">Max snapshot at 1M events</span></li>
@@ -295,7 +295,7 @@ console.log(inspectWindow(late, policy, { missing: [[4, 5]] }).checks.map((c) =&
           </article>
           <article class="card">
             <h3>Bounded v2 snapshots &amp; replay protection</h3>
-            <p><code>createSnapshot</code> and <code>resumeInspect</code> bind state to an RFC 8785 SHA-256 <code>policyDigest</code>, retain 1,024 recent IDs plus highest forgotten ID so monotonic IDs (integers, ULID, UUIDv7) stay exact forever, and compact old missing ranges into power-of-two envelopes.</p>
+            <p><code>createSnapshot</code> and <code>resumeInspect</code> bind state to an RFC 8785 SHA-256 <code>policyDigest</code>, retain 1,024 recent IDs by default plus the highest forgotten ID of each type to identify new increasing IDs, and compact old missing ranges into power-of-two envelopes.</p>
           </article>
           <article class="card">
             <h3>Crash-safe durable streaming</h3>
@@ -388,7 +388,7 @@ console.log(inspectWindow(late, policy, { missing: [[4, 5]] }).checks.map((c) =&
               <tr>
                 <th scope="row">Node.js 24.x (macOS arm64)</th>
                 <td>Verified locally</td>
-                <td><code>npm test</code> 176/176 passing on 2026-12-25; open-per-action and FL-13 benchmarks</td>
+                <td>The earlier suite passed on 2026-12-25. Open-per-action and async index benchmarks were measured locally.</td>
               </tr>
               <tr>
                 <th scope="row">Browsers — Chromium, Firefox, WebKit (<code>./browser</code> &amp; <code>demo/</code>)</th>
@@ -419,7 +419,7 @@ console.log(inspectWindow(late, policy, { missing: [[4, 5]] }).checks.map((c) =&
         </p>
         <ul class="plain-list">
           <li><strong>Not a process miner or authorizer:</strong> Evaluates explicit rules over one ordered event stream. It does not learn rules from logs, compare unrelated processes, or grant permissions.</li>
-          <li><strong>Random IDs beyond snapshot window:</strong> With random non-monotonic IDs exceeding <code>maxIdentityEntries</code> (default 1,024) and no host <code>identityIndex</code> or <code>asyncIdentityIndex</code>, later checks conservatively become <code>unknown</code> (<code>identity-horizon</code>).</li>
+          <li><strong>Random IDs beyond snapshot window:</strong> With random non-monotonic IDs exceeding <code>maxIdentityEntries</code> (default 1,024) and no host <code>identityIndex</code> or <code>asyncIdentityIndex</code>, checks that rely on unverified IDs return <code>unknown</code> (<code>identity-horizon</code>).</li>
           <li><strong>Single-writer file store:</strong> <code>createFileStore</code> has no lock or compare-and-set. Multi-writer hosts must supply a CAS <code>FlowStore</code> (see <code>createMemoryStore</code>).</li>
           <li><strong>Outer DB transaction rollbacks:</strong> Discard the in-memory <code>DurableFlow</code> instance and re-open via <code>openFlow</code> if an outer database transaction rolls back after <code>append</code> resolved.</li>
           <li><strong>Late-arriving events after gaps:</strong> Declared <code>missing</code> ranges cannot be backfilled retroactively. Append late events above <code>lastSeq</code> under a non-rule step name or follow them with an explicit reset.</li>
