@@ -128,6 +128,45 @@ test('handoffs across missing events are counted as uncertain and never support 
   assert.deepEqual([hypotheses.length, abstained[0].withHandoff.of], [0, 0])
 })
 
+test('possible returns count in neither handoff-rework group', () => {
+  // With x throughout the suffix, counting possible returns as negatives gave 1/3 vs 0/3.
+  for (const actors of ['xyxy_xxxx', 'xyxy_xyxy']) {
+    const events = [...'ABCA_BCAB'].flatMap((step, i) => step === '_' ? [] : [e(i + 1, step, {actor: actors[i]})])
+    const report = analyzeFlow(events, {scope: 'doc', complete: true, missing: [[5, 5]]})
+    assert.deepEqual([report.rework.total, report.rework.possible, report.rework.of], [1, 4, 7])
+    assert.deepEqual(report.hypotheses, [])
+    const comparison = report.abstained.find(a => a.kind === 'handoff-rework')
+    assert.deepEqual(comparison.withHandoff, {value: 1, of: 3})
+    assert.deepEqual(comparison.without, {value: 0, of: 0})
+  }
+})
+
+test('property: every partial handoff-rework hypothesis has a supporting completion', () => {
+  const config = {scope: 'doc', complete: true}
+  const claimsRework = report => report.hypotheses.some(h => h.kind === 'handoff-rework')
+  // One lost event among untimed activities. D and z stand for any new step and actor.
+  const fillings = []
+  for (const step of 'ABCD') for (const actor of ['x', 'y', 'z', undefined]) {
+    for (const timing of [{}, {at: 1}, {startedAt: 1}, {endedAt: 2}, {startedAt: 1, endedAt: 2},
+      {phase: 'start', at: 1, work: 'w'}, {phase: 'end', at: 2, work: 'w'}])
+      fillings.push({step, actor, ...timing})
+  }
+  let claims = 0
+  for (const prefix of ['ABCA', 'ABCAAAA']) for (const suffix of ['BCAB', 'BCABCABCA']) {
+    const gap = prefix.length + 1
+    for (let mask = 0; mask < 2 ** prefix.length; mask++) for (const tail of ['x', 'xy', 'xxy']) {
+      const events = [...(prefix + suffix)].map((step, i) => i < prefix.length
+        ? e(i + 1, step, {actor: 'xy'[(mask >> i) & 1]})
+        : e(i + 2, step, {actor: tail[(i - prefix.length) % tail.length]}))
+      if (!claimsRework(analyzeFlow(events, {...config, missing: [[gap, gap]]}))) continue
+      claims++
+      assert(fillings.some(({step, ...extra}) => claimsRework(analyzeFlow([...events, e(gap, step, extra)], config))),
+        `${prefix}_${suffix} with actors ${events.map(event => event.actor).join('')}`)
+    }
+  }
+  assert(claims > 0, 'some partial logs still support the comparison')
+})
+
 test('property: skipped steps match a direct count, and long paths stay fast', () => {
   const random = rng(77)
   for (let round = 0; round < 1500; round++) {
