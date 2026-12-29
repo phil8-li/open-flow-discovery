@@ -169,7 +169,7 @@
       ],
       [
         "How do I prevent replayed approval event IDs from falsely passing after a revision reset?",
-        "Use createSnapshot and resumeInspect. A proven exact retry (same stream, ID, sequence and step) is a no-op. Changing the sequence or step of a retained or indexed ID raises ERR_CONFLICTING_REPLAY. At or below lastSeq, an unverifiable retry in forgotten history raises ERR_EXPIRED_EVENT, and an out-of-order event known to be new raises ERR_STALE_EVENT. Above lastSeq, if the ID might have been used before, checks that rely on it are unknown (identity-horizon). Keep a durable identityIndex to verify older retries beyond the default 1,024 recent IDs."
+        "Use createSnapshot and resumeInspect. A proven exact retry (same stream, ID, sequence and step) is a no-op. Changing the sequence or step of a retained or indexed ID raises ERR_CONFLICTING_REPLAY. A new ID at a sequence number the snapshot still holds raises ERR_AMBIGUOUS_SEQUENCE before the stale check. At or below lastSeq, a known new event at any other sequence number raises ERR_STALE_EVENT. An unverifiable retry in forgotten history raises ERR_EXPIRED_EVENT. Above lastSeq, if the ID might have been used before, checks that rely on it are unknown (identity-horizon). Keep a durable identityIndex to verify older retries beyond the default 1,024 recent IDs."
       ],
       [
         "How does crash-safe incremental verification keep snapshot memory bounded?",
