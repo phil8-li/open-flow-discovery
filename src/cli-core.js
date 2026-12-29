@@ -2,13 +2,18 @@
 // stdout receives either one complete JSON report or nothing at all. stderr explains exits 1 and 2.
 import {parseArgs} from 'node:util'
 import {FlowError} from './errors.js'
-import {isRecord, onlyKeys, own} from './input.js'
+import {codeList, isCode, isRecord, onlyKeys, own} from './input.js'
 import {inspectLimited} from './inspect.js'
 import {inspectWindow} from './window.js'
 import {encodeReport} from './encode.js'
 import {LIMITS} from './limits.js'
+import {PRESETS, presetRule} from './presets.js'
+import {inspectCsv, inspectOcel, inspectXes} from './log.js'
 
-const USAGE = 'Usage: flow-check [--max-output-bytes N] [--max-checks N] < input.json'
+const USAGE =
+  'Usage: flow-check [--format json|csv|xes|ocel] [--preset NAME] [--policy FILE] [--complete] ' +
+  '[--column key=name] [--delimiter ,|;|tab||] [--object-type NAME] [--lifecycle VALUE|all] ' +
+  '[--order time|document] [--max-output-bytes N] [--max-checks N] < input'
 
 export const MESSAGES = Object.freeze({
   usage: USAGE,
@@ -17,12 +22,31 @@ export const MESSAGES = Object.freeze({
   invalid: 'Invalid input. Provide a single JSON object up to 1 MiB with events and policy.',
   output: 'Output limit exceeded. No report was written. Raise --max-output-bytes or narrow the input.',
   checks: 'Check limit exceeded. No report was written. Raise --max-checks or narrow the input.',
+  policy: 'Invalid policy.',
+  unknownColumn: 'A column was not found or is ambiguous. Set it with --column, for example --column case=NAME.',
+  objectType: 'This OCEL file has several object types. Choose one with --object-type.',
+  lifecycle: 'This XES file has lifecycle values other than complete. Choose with --lifecycle.',
 })
 
 const INPUT_KEYS = new Set(['events', 'policy', 'missing'])
+const POLICY_FILE_KEYS = new Set(['rules', 'complete', 'version'])
+const FORMATS = new Set(['json', 'csv', 'xes', 'ocel'])
+const FORMAT_LABELS = {csv: 'CSV', xes: 'XES', ocel: 'OCEL'}
+const COLUMN_KEYS = new Set(['case', 'activity', 'timestamp', 'id'])
+const DELIMITERS = new Map([[',', ','], [';', ';'], ['|', '|'], ['tab', '\t'], ['\t', '\t']])
+
 const FLAG_OPTIONS = {
   'max-output-bytes': {type: 'string'},
   'max-checks': {type: 'string'},
+  format: {type: 'string'},
+  preset: {type: 'string', multiple: true},
+  policy: {type: 'string'},
+  complete: {type: 'boolean'},
+  column: {type: 'string', multiple: true},
+  delimiter: {type: 'string'},
+  'object-type': {type: 'string'},
+  lifecycle: {type: 'string', multiple: true},
+  order: {type: 'string'},
   help: {type: 'boolean', short: 'h'},
 }
 
@@ -30,7 +54,8 @@ const FLAG_OPTIONS = {
 const decimal = (text, max) =>
   /^[1-9][0-9]{0,15}$/.test(text) && Number(text) <= max ? Number(text) : NaN
 
-// Returns {help, maxOutputBytes, maxChecks}, or null for any invalid or unknown flag.
+// Returns {help, maxOutputBytes, maxChecks} when only legacy/JSON flags are used, adds format and
+// log flag fields when a log format is selected, or returns null for any invalid or unknown flag.
 export function parseFlags(argv) {
   let values
   try {
@@ -43,7 +68,85 @@ export function parseFlags(argv) {
   const maxOutputBytes = bytes === undefined ? LIMITS.maxOutputBytes : decimal(bytes, LIMITS.maxOutputBytesCeiling)
   const maxChecks = checks === undefined ? LIMITS.maxChecks : decimal(checks, LIMITS.maxChecks)
   if (Number.isNaN(maxOutputBytes) || Number.isNaN(maxChecks)) return null
-  return {help: values.help === true, maxOutputBytes, maxChecks}
+
+  const format = values.format === undefined ? 'json' : values.format
+  if (!FORMATS.has(format)) return null
+
+  const hasLogFlag = values.preset !== undefined || values.policy !== undefined ||
+    values.complete === true || values.column !== undefined || values.delimiter !== undefined ||
+    values['object-type'] !== undefined || values.lifecycle !== undefined || values.order !== undefined
+
+  if (format === 'json') {
+    if (hasLogFlag) return null
+    return {help: values.help === true, maxOutputBytes, maxChecks}
+  }
+
+  const help = values.help === true
+  const presets = values.preset ?? []
+  for (const name of presets) {
+    if (!Object.hasOwn(PRESETS, name)) return null
+  }
+  const policy = values.policy
+  if (policy !== undefined && policy.length === 0) return null
+  if (!help && presets.length === 0 && policy === undefined) return null
+
+  let columns
+  if (values.column !== undefined) {
+    if (format !== 'csv') return null
+    columns = Object.create(null)
+    for (const spec of values.column) {
+      const eq = spec.indexOf('=')
+      if (eq <= 0) return null
+      const key = spec.slice(0, eq)
+      const name = spec.slice(eq + 1)
+      if (!COLUMN_KEYS.has(key) || Object.hasOwn(columns, key) || !isCode(name)) return null
+      columns[key] = name
+    }
+  }
+
+  let delimiter
+  if (values.delimiter !== undefined) {
+    if (format !== 'csv') return null
+    delimiter = DELIMITERS.get(values.delimiter)
+    if (delimiter === undefined) return null
+  }
+
+  let objectType
+  if (values['object-type'] !== undefined) {
+    if (format !== 'ocel' || !isCode(values['object-type'])) return null
+    objectType = values['object-type']
+  }
+
+  let lifecycle
+  if (values.lifecycle !== undefined) {
+    if (format !== 'xes') return null
+    if (values.lifecycle.includes('all')) {
+      if (values.lifecycle.length !== 1) return null
+      lifecycle = 'all'
+    } else {
+      const list = codeList(values.lifecycle)
+      if (list === null) return null
+      lifecycle = list
+    }
+  }
+
+  let order
+  if (values.order !== undefined) {
+    if (format === 'ocel') return null
+    if (values.order !== 'time' && values.order !== 'document') return null
+    order = values.order
+  }
+
+  const parsed = {help, maxOutputBytes, maxChecks, format}
+  if (presets.length > 0) parsed.presets = presets
+  if (policy !== undefined) parsed.policy = policy
+  if (values.complete === true) parsed.complete = true
+  if (columns !== undefined) parsed.columns = columns
+  if (delimiter !== undefined) parsed.delimiter = delimiter
+  if (objectType !== undefined) parsed.objectType = objectType
+  if (lifecycle !== undefined) parsed.lifecycle = lifecycle
+  if (order !== undefined) parsed.order = order
+  return parsed
 }
 
 const needsReview = report =>
@@ -52,11 +155,111 @@ const needsReview = report =>
   (report.coverage !== undefined && report.coverage.missing.length > 0) ||
   report.checks.some(c => c.status !== 'observed')
 
-// input: a Buffer or string with the whole stdin, or null when stdin exceeded the ceiling.
-export function runCli(argv, input) {
+const logNeedsReview = report => !report.complete || report.cases.some(c => needsReview(c.report))
+
+const UTF8_DECODER = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true})
+
+function decodeStrictUtf8(input, maxBytes, limitError, utf8Error) {
+  if (input === null || input === undefined) throw new FlowError(limitError)
+  if (typeof input === 'string') {
+    if (Buffer.byteLength(input, 'utf8') > maxBytes) throw new FlowError(limitError)
+    return input
+  }
+  if (input instanceof Uint8Array) {
+    if (input.byteLength > maxBytes) throw new FlowError(limitError)
+    try {
+      return UTF8_DECODER.decode(input)
+    } catch {
+      throw new FlowError(utf8Error)
+    }
+  }
+  throw new FlowError(utf8Error)
+}
+
+function buildLogPolicy(flags, policyText) {
+  let filePolicy = null
+  if (flags.policy !== undefined) {
+    let raw
+    try {
+      raw = decodeStrictUtf8(policyText, LIMITS.maxInputBytes, 'invalid policy', 'invalid policy')
+    } catch {
+      throw new FlowError('invalid policy')
+    }
+    let parsed
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      throw new FlowError('invalid policy')
+    }
+    if (!isRecord(parsed) || !onlyKeys(parsed, POLICY_FILE_KEYS)) throw new FlowError('invalid policy')
+    const fileRules = own(parsed, 'rules')
+    if (!Array.isArray(fileRules)) throw new FlowError('invalid policy')
+    if (Object.hasOwn(parsed, 'complete') && typeof own(parsed, 'complete') !== 'boolean')
+      throw new FlowError('invalid policy')
+    filePolicy = parsed
+  }
+
+  const presetRules = (flags.presets ?? []).map(name => presetRule(name))
+  const fileRules = filePolicy ? own(filePolicy, 'rules') : []
+  const rules = [...presetRules, ...fileRules]
+  const complete = flags.complete === true ? true
+    : filePolicy && Object.hasOwn(filePolicy, 'complete') ? own(filePolicy, 'complete') : false
+  const policy = {rules, complete}
+  if (filePolicy && Object.hasOwn(filePolicy, 'version')) policy.version = own(filePolicy, 'version')
+  return policy
+}
+
+function logErrorMessage(format, error) {
+  const code = error instanceof FlowError ? error.code : undefined
+  if (code === 'ERR_OUTPUT_LIMIT') return MESSAGES.output
+  if (code === 'ERR_CHECK_LIMIT') return MESSAGES.checks
+  if (code === 'ERR_UNKNOWN_COLUMN') return MESSAGES.unknownColumn
+  if (code === 'ERR_OBJECT_TYPE') return MESSAGES.objectType
+  if (code === 'ERR_LIFECYCLE') return MESSAGES.lifecycle
+  if (code === 'ERR_INVALID_POLICY' || code === 'ERR_INVALID_RULE' || code === 'ERR_UNKNOWN_RULE_FIELD')
+    return MESSAGES.policy
+  const label = FORMAT_LABELS[format]
+  if (error instanceof FlowError && error.line !== undefined) return `Invalid ${label} input at line ${error.line}.`
+  return `Invalid ${label} input.`
+}
+
+// input: a Buffer/Uint8Array or string with the whole stdin, or null when stdin exceeded the ceiling.
+// policyText (optional): UTF-8 string or Buffer of the --policy file, or null if reading failed.
+export function runCli(argv, input, policyText) {
   const flags = parseFlags(argv)
   if (flags === null) return {exitCode: 2, stdout: '', stderr: MESSAGES.arguments + '\n'}
   if (flags.help) return {exitCode: 0, stdout: USAGE + '\n', stderr: ''}
+
+  if (flags.format !== undefined && flags.format !== 'json') {
+    try {
+      const policy = buildLogPolicy(flags, policyText)
+      const text = decodeStrictUtf8(input, LIMITS.maxLogBytes, 'log limit', 'malformed log')
+      let report
+      if (flags.format === 'csv') {
+        const opts = {maxChecks: flags.maxChecks}
+        if (flags.order !== undefined) opts.order = flags.order
+        if (flags.delimiter !== undefined) opts.delimiter = flags.delimiter
+        if (flags.columns !== undefined) opts.columns = flags.columns
+        report = inspectCsv(text, policy, opts)
+      } else if (flags.format === 'xes') {
+        const opts = {maxChecks: flags.maxChecks}
+        if (flags.order !== undefined) opts.order = flags.order
+        if (flags.lifecycle !== undefined) opts.lifecycle = flags.lifecycle
+        report = inspectXes(text, policy, opts)
+      } else {
+        const opts = {maxChecks: flags.maxChecks}
+        if (flags.objectType !== undefined) opts.objectType = flags.objectType
+        report = inspectOcel(text, policy, opts)
+      }
+      const out = encodeReport(report, {maxOutputBytes: flags.maxOutputBytes - 1, space: 2})
+      return logNeedsReview(report)
+        ? {exitCode: 1, stdout: out + '\n', stderr: MESSAGES.review + '\n'}
+        : {exitCode: 0, stdout: out + '\n', stderr: ''}
+    } catch (error) {
+      return {exitCode: 2, stdout: '', stderr: logErrorMessage(flags.format, error) + '\n'}
+    }
+  }
+
   try {
     if (input === null) throw new FlowError('invalid input')
     const bytes = typeof input === 'string' ? Buffer.from(input, 'utf8') : input

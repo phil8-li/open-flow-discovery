@@ -2434,15 +2434,1533 @@ function rollbackTo(policy, snapshots) {
 }
 return {comparePolicies, rollbackTo}
 })()
-// index.js
+// src/presets.js
 const m15 = (() => {
+const {fail, guard} = m0
+const {codeList, compilePolicy, deepFreeze, isCode, isRecord, onlyKeys, own} = m2
+const PRESETS = deepFreeze({
+  'release-review': {id: 'release-review', before: 'publish', require: ['review'], reset: 'edit'},
+  'shipment-scan': {id: 'shipment-scan', before: 'ship', require: ['scan'], reset: 'repack'},
+  'payment-approval': {id: 'payment-approval', before: 'pay', require: ['approve'], reset: 'amend'},
+})
+const OVERRIDE_KEYS = new Set(['id', 'before', 'require', 'reset'])
+function presetRule(name, overrides) {
+  return guard(() => {
+    if (typeof name !== 'string' || !Object.hasOwn(PRESETS, name)) fail('unknown preset')
+    const base = PRESETS[name]
+    if (overrides === undefined) return base
+    if (!isRecord(overrides)) fail('invalid options')
+    if (!onlyKeys(overrides, OVERRIDE_KEYS)) fail('unknown rule field')
+    const rawId = own(overrides, 'id')
+    const rawBefore = own(overrides, 'before')
+    const rawNeeds = own(overrides, 'require')
+    const rawReset = own(overrides, 'reset')
+    const id = rawId === undefined ? base.id : rawId
+    const before = rawBefore === undefined ? base.before : rawBefore
+    const needs = rawNeeds === undefined ? [...base.require] : codeList(rawNeeds)
+    if (!isCode(id) || !isCode(before) || !needs) fail('invalid rule')
+    const rule = {id, before, require: needs}
+    if (rawReset !== null) {
+      const reset = rawReset === undefined ? base.reset
+        : Array.isArray(rawReset) ? codeList(rawReset)
+        : isCode(rawReset) ? rawReset : null
+      if (reset === null) fail('invalid rule')
+      rule.reset = reset
+    }
+    compilePolicy({scope: 'preset', complete: true, rules: [rule]}, false)
+    return deepFreeze(rule)
+  })
+}
+return {PRESETS, presetRule}
+})()
+// src/time.js
+const m16 = (() => {
+const {fail} = m0
+const NS_SEC = 1000000000n
+const NS_MIN = 60n * NS_SEC
+const NS_HOUR = 3600n * NS_SEC
+const NS_DAY = 86400n * NS_SEC
+const INT_RE = /^(?:0|-?[1-9][0-9]{0,29})$/
+const DATE_RE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/
+const DATETIME_RE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})[Tt ]([0-9]{2})(?::([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,9}))?)?)?(?:([Zz])|([+-])([0-9]{2}):?([0-9]{2}))?$/
+const MONTH_DAYS = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+function isLeap(y) {
+  return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0
+}
+function validDate(y, m, d) {
+  if (m < 1 || m > 12 || d < 1) return false
+  const limit = m === 2 && isLeap(y) ? 29 : MONTH_DAYS[m]
+  return d <= limit
+}
+function daysFromCivil(y, m, d) {
+  const yr = m <= 2 ? y - 1 : y
+  const era = Math.floor(yr / 400)
+  const yoe = yr - era * 400
+  const doy = Math.floor((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1
+  const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy
+  return era * 146097 + doe - 719468
+}
+const POW10 = [
+  1000000000n, 100000000n, 10000000n, 1000000n, 100000n,
+  10000n, 1000n, 100n, 10n, 1n,
+]
+function parseTimestamp(raw, line) {
+  if (typeof raw === 'number') {
+    if (!Number.isSafeInteger(raw)) fail('invalid timestamp', line)
+    const start = BigInt(raw + 0)
+    return {kind: 'integer', start, end: start + 1n}
+  }
+  if (typeof raw !== 'string') fail('invalid timestamp', line)
+  const text = raw.trim()
+  if (text.length === 0) fail('invalid timestamp', line)
+  if (INT_RE.test(text)) {
+    const start = BigInt(text)
+    return {kind: 'integer', start, end: start + 1n}
+  }
+  let match = DATE_RE.exec(text)
+  if (match !== null) {
+    const y = Number(match[1])
+    const m = Number(match[2])
+    const d = Number(match[3])
+    if (!validDate(y, m, d)) fail('invalid timestamp', line)
+    const start = BigInt(daysFromCivil(y, m, d)) * NS_DAY
+    return {kind: 'naive', start, end: start + NS_DAY}
+  }
+  match = DATETIME_RE.exec(text)
+  if (match === null) fail('invalid timestamp', line)
+  const y = Number(match[1])
+  const m = Number(match[2])
+  const d = Number(match[3])
+  const hh = Number(match[4])
+  const hasMin = match[5] !== undefined
+  const mm = hasMin ? Number(match[5]) : 0
+  const hasSec = match[6] !== undefined
+  const ss = hasSec ? Number(match[6]) : 0
+  const frac = match[7]
+  const zulu = match[8]
+  const sign = match[9]
+  if (!validDate(y, m, d) || hh > 23 || mm > 59 || ss > 59) fail('invalid timestamp', line)
+  let offsetNs = 0n
+  let kind = 'naive'
+  if (zulu !== undefined) {
+    kind = 'offset'
+  } else if (sign !== undefined) {
+    const oh = Number(match[10])
+    const om = Number(match[11])
+    if (oh > 23 || om > 59) fail('invalid timestamp', line)
+    kind = 'offset'
+    const delta = BigInt(oh * 3600 + om * 60) * NS_SEC
+    offsetNs = sign === '+' ? delta : -delta
+  }
+  const baseNs = BigInt(daysFromCivil(y, m, d)) * NS_DAY +
+    BigInt(hh * 3600 + mm * 60 + ss) * NS_SEC - offsetNs
+  let width
+  let start = baseNs
+  if (frac !== undefined) {
+    width = POW10[frac.length]
+    start = baseNs + BigInt(frac) * width
+  } else if (hasSec) {
+    width = NS_SEC
+  } else if (hasMin) {
+    width = NS_MIN
+  } else {
+    width = NS_HOUR
+  }
+  return {kind, start, end: start + width}
+}
+function createTimeTracker() {
+  let fileKind = null
+  return {
+    read(raw, line) {
+      const parsed = parseTimestamp(raw, line)
+      if (fileKind === null) fileKind = parsed.kind
+      else if (parsed.kind !== fileKind) fail('invalid timestamp', line)
+      return parsed
+    },
+  }
+}
+function groupByTime(items) {
+  if (items.length === 0) return []
+  const sorted = [...items].sort((a, b) =>
+    a.time.start < b.time.start ? -1
+      : a.time.start > b.time.start ? 1
+      : a.fileIndex - b.fileIndex)
+  const out = []
+  let seq = 0
+  let group = [sorted[0]]
+  let groupEnd = sorted[0].time.end
+  const flush = () => {
+    if (group.length > 1) group.sort((a, b) => a.fileIndex - b.fileIndex)
+    for (const item of group) {
+      out.push({id: item.id, stream: item.stream, step: item.step, seq, line: item.line})
+    }
+    seq++
+  }
+  for (let i = 1; i < sorted.length; i++) {
+    const item = sorted[i]
+    if (item.time.start < groupEnd) {
+      group.push(item)
+      if (item.time.end > groupEnd) groupEnd = item.time.end
+    } else {
+      flush()
+      group = [item]
+      groupEnd = item.time.end
+    }
+  }
+  flush()
+  return out
+}
+function orderByDocument(items) {
+  let maxStart = null
+  const out = []
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]
+    if (item.time !== null) {
+      if (maxStart !== null && item.time.end <= maxStart) fail('conflicting order', item.line)
+      if (maxStart === null || item.time.start > maxStart) maxStart = item.time.start
+    }
+    out.push({id: item.id, stream: item.stream, step: item.step, seq: i, line: item.line})
+  }
+  return out
+}
+return {parseTimestamp, createTimeTracker, groupByTime, orderByDocument}
+})()
+// src/csv.js
+const m17 = (() => {
+const {fail, guard} = m0
+const {deepFreeze, isCode, isRecord, onlyKeys, own} = m2
+const {LIMITS} = m1
+const {utf8Length} = m7
+const {createTimeTracker, groupByTime, orderByDocument} = m16
+const OPTION_KEYS = new Set(['order', 'delimiter', 'columns'])
+const COLUMN_KEYS = new Set(['case', 'activity', 'timestamp', 'id'])
+const DELIMITERS = new Set([',', ';', '\t', '|'])
+const ALIASES = {
+  case: new Set(['case', 'case_id', 'case id', 'caseid', 'case:concept:name']),
+  activity: new Set(['activity', 'step', 'event', 'concept:name']),
+  timestamp: new Set(['timestamp', 'time', 'time:timestamp']),
+}
+function checkLogBytes(text) {
+  if (typeof text !== 'string') fail('invalid input')
+  if (text.length > LIMITS.maxLogBytes) fail('log limit')
+  if (text.length * 3 > LIMITS.maxLogBytes && utf8Length(text) > LIMITS.maxLogBytes) fail('log limit')
+}
+function parseCsvOptions(options) {
+  if (options === undefined) return {order: 'time', delimiter: ',', columns: null}
+  if (!isRecord(options) || !onlyKeys(options, OPTION_KEYS)) fail('invalid options')
+  const rawOrder = own(options, 'order')
+  const order = rawOrder === undefined ? 'time' : rawOrder
+  if (order !== 'time' && order !== 'document') fail('invalid options')
+  const rawDelimiter = own(options, 'delimiter')
+  const delimiter = rawDelimiter === undefined ? ',' : rawDelimiter
+  if (typeof delimiter !== 'string' || !DELIMITERS.has(delimiter)) fail('invalid options')
+  const rawColumns = own(options, 'columns')
+  let columns = null
+  if (rawColumns !== undefined) {
+    if (!isRecord(rawColumns) || !onlyKeys(rawColumns, COLUMN_KEYS)) fail('invalid options')
+    columns = Object.create(null)
+    for (const key of COLUMN_KEYS) {
+      const value = own(rawColumns, key)
+      if (value !== undefined) {
+        if (!isCode(value)) fail('invalid options')
+        columns[key] = value
+      }
+    }
+  }
+  return {order, delimiter, columns}
+}
+function readRecord(text, pos, line, delimCode) {
+  const len = text.length
+  while (pos < len) {
+    const c = text.charCodeAt(pos)
+    if (c === 0x0a) {
+      pos++
+      line++
+    } else if (c === 0x0d) {
+      pos++
+      if (pos < len && text.charCodeAt(pos) === 0x0a) pos++
+      line++
+    } else {
+      break
+    }
+  }
+  if (pos >= len) return null
+  const startLine = line
+  const fields = []
+  while (true) {
+    if (pos < len && text.charCodeAt(pos) === 0x22) { // quoted field
+      const openLine = line
+      pos++
+      let value = ''
+      let chunkStart = pos
+      let closed = false
+      while (pos < len) {
+        const c = text.charCodeAt(pos)
+        if (c === 0x22) {
+          value += text.slice(chunkStart, pos)
+          pos++
+          if (pos < len && text.charCodeAt(pos) === 0x22) {
+            value += '"'
+            pos++
+            chunkStart = pos
+            continue
+          }
+          closed = true
+          break
+        }
+        if (c === 0x0a) {
+          line++
+          pos++
+        } else if (c === 0x0d) {
+          line++
+          pos++
+          if (pos < len && text.charCodeAt(pos) === 0x0a) pos++
+        } else {
+          pos++
+        }
+      }
+      if (!closed) fail('malformed log', openLine)
+      fields.push(value)
+      if (pos >= len) return {fields, startLine, pos, line}
+      const next = text.charCodeAt(pos)
+      if (next === delimCode) {
+        pos++
+        continue
+      }
+      if (next === 0x0a) {
+        pos++
+        line++
+        return {fields, startLine, pos, line}
+      }
+      if (next === 0x0d) {
+        pos++
+        if (pos < len && text.charCodeAt(pos) === 0x0a) pos++
+        line++
+        return {fields, startLine, pos, line}
+      }
+      fail('malformed log', line)
+    } else { // unquoted field
+      const start = pos
+      while (pos < len) {
+        const c = text.charCodeAt(pos)
+        if (c === 0x22) fail('malformed log', line)
+        if (c === delimCode || c === 0x0a || c === 0x0d) break
+        pos++
+      }
+      fields.push(text.slice(start, pos))
+      if (pos >= len) return {fields, startLine, pos, line}
+      const next = text.charCodeAt(pos)
+      if (next === delimCode) {
+        pos++
+        continue
+      }
+      if (next === 0x0a) {
+        pos++
+        line++
+        return {fields, startLine, pos, line}
+      }
+      if (next === 0x0d) {
+        pos++
+        if (pos < len && text.charCodeAt(pos) === 0x0a) pos++
+        line++
+        return {fields, startLine, pos, line}
+      }
+    }
+  }
+}
+function resolveColumn(trimmedHeaders, explicitName, aliasSet, required, headerLine) {
+  let found = -1
+  if (explicitName !== undefined) {
+    for (let i = 0; i < trimmedHeaders.length; i++) {
+      if (trimmedHeaders[i] === explicitName) {
+        if (found !== -1) fail('unknown column', headerLine)
+        found = i
+      }
+    }
+    if (found === -1) fail('unknown column', headerLine)
+    return found
+  }
+  if (aliasSet === null) return -1
+  for (let i = 0; i < trimmedHeaders.length; i++) {
+    if (aliasSet.has(trimmedHeaders[i].toLowerCase())) {
+      if (found !== -1) fail('unknown column', headerLine)
+      found = i
+    }
+  }
+  if (found === -1 && required) fail('unknown column', headerLine)
+  return found
+}
+function parseCsvInternal(text, parsedOptions) {
+  checkLogBytes(text)
+  const {order, delimiter, columns} = parsedOptions
+  const delimCode = delimiter.charCodeAt(0)
+  let pos = text.charCodeAt(0) === 0xfeff ? 1 : 0
+  let line = 1
+  const header = readRecord(text, pos, line, delimCode)
+  if (header === null) fail('malformed log', 1)
+  pos = header.pos
+  line = header.line
+  const width = header.fields.length
+  const trimmedHeaders = header.fields.map(h => h.trim())
+  const caseIdx = resolveColumn(trimmedHeaders, columns?.case, ALIASES.case, true, header.startLine)
+  const activityIdx = resolveColumn(trimmedHeaders, columns?.activity, ALIASES.activity, true, header.startLine)
+  const timeIdx = resolveColumn(trimmedHeaders, columns?.timestamp, ALIASES.timestamp, order === 'time', header.startLine)
+  const idIdx = resolveColumn(trimmedHeaders, columns?.id, null, false, header.startLine)
+  const tracker = createTimeTracker()
+  const casesMap = new Map() // stream -> {items, byId, maxStart}
+  let replayed = 0
+  let totalEvents = 0
+  let fileIndex = 0
+  while (true) {
+    const record = readRecord(text, pos, line, delimCode)
+    if (record === null) break
+    pos = record.pos
+    line = record.line
+    const recLine = record.startLine
+    if (record.fields.length !== width) fail('malformed log', recLine)
+    const stream = record.fields[caseIdx]
+    const step = record.fields[activityIdx]
+    if (!isCode(stream) || !isCode(step)) fail('invalid record', recLine)
+    let id
+    if (idIdx >= 0) {
+      id = record.fields[idIdx]
+      if (!isCode(id)) fail('invalid record', recLine)
+    } else {
+      id = `L${recLine}`
+    }
+    const rawTime = timeIdx >= 0 ? record.fields[timeIdx].trim() : ''
+    let parsedTime = null
+    if (order === 'time') {
+      if (rawTime === '') fail('invalid timestamp', recLine)
+      parsedTime = tracker.read(rawTime, recLine)
+    } else if (rawTime !== '') {
+      parsedTime = tracker.read(rawTime, recLine)
+    }
+    let entry = casesMap.get(stream)
+    if (entry === undefined) {
+      entry = {items: [], byId: new Map(), maxStart: null}
+      casesMap.set(stream, entry)
+    }
+    if (idIdx >= 0) {
+      const prev = entry.byId.get(id)
+      if (prev !== undefined) {
+        const sameTime = prev.time === null
+          ? parsedTime === null
+          : parsedTime !== null && prev.time.start === parsedTime.start && prev.time.end === parsedTime.end
+        if (prev.step === step && sameTime) {
+          replayed++
+          continue
+        }
+        fail('conflicting replay', recLine)
+      }
+      entry.byId.set(id, {step, time: parsedTime})
+    }
+    if (order === 'document' && parsedTime !== null) {
+      if (entry.maxStart !== null && parsedTime.end <= entry.maxStart) fail('conflicting order', recLine)
+      if (entry.maxStart === null || parsedTime.start > entry.maxStart) entry.maxStart = parsedTime.start
+    }
+    totalEvents++
+    if (totalEvents > LIMITS.maxLogEvents) fail('log limit', recLine)
+    entry.items.push({id, stream, step, line: recLine, fileIndex: fileIndex++, time: parsedTime})
+  }
+  const cases = []
+  for (const [stream, entry] of casesMap) {
+    const events = order === 'time' ? groupByTime(entry.items) : orderByDocument(entry.items)
+    cases.push({stream, events})
+  }
+  return {
+    format: 'csv',
+    order,
+    cases,
+    skipped: {replayed, lifecycle: 0, unrelated: 0},
+  }
+}
+function parseCsv(text, options) {
+  return guard(() => deepFreeze(parseCsvInternal(text, parseCsvOptions(options))))
+}
+return {parseCsvOptions, parseCsvInternal, parseCsv}
+})()
+// src/xes.js
+const m18 = (() => {
+const {fail, guard} = m0
+const {codeList, deepFreeze, isCode, isRecord, onlyKeys, own} = m2
+const {LIMITS} = m1
+const {utf8Length} = m7
+const {createTimeTracker, groupByTime, orderByDocument} = m16
+const OPTION_KEYS = new Set(['order', 'lifecycle'])
+const MAX_XML_DEPTH = 256
+const ATTR_TAGS = new Set(['string', 'date', 'int', 'float', 'boolean', 'id'])
+function checkLogBytes(text) {
+  if (typeof text !== 'string') fail('invalid input')
+  if (text.length > LIMITS.maxLogBytes) fail('log limit')
+  if (text.length * 3 > LIMITS.maxLogBytes && utf8Length(text) > LIMITS.maxLogBytes) fail('log limit')
+}
+function parseXesOptions(options) {
+  if (options === undefined) return {order: 'time', lifecycle: undefined}
+  if (!isRecord(options) || !onlyKeys(options, OPTION_KEYS)) fail('invalid options')
+  const rawOrder = own(options, 'order')
+  const order = rawOrder === undefined ? 'time' : rawOrder
+  if (order !== 'time' && order !== 'document') fail('invalid options')
+  const rawLifecycle = own(options, 'lifecycle')
+  let lifecycle
+  if (rawLifecycle === undefined) {
+    lifecycle = undefined
+  } else if (rawLifecycle === 'all') {
+    lifecycle = 'all'
+  } else {
+    const list = codeList(rawLifecycle)
+    if (list === null) fail('invalid options')
+    lifecycle = new Set(list.map(v => v.toLowerCase()))
+  }
+  return {order, lifecycle}
+}
+function isNameStart(c) {
+  return (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || c === 0x5f || c === 0x3a || c >= 0xc0
+}
+function isNameChar(c) {
+  return isNameStart(c) || (c >= 0x30 && c <= 0x39) || c === 0x2d || c === 0x2e || c === 0xb7
+}
+function isWs(c) {
+  return c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d
+}
+function isValidXmlCodePoint(cp) {
+  return cp === 0x09 || cp === 0x0a || cp === 0x0d ||
+    (cp >= 0x20 && cp <= 0xd7ff) ||
+    (cp >= 0xe000 && cp <= 0xfffd) ||
+    (cp >= 0x10000 && cp <= 0x10ffff)
+}
+function decodeEntities(raw, startLine) {
+  if (!raw.includes('&')) return raw
+  let out = ''
+  let i = 0
+  let line = startLine
+  const len = raw.length
+  while (i < len) {
+    const c = raw.charCodeAt(i)
+    if (c === 0x0a) {
+      out += '\n'
+      line++
+      i++
+      continue
+    }
+    if (c === 0x0d) {
+      out += '\r'
+      line++
+      i++
+      if (i < len && raw.charCodeAt(i) === 0x0a) {
+        out += '\n'
+        i++
+      }
+      continue
+    }
+    if (c !== 0x26) {
+      out += raw[i]
+      i++
+      continue
+    }
+    const semi = raw.indexOf(';', i + 1)
+    if (semi === -1) fail('malformed log', line)
+    const body = raw.slice(i + 1, semi)
+    if (body === 'amp') out += '&'
+    else if (body === 'lt') out += '<'
+    else if (body === 'gt') out += '>'
+    else if (body === 'quot') out += '"'
+    else if (body === 'apos') out += "'"
+    else if (body.length > 1 && body.charCodeAt(0) === 0x23) {
+      let cp = -1
+      if (body.charCodeAt(1) === 0x78) {
+        const hex = body.slice(2)
+        if (/^[0-9a-fA-F]{1,6}$/.test(hex)) cp = parseInt(hex, 16)
+      } else {
+        const dec = body.slice(1)
+        if (/^[0-9]{1,7}$/.test(dec)) cp = parseInt(dec, 10)
+      }
+      if (!isValidXmlCodePoint(cp)) fail('malformed log', line)
+      out += String.fromCodePoint(cp)
+    } else {
+      fail('malformed log', line)
+    }
+    i = semi + 1
+  }
+  return out
+}
+function parseXml(text, handlers) {
+  let pos = text.charCodeAt(0) === 0xfeff ? 1 : 0
+  const len = text.length
+  let line = 1
+  const stack = []
+  let rootSeen = false
+  const advanceRange = (from, to) => {
+    for (let i = from; i < to; i++) {
+      const c = text.charCodeAt(i)
+      if (c === 0x0a) line++
+      else if (c === 0x0d) {
+        line++
+        if (i + 1 < to && text.charCodeAt(i + 1) === 0x0a) i++
+      }
+    }
+  }
+  const skipWs = () => {
+    while (pos < len) {
+      const c = text.charCodeAt(pos)
+      if (c === 0x20 || c === 0x09) {
+        pos++
+      } else if (c === 0x0a) {
+        pos++
+        line++
+      } else if (c === 0x0d) {
+        pos++
+        if (pos < len && text.charCodeAt(pos) === 0x0a) pos++
+        line++
+      } else {
+        break
+      }
+    }
+  }
+  const readName = () => {
+    const start = pos
+    if (pos >= len || !isNameStart(text.charCodeAt(pos))) fail('malformed log', line)
+    pos++
+    while (pos < len && isNameChar(text.charCodeAt(pos))) pos++
+    return text.slice(start, pos)
+  }
+  while (pos < len) {
+    const c = text.charCodeAt(pos)
+    if (c === 0x3c) { // <
+      const openLine = line
+      if (pos + 1 >= len) fail('malformed log', openLine)
+      const next = text.charCodeAt(pos + 1)
+      if (next === 0x3f) { // <? processing instruction / xml decl
+        const end = text.indexOf('?>', pos + 2)
+        if (end === -1) fail('malformed log', openLine)
+        advanceRange(pos + 2, end)
+        pos = end + 2
+        continue
+      }
+      if (next === 0x21) { // <! comment, CDATA, or DOCTYPE
+        if (text.startsWith('<!--', pos)) {
+          const end = text.indexOf('-->', pos + 4)
+          if (end === -1) fail('malformed log', openLine)
+          if (text.indexOf('--', pos + 4) < end) fail('malformed log', openLine)
+          advanceRange(pos + 4, end)
+          pos = end + 3
+          continue
+        }
+        if (text.startsWith('<![CDATA[', pos)) {
+          if (stack.length === 0) fail('malformed log', openLine)
+          const end = text.indexOf(']]>', pos + 9)
+          if (end === -1) fail('malformed log', openLine)
+          const body = text.slice(pos + 9, end)
+          advanceRange(pos + 9, end)
+          pos = end + 3
+          handlers.onText(stack, body)
+          continue
+        }
+        fail('malformed log', openLine)
+      }
+      if (next === 0x2f) { // </ closing tag
+        pos += 2
+        const name = readName()
+        skipWs()
+        if (pos >= len || text.charCodeAt(pos) !== 0x3e) fail('malformed log', openLine)
+        pos++
+        if (stack.length === 0 || stack[stack.length - 1].name !== name) fail('malformed log', openLine)
+        const closed = stack.pop()
+        handlers.onClose(closed, stack, openLine)
+        continue
+      }
+      if (stack.length === 0) {
+        if (rootSeen) fail('malformed log', openLine)
+        rootSeen = true
+      }
+      if (stack.length >= MAX_XML_DEPTH) fail('malformed log', openLine)
+      pos++
+      const name = readName()
+      const attrs = new Map()
+      let selfClosing = false
+      while (true) {
+        const hadWs = pos < len && isWs(text.charCodeAt(pos))
+        skipWs()
+        if (pos >= len) fail('malformed log', openLine)
+        const ch = text.charCodeAt(pos)
+        if (ch === 0x3e) {
+          pos++
+          break
+        }
+        if (ch === 0x2f) {
+          if (pos + 1 >= len || text.charCodeAt(pos + 1) !== 0x3e) fail('malformed log', line)
+          pos += 2
+          selfClosing = true
+          break
+        }
+        if (!hadWs) fail('malformed log', line)
+        const attrLine = line
+        const attrName = readName()
+        if (attrs.has(attrName)) fail('malformed log', attrLine)
+        skipWs()
+        if (pos >= len || text.charCodeAt(pos) !== 0x3d) fail('malformed log', line)
+        pos++
+        skipWs()
+        if (pos >= len) fail('malformed log', line)
+        const quote = text.charCodeAt(pos)
+        if (quote !== 0x22 && quote !== 0x27) fail('malformed log', line)
+        pos++
+        const valLine = line
+        const valStart = pos
+        while (pos < len) {
+          const vc = text.charCodeAt(pos)
+          if (vc === quote) break
+          if (vc === 0x3c) fail('malformed log', line)
+          if (vc === 0x0a) line++
+          else if (vc === 0x0d) {
+            line++
+            if (pos + 1 < len && text.charCodeAt(pos + 1) === 0x0a) pos++
+          }
+          pos++
+        }
+        if (pos >= len) fail('malformed log', valLine)
+        const rawVal = text.slice(valStart, pos)
+        pos++
+        attrs.set(attrName, decodeEntities(rawVal, valLine))
+      }
+      const node = {name, attrs, line: openLine, text: ''}
+      handlers.onOpen(node, stack)
+      if (selfClosing) {
+        handlers.onClose(node, stack, openLine)
+      } else {
+        stack.push(node)
+      }
+    } else {
+      const textStart = pos
+      const textLine = line
+      while (pos < len && text.charCodeAt(pos) !== 0x3c) {
+        const tc = text.charCodeAt(pos)
+        if (tc === 0x0a) line++
+        else if (tc === 0x0d) {
+          line++
+          if (pos + 1 < len && text.charCodeAt(pos + 1) === 0x0a) pos++
+        }
+        pos++
+      }
+      const raw = text.slice(textStart, pos)
+      if (stack.length === 0) {
+        if (raw.trim().length > 0) fail('malformed log', textLine)
+      } else {
+        if (raw.includes(']]>')) fail('malformed log', textLine)
+        handlers.onText(stack, decodeEntities(raw, textLine))
+      }
+    }
+  }
+  if (stack.length > 0) fail('malformed log', stack[stack.length - 1].line)
+  if (!rootSeen) fail('malformed log', 1)
+}
+function parseXesInternal(text, parsedOptions) {
+  checkLogBytes(text)
+  const {order, lifecycle} = parsedOptions
+  const tracker = createTimeTracker()
+  const rawTraces = []
+  const seenTraceNames = new Set()
+  let skippedLifecycle = 0
+  let eventCounter = 0
+  let totalEvents = 0
+  let fileIndex = 0
+  let currentTrace = null
+  let currentEvent = null
+  const isDirectChildOfTrace = stack =>
+    stack.length === 2 && stack[0].name === 'log' && stack[1].name === 'trace'
+  const isDirectChildOfEvent = stack =>
+    stack.length === 3 && stack[0].name === 'log' && stack[1].name === 'trace' && stack[2].name === 'event'
+  parseXml(text, {
+    onOpen(node, stack) {
+      if (stack.length === 0) {
+        if (node.name !== 'log') fail('malformed log', node.line)
+        return
+      }
+      if (stack.length === 1 && stack[0].name === 'log' && node.name === 'trace') {
+        currentTrace = {name: undefined, nameLine: 0, line: node.line, items: [], maxStart: null}
+        return
+      }
+      if (isDirectChildOfTrace(stack) && node.name === 'event') {
+        eventCounter++
+        currentEvent = {
+          id: `E${eventCounter}`,
+          line: node.line,
+          step: undefined,
+          rawTime: undefined,
+          timeLine: 0,
+          transition: undefined,
+        }
+      }
+    },
+    onText(stack, chunk) {
+      const top = stack[stack.length - 1]
+      if (ATTR_TAGS.has(top.name)) {
+        const parentDepth = stack.length - 1
+        if ((parentDepth === 2 && stack[0].name === 'log' && stack[1].name === 'trace') ||
+            (parentDepth === 3 && stack[0].name === 'log' && stack[1].name === 'trace' && stack[2].name === 'event')) {
+          top.text += chunk
+        }
+      }
+    },
+    onClose(node, stack) {
+      if (isDirectChildOfTrace(stack)) {
+        if (node.name === 'event') {
+          const ev = currentEvent
+          currentEvent = null
+          if (!isCode(ev.step)) fail('invalid record', ev.line)
+          if (ev.transition !== undefined) {
+            if (!isCode(ev.transition)) fail('invalid record', ev.line)
+            const lower = ev.transition.toLowerCase()
+            if (lifecycle === undefined) {
+              if (lower !== 'complete') fail('lifecycle required')
+            } else if (lifecycle !== 'all' && !lifecycle.has(lower)) {
+              skippedLifecycle++
+              return
+            }
+          }
+          let parsedTime = null
+          if (order === 'time') {
+            if (ev.rawTime === undefined || ev.rawTime === '') fail('invalid timestamp', ev.line)
+            parsedTime = tracker.read(ev.rawTime, ev.timeLine || ev.line)
+          } else if (ev.rawTime !== undefined && ev.rawTime !== '') {
+            parsedTime = tracker.read(ev.rawTime, ev.timeLine || ev.line)
+            if (currentTrace.maxStart !== null && parsedTime.end <= currentTrace.maxStart)
+              fail('conflicting order', ev.line)
+            if (currentTrace.maxStart === null || parsedTime.start > currentTrace.maxStart)
+              currentTrace.maxStart = parsedTime.start
+          }
+          totalEvents++
+          if (totalEvents > LIMITS.maxLogEvents) fail('log limit', ev.line)
+          currentTrace.items.push({
+            id: ev.id,
+            stream: '',
+            step: ev.step,
+            line: ev.line,
+            fileIndex: fileIndex++,
+            time: parsedTime,
+          })
+          return
+        }
+        if (ATTR_TAGS.has(node.name) && node.attrs.get('key') === 'concept:name') {
+          const value = node.attrs.has('value') ? node.attrs.get('value') : node.text
+          if (currentTrace.name !== undefined || !isCode(value)) fail('invalid record', node.line)
+          currentTrace.name = value
+          currentTrace.nameLine = node.line
+        }
+        return
+      }
+      if (isDirectChildOfEvent(stack) && ATTR_TAGS.has(node.name)) {
+        const key = node.attrs.get('key')
+        if (key === undefined) return
+        const value = node.attrs.has('value') ? node.attrs.get('value') : node.text
+        if (key === 'concept:name') {
+          if (currentEvent.step !== undefined || !isCode(value)) fail('invalid record', node.line)
+          currentEvent.step = value
+        } else if (key === 'time:timestamp') {
+          if (currentEvent.rawTime !== undefined) fail('invalid record', node.line)
+          currentEvent.rawTime = value.trim()
+          currentEvent.timeLine = node.line
+        } else if (key === 'lifecycle:transition') {
+          if (currentEvent.transition !== undefined) fail('invalid record', node.line)
+          currentEvent.transition = value.trim()
+        }
+        return
+      }
+      if (stack.length === 1 && stack[0].name === 'log' && node.name === 'trace') {
+        const trace = currentTrace
+        currentTrace = null
+        if (trace.name === undefined) fail('invalid record', trace.line)
+        if (seenTraceNames.has(trace.name)) fail('invalid record', trace.nameLine)
+        seenTraceNames.add(trace.name)
+        for (const item of trace.items) item.stream = trace.name
+        rawTraces.push(trace)
+      }
+    },
+  })
+  const cases = rawTraces.map(trace => ({
+    stream: trace.name,
+    events: order === 'time' ? groupByTime(trace.items) : orderByDocument(trace.items),
+  }))
+  return {
+    format: 'xes',
+    order,
+    cases,
+    skipped: {replayed: 0, lifecycle: skippedLifecycle, unrelated: 0},
+  }
+}
+function parseXes(text, options) {
+  return guard(() => deepFreeze(parseXesInternal(text, parseXesOptions(options))))
+}
+return {parseXesOptions, parseXesInternal, parseXes}
+})()
+// src/json-lines.js
+const m19 = (() => {
+const {fail} = m0
+const HEX = /^[0-9a-fA-F]{4}$/
+function parseJsonWithLines(text, maxDepth = 64) {
+  if (typeof text !== 'string') fail('malformed log', 1)
+  let pos = text.charCodeAt(0) === 0xfeff ? 1 : 0
+  const len = text.length
+  let line = 1
+  const skipWs = () => {
+    while (pos < len) {
+      const c = text.charCodeAt(pos)
+      if (c === 0x20 || c === 0x09) {
+        pos++
+      } else if (c === 0x0a) {
+        pos++
+        line++
+      } else if (c === 0x0d) {
+        pos++
+        if (pos < len && text.charCodeAt(pos) === 0x0a) pos++
+        line++
+      } else {
+        break
+      }
+    }
+  }
+  const readString = () => {
+    const startLine = line
+    pos++ // consume opening "
+    let out = ''
+    let chunkStart = pos
+    while (pos < len) {
+      const c = text.charCodeAt(pos)
+      if (c === 0x22) {
+        out += text.slice(chunkStart, pos)
+        pos++
+        return {type: 'string', value: out, line: startLine}
+      }
+      if (c === 0x5c) {
+        out += text.slice(chunkStart, pos)
+        pos++
+        if (pos >= len) fail('malformed log', startLine)
+        const esc = text.charCodeAt(pos)
+        pos++
+        switch (esc) {
+          case 0x22: out += '"'; break
+          case 0x5c: out += '\\'; break
+          case 0x2f: out += '/'; break
+          case 0x62: out += '\b'; break
+          case 0x66: out += '\f'; break
+          case 0x6e: out += '\n'; break
+          case 0x72: out += '\r'; break
+          case 0x74: out += '\t'; break
+          case 0x75: {
+            const hex = text.slice(pos, pos + 4)
+            if (hex.length !== 4 || !HEX.test(hex)) fail('malformed log', startLine)
+            out += String.fromCharCode(parseInt(hex, 16))
+            pos += 4
+            break
+          }
+          default: fail('malformed log', startLine)
+        }
+        chunkStart = pos
+        continue
+      }
+      if (c < 0x20) fail('malformed log', startLine)
+      pos++
+    }
+    fail('malformed log', startLine)
+  }
+  const readNumber = () => {
+    const startLine = line
+    const start = pos
+    if (text.charCodeAt(pos) === 0x2d) pos++
+    if (pos >= len) fail('malformed log', startLine)
+    const first = text.charCodeAt(pos)
+    if (first === 0x30) {
+      pos++
+    } else if (first >= 0x31 && first <= 0x39) {
+      pos++
+      while (pos < len) {
+        const d = text.charCodeAt(pos)
+        if (d < 0x30 || d > 0x39) break
+        pos++
+      }
+    } else {
+      fail('malformed log', startLine)
+    }
+    if (pos < len && text.charCodeAt(pos) === 0x2e) {
+      pos++
+      const fracStart = pos
+      while (pos < len) {
+        const d = text.charCodeAt(pos)
+        if (d < 0x30 || d > 0x39) break
+        pos++
+      }
+      if (pos === fracStart) fail('malformed log', startLine)
+    }
+    if (pos < len) {
+      const e = text.charCodeAt(pos)
+      if (e === 0x65 || e === 0x45) {
+        pos++
+        if (pos < len) {
+          const s = text.charCodeAt(pos)
+          if (s === 0x2b || s === 0x2d) pos++
+        }
+        const expStart = pos
+        while (pos < len) {
+          const d = text.charCodeAt(pos)
+          if (d < 0x30 || d > 0x39) break
+          pos++
+        }
+        if (pos === expStart) fail('malformed log', startLine)
+      }
+    }
+    const raw = text.slice(start, pos)
+    const value = Number(raw) + 0
+    return {type: 'number', value, line: startLine}
+  }
+  const readValue = depth => {
+    skipWs()
+    if (pos >= len) fail('malformed log', line)
+    const c = text.charCodeAt(pos)
+    if (c === 0x7b) { // {
+      const nextDepth = depth + 1
+      if (nextDepth > maxDepth) fail('malformed log', line)
+      const startLine = line
+      pos++
+      const entries = new Map()
+      skipWs()
+      if (pos < len && text.charCodeAt(pos) === 0x7d) {
+        pos++
+        return {type: 'object', entries, line: startLine}
+      }
+      while (true) {
+        skipWs()
+        if (pos >= len || text.charCodeAt(pos) !== 0x22) fail('malformed log', line)
+        const keyNode = readString()
+        if (entries.has(keyNode.value)) fail('malformed log', keyNode.line)
+        skipWs()
+        if (pos >= len || text.charCodeAt(pos) !== 0x3a) fail('malformed log', line)
+        pos++
+        const valueNode = readValue(nextDepth)
+        entries.set(keyNode.value, {keyLine: keyNode.line, node: valueNode})
+        skipWs()
+        if (pos >= len) fail('malformed log', line)
+        const sep = text.charCodeAt(pos)
+        if (sep === 0x7d) {
+          pos++
+          return {type: 'object', entries, line: startLine}
+        }
+        if (sep !== 0x2c) fail('malformed log', line)
+        pos++
+      }
+    }
+    if (c === 0x5b) { // [
+      const nextDepth = depth + 1
+      if (nextDepth > maxDepth) fail('malformed log', line)
+      const startLine = line
+      pos++
+      const items = []
+      skipWs()
+      if (pos < len && text.charCodeAt(pos) === 0x5d) {
+        pos++
+        return {type: 'array', items, line: startLine}
+      }
+      while (true) {
+        items.push(readValue(nextDepth))
+        skipWs()
+        if (pos >= len) fail('malformed log', line)
+        const sep = text.charCodeAt(pos)
+        if (sep === 0x5d) {
+          pos++
+          return {type: 'array', items, line: startLine}
+        }
+        if (sep !== 0x2c) fail('malformed log', line)
+        pos++
+      }
+    }
+    if (c === 0x22) return readString()
+    if (c === 0x2d || (c >= 0x30 && c <= 0x39)) return readNumber()
+    if (text.startsWith('true', pos)) {
+      const startLine = line
+      pos += 4
+      return {type: 'boolean', value: true, line: startLine}
+    }
+    if (text.startsWith('false', pos)) {
+      const startLine = line
+      pos += 5
+      return {type: 'boolean', value: false, line: startLine}
+    }
+    if (text.startsWith('null', pos)) {
+      const startLine = line
+      pos += 4
+      return {type: 'null', value: null, line: startLine}
+    }
+    fail('malformed log', line)
+  }
+  const root = readValue(0)
+  skipWs()
+  if (pos < len) fail('malformed log', line)
+  return root
+}
+return {parseJsonWithLines}
+})()
+// src/ocel.js
+const m20 = (() => {
+const {fail, guard} = m0
+const {deepFreeze, isCode, isKey, isRecord, onlyKeys, own} = m2
+const {LIMITS} = m1
+const {utf8Length} = m7
+const {parseJsonWithLines} = m19
+const {createTimeTracker, groupByTime} = m16
+const OPTION_KEYS = new Set(['objectType'])
+function checkLogBytes(text) {
+  if (typeof text !== 'string') fail('invalid input')
+  if (text.length > LIMITS.maxLogBytes) fail('log limit')
+  if (text.length * 3 > LIMITS.maxLogBytes && utf8Length(text) > LIMITS.maxLogBytes) fail('log limit')
+}
+function parseOcelOptions(options) {
+  if (options === undefined) return {objectType: undefined}
+  if (!isRecord(options) || !onlyKeys(options, OPTION_KEYS)) fail('invalid options')
+  const objectType = own(options, 'objectType')
+  if (objectType !== undefined && !isCode(objectType)) fail('invalid options')
+  return {objectType}
+}
+const fieldOf = (objNode, key) => objNode.entries.get(key)?.node
+function parseOcelInternal(text, parsedOptions) {
+  checkLogBytes(text)
+  const {objectType} = parsedOptions
+  const root = parseJsonWithLines(text, 64)
+  if (root.type !== 'object') fail('invalid record', root.line)
+  const objectTypesNode = fieldOf(root, 'objectTypes')
+  const eventTypesNode = fieldOf(root, 'eventTypes')
+  const objectsNode = fieldOf(root, 'objects')
+  const eventsNode = fieldOf(root, 'events')
+  if (objectTypesNode?.type !== 'array') fail('invalid record', objectTypesNode?.line ?? root.line)
+  if (eventTypesNode?.type !== 'array') fail('invalid record', eventTypesNode?.line ?? root.line)
+  if (objectsNode?.type !== 'array') fail('invalid record', objectsNode?.line ?? root.line)
+  if (eventsNode?.type !== 'array') fail('invalid record', eventsNode?.line ?? root.line)
+  const declaredObjectTypes = new Set()
+  for (const item of objectTypesNode.items) {
+    if (item.type !== 'object') fail('invalid record', item.line)
+    const nameNode = fieldOf(item, 'name')
+    if (nameNode?.type !== 'string' || !isCode(nameNode.value) || declaredObjectTypes.has(nameNode.value))
+      fail('invalid record', item.line)
+    declaredObjectTypes.add(nameNode.value)
+  }
+  const declaredEventTypes = new Set()
+  for (const item of eventTypesNode.items) {
+    if (item.type !== 'object') fail('invalid record', item.line)
+    const nameNode = fieldOf(item, 'name')
+    if (nameNode?.type !== 'string' || !isCode(nameNode.value) || declaredEventTypes.has(nameNode.value))
+      fail('invalid record', item.line)
+    declaredEventTypes.add(nameNode.value)
+  }
+  let targetType
+  if (objectType !== undefined) {
+    if (!declaredObjectTypes.has(objectType)) fail('invalid options')
+    targetType = objectType
+  } else {
+    if (declaredObjectTypes.size !== 1) fail('object type required')
+    targetType = declaredObjectTypes.values().next().value
+  }
+  const objectsById = new Map() // id -> type
+  const targetCases = new Map() // id -> raw event items (in objects array order)
+  for (const item of objectsNode.items) {
+    if (item.type !== 'object') fail('invalid record', item.line)
+    const idNode = fieldOf(item, 'id')
+    const typeNode = fieldOf(item, 'type')
+    if (idNode?.type !== 'string' || !isCode(idNode.value)) fail('invalid record', item.line)
+    if (typeNode?.type !== 'string' || !declaredObjectTypes.has(typeNode.value)) fail('invalid record', item.line)
+    if (objectsById.has(idNode.value)) fail('invalid record', item.line)
+    objectsById.set(idNode.value, typeNode.value)
+    if (typeNode.value === targetType) targetCases.set(idNode.value, [])
+  }
+  const tracker = createTimeTracker()
+  const seenEventIds = new Set()
+  let unrelated = 0
+  let totalEvents = 0
+  let fileIndex = 0
+  for (const item of eventsNode.items) {
+    if (item.type !== 'object') fail('invalid record', item.line)
+    const idNode = fieldOf(item, 'id')
+    const typeNode = fieldOf(item, 'type')
+    const timeNode = fieldOf(item, 'time')
+    const relNode = fieldOf(item, 'relationships')
+    if (!idNode || (idNode.type !== 'string' && idNode.type !== 'number') || !isKey(idNode.value))
+      fail('invalid record', item.line)
+    if (seenEventIds.has(idNode.value)) fail('invalid record', item.line)
+    seenEventIds.add(idNode.value)
+    if (typeNode?.type !== 'string' || !declaredEventTypes.has(typeNode.value)) fail('invalid record', item.line)
+    if (!timeNode || (timeNode.type !== 'string' && timeNode.type !== 'number'))
+      fail('invalid timestamp', timeNode?.line ?? item.line)
+    const parsedTime = tracker.read(timeNode.value, timeNode.line)
+    const linkedTargets = new Set()
+    if (relNode !== undefined) {
+      if (relNode.type !== 'array') fail('invalid record', relNode.line)
+      for (const rel of relNode.items) {
+        if (rel.type !== 'object') fail('invalid record', rel.line)
+        const objIdNode = fieldOf(rel, 'objectId')
+        if (objIdNode?.type !== 'string' || !objectsById.has(objIdNode.value)) fail('invalid record', rel.line)
+        if (objectsById.get(objIdNode.value) === targetType) linkedTargets.add(objIdNode.value)
+      }
+    }
+    if (linkedTargets.size === 0) {
+      unrelated++
+      continue
+    }
+    const idx = fileIndex++
+    for (const objId of linkedTargets) {
+      totalEvents++
+      if (totalEvents > LIMITS.maxLogEvents) fail('log limit', item.line)
+      targetCases.get(objId).push({
+        id: idNode.value,
+        stream: objId,
+        step: typeNode.value,
+        line: item.line,
+        fileIndex: idx,
+        time: parsedTime,
+      })
+    }
+  }
+  const cases = []
+  for (const [stream, items] of targetCases) {
+    cases.push({stream, events: groupByTime(items)})
+  }
+  return {
+    format: 'ocel',
+    order: 'time',
+    cases,
+    skipped: {replayed: 0, lifecycle: 0, unrelated},
+  }
+}
+function parseOcel(text, options) {
+  return guard(() => deepFreeze(parseOcelInternal(text, parseOcelOptions(options))))
+}
+return {parseOcelOptions, parseOcelInternal, parseOcel}
+})()
+// src/log.js
+const m21 = (() => {
+const {fail, guard} = m0
+const {compilePolicy, deepFreeze, exactKeys, isCode, isKey, isRecord, isSeq, onlyKeys, own} = m2
+const {LIMITS} = m1
+const {parseCsvInternal, parseCsvOptions} = m17
+const {parseXesInternal, parseXesOptions} = m18
+const {parseOcelInternal, parseOcelOptions} = m20
+const LOG_POLICY_KEYS = new Set(['rules', 'complete', 'version'])
+const LOG_OPTION_KEYS = new Set(['maxChecks'])
+const LOG_KEYS = new Set(['format', 'order', 'cases', 'skipped'])
+const CASE_KEYS = new Set(['stream', 'events'])
+const EVENT_KEYS = new Set(['id', 'stream', 'step', 'seq', 'line'])
+const SKIPPED_KEYS = new Set(['replayed', 'lifecycle', 'unrelated'])
+const FORMATS = new Set(['csv', 'xes', 'ocel'])
+const ORDERS = new Set(['time', 'document'])
+function compileLogPolicy(policy) {
+  if (!isRecord(policy) || !onlyKeys(policy, LOG_POLICY_KEYS)) fail('invalid policy')
+  const rawComplete = own(policy, 'complete')
+  const complete = rawComplete === undefined ? false : rawComplete
+  if (typeof complete !== 'boolean') fail('invalid policy')
+  const rawVersion = own(policy, 'version')
+  const synthetic = rawVersion === undefined
+    ? {scope: 'log', complete, rules: own(policy, 'rules')}
+    : {scope: 'log', complete, version: rawVersion, rules: own(policy, 'rules')}
+  return compilePolicy(synthetic, true)
+}
+function parseMaxChecks(options) {
+  if (options === undefined) return LIMITS.maxChecks
+  if (!isRecord(options) || !onlyKeys(options, LOG_OPTION_KEYS)) fail('invalid options')
+  const maxChecks = own(options, 'maxChecks')
+  if (maxChecks === undefined) return LIMITS.maxChecks
+  if (!Number.isSafeInteger(maxChecks) || maxChecks <= 0 || maxChecks > LIMITS.maxChecks) fail('invalid options')
+  return maxChecks + 0
+}
+function splitInspectOptions(options, allowedParserKeys) {
+  if (options === undefined) return {parserOptions: undefined, maxChecks: LIMITS.maxChecks}
+  if (!isRecord(options)) fail('invalid options')
+  const allowed = new Set([...allowedParserKeys, 'maxChecks'])
+  if (!onlyKeys(options, allowed)) fail('invalid options')
+  const maxChecks = parseMaxChecks(
+    Object.hasOwn(options, 'maxChecks') ? {maxChecks: own(options, 'maxChecks')} : undefined,
+  )
+  const parserOptions = Object.create(null)
+  let hasParserOption = false
+  for (const key of allowedParserKeys) {
+    if (Object.hasOwn(options, key)) {
+      parserOptions[key] = own(options, key)
+      hasParserOption = true
+    }
+  }
+  return {parserOptions: hasParserOption ? parserOptions : undefined, maxChecks}
+}
+function validateLog(log) {
+  if (!isRecord(log) || !exactKeys(log, LOG_KEYS)) fail('invalid stream')
+  const format = own(log, 'format')
+  const order = own(log, 'order')
+  const rawCases = own(log, 'cases')
+  const rawSkipped = own(log, 'skipped')
+  if (!FORMATS.has(format) || !ORDERS.has(order) || !Array.isArray(rawCases)) fail('invalid stream')
+  if (!isRecord(rawSkipped) || !exactKeys(rawSkipped, SKIPPED_KEYS)) fail('invalid stream')
+  const replayed = own(rawSkipped, 'replayed')
+  const lifecycle = own(rawSkipped, 'lifecycle')
+  const unrelated = own(rawSkipped, 'unrelated')
+  if (!isSeq(replayed) || !isSeq(lifecycle) || !isSeq(unrelated)) fail('invalid stream')
+  const seenStreams = new Set()
+  const cases = []
+  let totalEvents = 0
+  for (let i = 0; i < rawCases.length; i++) {
+    const entry = own(rawCases, i)
+    if (!isRecord(entry) || !exactKeys(entry, CASE_KEYS)) fail('invalid stream')
+    const stream = own(entry, 'stream')
+    const rawEvents = own(entry, 'events')
+    if (!isCode(stream) || seenStreams.has(stream) || !Array.isArray(rawEvents)) fail('invalid stream')
+    seenStreams.add(stream)
+    let prevSeq = -1
+    const seenIds = new Set()
+    const events = []
+    for (let j = 0; j < rawEvents.length; j++) {
+      const ev = own(rawEvents, j)
+      if (!isRecord(ev) || !onlyKeys(ev, EVENT_KEYS)) fail('invalid stream')
+      const id = own(ev, 'id')
+      const evStream = own(ev, 'stream')
+      const step = own(ev, 'step')
+      const seq = own(ev, 'seq')
+      const line = own(ev, 'line')
+      if (evStream !== stream || !isKey(id) || !isCode(step) || !isSeq(seq)) fail('invalid stream')
+      if (line !== undefined && !(Number.isSafeInteger(line) && line >= 1)) fail('invalid stream')
+      const normSeq = seq + 0
+      if (normSeq < prevSeq) fail('invalid stream')
+      if (seenIds.has(id)) fail('conflicting replay')
+      seenIds.add(id)
+      prevSeq = normSeq
+      totalEvents++
+      if (totalEvents > LIMITS.maxLogEvents) fail('log limit')
+      events.push({id: typeof id === 'number' ? id + 0 : id, stream, step, seq: normSeq})
+    }
+    cases.push({stream, events})
+  }
+  return {
+    format,
+    order,
+    cases,
+    skipped: {replayed: replayed + 0, lifecycle: lifecycle + 0, unrelated: unrelated + 0},
+  }
+}
+function evaluateCase(compiled, events, seenSteps, counters, maxChecks) {
+  const groups = []
+  for (const event of events) {
+    seenSteps.add(event.step)
+    const last = groups[groups.length - 1]
+    if (last !== undefined && last[0].seq === event.seq) last.push(event)
+    else groups.push([event])
+  }
+  const prevGroup = new Map()
+  const checks = []
+  let budget = LIMITS.maxEvaluations
+  for (let g = 0; g < groups.length; g++) {
+    const group = groups[g]
+    if (group.length > 1) counters.tied += group.length
+    const inK = new Map()
+    for (const ev of group) {
+      if (!compiled.steps.has(ev.step)) continue
+      let list = inK.get(ev.step)
+      if (list === undefined) {
+        list = []
+        inK.set(ev.step, list)
+      }
+      list.push(ev)
+    }
+    for (const ev of group) {
+      const triggeredRules = compiled.triggers.get(ev.step)
+      if (triggeredRules === undefined) continue
+      for (const rule of triggeredRules) {
+        budget -= rule.require.length + Math.max(0, rule.resets.length - 1)
+        if (budget < 0) fail('evaluation limit')
+        if (counters.totalChecks >= maxChecks) fail('check limit')
+        const tied = []
+        const resetSet = rule.resets.length > 0 ? new Set(rule.resets) : null
+        const kResetEvents = resetSet === null ? [] : group.filter(e => resetSet.has(e.step))
+        let kr = -1
+        for (const rStep of rule.resets) {
+          const rec = prevGroup.get(rStep)
+          if (rec !== undefined && rec.groupIndex > kr) kr = rec.groupIndex
+        }
+        const krResetEvents = kr >= 0 ? groups[kr].filter(e => resetSet.has(e.step)) : []
+        const krResetIds = krResetEvents.map(e => e.id)
+        const kResetIds = kResetEvents.map(e => e.id)
+        let resetId = null
+        if (kResetEvents.length > 0) {
+          for (const rStep of rule.resets) {
+            const list = inK.get(rStep)
+            if (list !== undefined) {
+              tied.push({role: 'reset', step: rStep, ids: list.map(e => e.id), conflict: 'trigger', with: [ev.id]})
+            }
+          }
+        } else if (krResetEvents.length >= 2) {
+          for (const rStep of rule.resets) {
+            const rec = prevGroup.get(rStep)
+            if (rec !== undefined && rec.groupIndex === kr) {
+              const otherIds = krResetEvents.filter(e => e.step !== rStep).map(e => e.id)
+              tied.push({role: 'reset', step: rStep, ids: rec.events.map(e => e.id), conflict: 'peer', with: otherIds})
+            }
+          }
+        } else if (krResetEvents.length === 1) {
+          resetId = krResetEvents[0].id
+        }
+        const evidence = []
+        const missing = []
+        for (const step of rule.require) {
+          const kStep = inK.get(step)
+          if (kStep !== undefined) {
+            tied.push({role: 'evidence', step, ids: kStep.map(e => e.id), conflict: 'trigger', with: [ev.id]})
+            continue
+          }
+          const prev = prevGroup.get(step)
+          const ks = prev !== undefined ? prev.groupIndex : -1
+          let earlierKind
+          let earlierEvent = null
+          let earlierEntry = null
+          if (ks === -1 || ks < kr) {
+            earlierKind = 'missing'
+          } else if (ks === kr) {
+            earlierKind = 'ambiguous'
+            earlierEntry = {role: 'evidence', step, ids: prev.events.map(e => e.id), conflict: 'reset', with: krResetIds}
+          } else if (prev.events.length >= 2) {
+            earlierKind = 'ambiguous'
+            earlierEntry = {role: 'evidence', step, ids: prev.events.map(e => e.id), conflict: 'peer', with: []}
+          } else {
+            earlierKind = 'evidence'
+            earlierEvent = prev.events[0]
+          }
+          if (kResetEvents.length > 0) {
+            if (earlierKind === 'missing') {
+              missing.push(step)
+            } else if (earlierKind === 'evidence') {
+              tied.push({role: 'evidence', step, ids: [earlierEvent.id], conflict: 'reset-trigger', with: kResetIds})
+            } else {
+              tied.push(earlierEntry)
+            }
+          } else if (earlierKind === 'missing') {
+            missing.push(step)
+          } else if (earlierKind === 'evidence') {
+            evidence.push({step, id: earlierEvent.id})
+          } else {
+            tied.push(earlierEntry)
+          }
+        }
+        const ambiguous = tied.length > 0
+        const status = !compiled.complete || ambiguous ? 'unknown' : missing.length > 0 ? 'gap' : 'observed'
+        const check = {rule: rule.id, trigger: ev.id, reset: resetId, evidence, missing, status, hidden: null}
+        if (ambiguous) check.order = {reason: 'ambiguous-order', tied}
+        checks.push(check)
+        counters.totalChecks++
+        if (status === 'observed') counters.observed++
+        else if (status === 'gap') counters.gap++
+        else counters.unknown++
+      }
+    }
+    for (const [step, list] of inK) prevGroup.set(step, {groupIndex: g, events: list})
+  }
+  const untriggered = []
+  const undetermined = []
+  for (const rule of compiled.rules) {
+    const trigRec = prevGroup.get(rule.before)
+    const kt = trigRec !== undefined ? trigRec.groupIndex : -1
+    let kr = -1
+    for (const rStep of rule.resets) {
+      const rec = prevGroup.get(rStep)
+      if (rec !== undefined && rec.groupIndex > kr) kr = rec.groupIndex
+    }
+    if (kt === -1 || kr > kt) untriggered.push(rule.id)
+    else if (kr === kt) undetermined.push(rule.id)
+  }
+  return {
+    complete: compiled.complete,
+    checks,
+    untriggered,
+    undetermined,
+    coverage: {missing: []},
+  }
+}
+function runInspectLog(validatedLog, compiled, maxChecks) {
+  const seenSteps = new Set()
+  const counters = {totalChecks: 0, tied: 0, observed: 0, gap: 0, unknown: 0}
+  let totalEvents = 0
+  const cases = []
+  for (const entry of validatedLog.cases) {
+    totalEvents += entry.events.length
+    const report = evaluateCase(compiled, entry.events, seenSteps, counters, maxChecks)
+    cases.push({stream: entry.stream, report})
+  }
+  const unseenSteps = []
+  const addedUnseen = new Set()
+  const recordIfUnseen = step => {
+    if (!seenSteps.has(step) && !addedUnseen.has(step)) {
+      addedUnseen.add(step)
+      unseenSteps.push(step)
+    }
+  }
+  for (const rule of compiled.rules) {
+    recordIfUnseen(rule.before)
+    for (const step of rule.require) recordIfUnseen(step)
+    for (const step of rule.resets) recordIfUnseen(step)
+  }
+  return deepFreeze({
+    format: validatedLog.format,
+    order: validatedLog.order,
+    complete: compiled.complete,
+    completeness: compiled.complete ? 'attested' : 'unknown',
+    cases,
+    totals: {
+      cases: cases.length,
+      events: totalEvents,
+      tied: counters.tied,
+      observed: counters.observed,
+      gap: counters.gap,
+      unknown: counters.unknown,
+    },
+    skipped: validatedLog.skipped,
+    unseenSteps,
+  })
+}
+function inspectLog(log, policy, options) {
+  return guard(() => {
+    const compiled = compileLogPolicy(policy)
+    const maxChecks = parseMaxChecks(options)
+    const validated = validateLog(log)
+    return runInspectLog(validated, compiled, maxChecks)
+  })
+}
+const CSV_PARSER_KEYS = ['order', 'delimiter', 'columns']
+const XES_PARSER_KEYS = ['order', 'lifecycle']
+const OCEL_PARSER_KEYS = ['objectType']
+function inspectCsv(text, policy, options) {
+  return guard(() => {
+    const compiled = compileLogPolicy(policy)
+    const {parserOptions, maxChecks} = splitInspectOptions(options, CSV_PARSER_KEYS)
+    const log = parseCsvInternal(text, parseCsvOptions(parserOptions))
+    return runInspectLog(log, compiled, maxChecks)
+  })
+}
+function inspectXes(text, policy, options) {
+  return guard(() => {
+    const compiled = compileLogPolicy(policy)
+    const {parserOptions, maxChecks} = splitInspectOptions(options, XES_PARSER_KEYS)
+    const log = parseXesInternal(text, parseXesOptions(parserOptions))
+    return runInspectLog(log, compiled, maxChecks)
+  })
+}
+function inspectOcel(text, policy, options) {
+  return guard(() => {
+    const compiled = compileLogPolicy(policy)
+    const {parserOptions, maxChecks} = splitInspectOptions(options, OCEL_PARSER_KEYS)
+    const log = parseOcelInternal(text, parseOcelOptions(parserOptions))
+    return runInspectLog(log, compiled, maxChecks)
+  })
+}
+return {compileLogPolicy, inspectLog, inspectCsv, inspectXes, inspectOcel}
+})()
+// index.js
+const m22 = (() => {
 
-return {FlowError: m0.FlowError, LIMITS: m1.LIMITS, SNAPSHOT_VERSION: m1.SNAPSHOT_VERSION, discover: m5.discover, inspect: m5.inspect, inspectWindow: m6.inspectWindow, normalizeRanges: m6.normalizeRanges, encodeReport: m7.encodeReport, encodedLength: m7.encodedLength, createSnapshot: m11.createSnapshot, policyDigest: m11.policyDigest, resumeInspect: m11.resumeInspect, createMemoryAsyncIdentityIndex: m9.createMemoryAsyncIdentityIndex, createMemoryStore: m12.createMemoryStore, openFlow: m12.openFlow, analyzeFlow: m13.analyzeFlow, comparePolicies: m14.comparePolicies, rollbackTo: m14.rollbackTo}
+return {FlowError: m0.FlowError, LIMITS: m1.LIMITS, SNAPSHOT_VERSION: m1.SNAPSHOT_VERSION, discover: m5.discover, inspect: m5.inspect, inspectWindow: m6.inspectWindow, normalizeRanges: m6.normalizeRanges, encodeReport: m7.encodeReport, encodedLength: m7.encodedLength, createSnapshot: m11.createSnapshot, policyDigest: m11.policyDigest, resumeInspect: m11.resumeInspect, createMemoryAsyncIdentityIndex: m9.createMemoryAsyncIdentityIndex, createMemoryStore: m12.createMemoryStore, openFlow: m12.openFlow, analyzeFlow: m13.analyzeFlow, comparePolicies: m14.comparePolicies, rollbackTo: m14.rollbackTo, PRESETS: m15.PRESETS, presetRule: m15.presetRule, parseCsv: m17.parseCsv, parseXes: m18.parseXes, parseOcel: m20.parseOcel, inspectCsv: m21.inspectCsv, inspectLog: m21.inspectLog, inspectOcel: m21.inspectOcel, inspectXes: m21.inspectXes}
 })()
 // browser.js
-const m16 = (() => {
+const m23 = (() => {
 
-return {...m15}
+return {...m22}
 })()
-return Object.freeze({...m16})
+return Object.freeze({...m23})
 })()

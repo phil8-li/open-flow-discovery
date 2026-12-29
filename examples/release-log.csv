@@ -1,0 +1,8 @@
+case,activity,timestamp
+rel-101,review,2026-01-05T09:00:00Z
+rel-101,publish,2026-01-05T10:00:00Z
+rel-102,review,2026-01-05T09:00:00Z
+rel-102,edit,2026-01-05T09:30:00Z
+rel-102,publish,2026-01-05T10:00:00Z
+rel-103,review,2026-01-05T11:00Z
+rel-103,publish,2026-01-05T11:00:30Z
