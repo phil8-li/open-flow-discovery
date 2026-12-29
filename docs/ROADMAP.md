@@ -17,8 +17,8 @@ See [requirements](REQUIREMENTS.md) for acceptance details and tests.
 | Multi-reset rules (`reset: string \| string[]`), `FlowError.line` & onboarding fixes | merged, 0.6.1 |
 | Common log parsers (CSV, XES, OCEL 2.0), tied-order semantics & 3 presets | merged, 0.6.1 |
 | Checkpoint-rewind backfill & immutable revisions (`createFlowHistory`, `backfillInspect`) | merged, 0.6.1 |
-| Human + machine explanations (`explainCheck`, `explainReport`, `explainDiscover`, `explainLog`, `--explain`) | merged on `feat/explain-and-docs` |
-| Bounded JSONL streaming (`open-flow-discovery/stream`, `flow-check-stream`) | in progress on `feat/jsonl-stream-and-og` |
+| Human + machine explanations (`explainCheck`, `explainReport`, `explainDiscover`, `explainLog`, `--explain`) | merged, 0.6.1 |
+| Bounded JSONL streaming (`open-flow-discovery/stream`, `flow-check-stream`) | merged, 0.6.1 |
 
 Keep milestones independently reviewable. A release requires a clean packed consumer, test matrix, upstream license review and human approval. A later milestone must not silently change the previous contract.
 
