@@ -3,16 +3,18 @@
 // (process.resourceUsage().maxRSS) belongs to that scenario alone. Prints one JSON line per scenario.
 //   node scripts/bench.mjs            run all scenarios
 //   node scripts/bench.mjs <name>     run one scenario in this process
-import {spawnSync} from 'node:child_process'
-import {mkdtempSync, readdirSync, rmSync, statSync} from 'node:fs'
+import {createHash} from 'node:crypto'
+import {spawn, spawnSync} from 'node:child_process'
+import {existsSync, mkdtempSync, openSync, readSync, writeSync, closeSync, readdirSync, rmSync, statSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {
   comparePolicies, createMemoryAsyncIdentityIndex, createMemoryStore, createSnapshot, encodeReport, encodedLength,
-  inspect, inspectWindow, openFlow, resumeInspect,
+  inspect, inspectWindow, openFlow, presetRule, resumeInspect,
 } from '../index.js'
 import {createFileStore} from '../file-store.js'
+import {streamInspect} from '../stream.js'
 import {runCli} from '../src/cli-core.js'
 import {sha256} from '../src/sha256.js'
 
@@ -242,7 +244,156 @@ async function openPerAction({eventsTotal = 20000, checkpointEvery = 1, maxIdent
   }
 }
 
+// Write a synthetic JSONL stream file into a reusable fixed Buffer so file generation keeps RSS flat.
+function writeStreamFixture(filePath, {lines, flows, randomIds}) {
+  const rand = randomIds ? mulberry32(40404) : null
+  const fd = openSync(filePath, 'w')
+  const steps = ['review', 'publish', 'edit']
+  const buf = Buffer.allocUnsafe(262144)
+  let pos = 0
+  let bytes = 0
+  try {
+    for (let i = 0; i < lines; i++) {
+      const flowIdx = flows === 1 ? 0 : i % flows
+      const seq = flows === 1 ? i : Math.floor(i / flows)
+      const streamName = flows === 1 ? 'bench' : `s${flowIdx}`
+      const step = steps[seq % 3]
+      const id = randomIds
+        ? `"r-${Math.floor(rand() * 0xffffffff).toString(16)}-${seq}"`
+        : String(seq + 1)
+      const line = `{"id":${id},"stream":"${streamName}","step":"${step}","seq":${seq}}\n`
+      if (pos + line.length > buf.length) {
+        bytes += writeSync(fd, buf, 0, pos)
+        pos = 0
+      }
+      pos += buf.write(line, pos, 'utf8')
+    }
+    if (pos > 0) bytes += writeSync(fd, buf, 0, pos)
+  } finally {
+    closeSync(fd)
+  }
+  return bytes
+}
+
+async function runStreamBench({lines, flows, randomIds, checkpointEveryLines}) {
+  const dir = mkdtempSync(join(tmpdir(), 'ofd-stream-bench-'))
+  const input = join(dir, 'input.jsonl')
+  const output = join(dir, 'output.jsonl')
+  const checkpoint = join(dir, 'ckpt.jsonl')
+  try {
+    const inputBytes = writeStreamFixture(input, {lines, flows, randomIds})
+    const streamPolicy = flows === 1
+      ? {scope: 'bench', complete: true, rules: [presetRule('release-review')]}
+      : {complete: true, rules: [presetRule('release-review')]}
+    const started = process.hrtime.bigint()
+    const {summary} = await streamInspect({
+      input,
+      output,
+      checkpoint,
+      checkpointEveryLines,
+      policy: streamPolicy,
+      maxStreams: Math.max(1, flows),
+    })
+    const ms = Math.round(Number(process.hrtime.bigint() - started) / 1e6)
+    const outputBytes = statSync(output).size
+    const checkpointBytes = existsSync(checkpoint) ? statSync(checkpoint).size : 0
+    return {
+      lines,
+      flows,
+      randomIds,
+      inputBytes,
+      outputBytes,
+      checkpointBytes,
+      checks: summary.checks,
+      unverified: summary.unverified,
+      ms,
+      linesPerSecond: Math.round(lines / (ms / 1000)),
+      maxRssKiB: process.resourceUsage().maxRSS,
+    }
+  } finally {
+    rmSync(dir, {recursive: true, force: true})
+  }
+}
+
+function sha256File(filePath) {
+  const fd = openSync(filePath, 'r')
+  const buf = Buffer.allocUnsafe(262144)
+  const hasher = createHash('sha256')
+  try {
+    while (true) {
+      const n = readSync(fd, buf, 0, buf.length, null)
+      if (n === 0) break
+      hasher.update(buf.subarray(0, n))
+    }
+  } finally {
+    closeSync(fd)
+  }
+  return hasher.digest('hex')
+}
+
+async function runStreamSigkillBench({lines, checkpointEveryLines}) {
+  const dir = mkdtempSync(join(tmpdir(), 'ofd-sigkill-bench-'))
+  const input = join(dir, 'input.jsonl')
+  const baseOut = join(dir, 'baseline.jsonl')
+  const crashOut = join(dir, 'crash.jsonl')
+  const checkpoint = join(dir, 'crash.ckpt')
+  const childHelper = fileURLToPath(new URL('../tests/support/stream-crash-child.mjs', import.meta.url))
+  try {
+    const inputBytes = writeStreamFixture(input, {lines, flows: 1, randomIds: false})
+    const streamPolicy = {scope: 'bench', complete: true, rules: [presetRule('release-review')]}
+    const t0 = process.hrtime.bigint()
+    await streamInspect({input, output: baseOut, policy: streamPolicy})
+    const baselineMs = Math.round(Number(process.hrtime.bigint() - t0) / 1e6)
+
+    const killed = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [childHelper, input, crashOut, checkpoint, 'bench', String(checkpointEveryLines)], {
+        stdio: ['ignore', 'ignore', 'pipe'],
+      })
+      let didKill = false
+      const timer = setInterval(() => {
+        if (!didKill && existsSync(checkpoint) && statSync(checkpoint).size > 0) {
+          didKill = true
+          clearInterval(timer)
+          child.kill('SIGKILL')
+        }
+      }, 10)
+      child.on('error', err => { clearInterval(timer); reject(err) })
+      child.on('exit', (code, signal) => { clearInterval(timer); resolve({code, signal, didKill}) })
+    })
+    const t1 = process.hrtime.bigint()
+    const resumed = await streamInspect({input, output: crashOut, checkpoint, checkpointEveryLines, policy: streamPolicy})
+    const resumeMs = Math.round(Number(process.hrtime.bigint() - t1) / 1e6)
+    const byteIdentical = statSync(baseOut).size === statSync(crashOut).size &&
+      sha256File(baseOut) === sha256File(crashOut)
+    return {
+      lines,
+      inputBytes,
+      baselineMs,
+      resumeMs,
+      resumedFromLine: resumed.resumedFromLine,
+      killedSignal: killed.signal,
+      byteIdentical,
+      checks: resumed.summary.checks,
+      maxRssKiB: process.resourceUsage().maxRSS,
+    }
+  } finally {
+    rmSync(dir, {recursive: true, force: true})
+  }
+}
+
 const scenarios = {
+  async 'stream-10m-single'() {
+    return runStreamBench({lines: 10000000, flows: 1, randomIds: false, checkpointEveryLines: 1000000})
+  },
+  async 'stream-10m-10k-streams'() {
+    return runStreamBench({lines: 10000000, flows: 10000, randomIds: false, checkpointEveryLines: 1000000})
+  },
+  async 'stream-1m-random-ids'() {
+    return runStreamBench({lines: 1000000, flows: 1, randomIds: true, checkpointEveryLines: 1000000})
+  },
+  async 'stream-sigkill-resume'() {
+    return runStreamSigkillBench({lines: 1000000, checkpointEveryLines: 250000})
+  },
   'open-per-action-20k-tuned-sync'() {
     return openPerAction({eventsTotal: 20000, checkpointEvery: 1, maxIdentityEntries: 0, mode: 'sync'})
   },

@@ -235,13 +235,124 @@ function dumpSnapshot(compiled, digest, state) {
   }
 }
 
+export function createSnapshotCompiled(compiled, digest, maxRanges = LIMITS.maxRanges, maxIdentityEntries = LIMITS.defaultIdentityEntries) {
+  return dumpSnapshot(compiled, digest, emptyState(maxRanges, maxIdentityEntries))
+}
+
+export function validateSnapshotCompiled(snapshot, compiled, digest) {
+  return loadSnapshot(snapshot, compiled, digest)
+}
+
+export function snapshotPendingCompiled(snapshot, compiled, digest) {
+  const state = loadSnapshot(snapshot, compiled, digest)
+  return buildReport(compiled, state.latest, state.ranges, [], state.compacted)
+}
+
 export function createSnapshot(policy, options) {
   return guard(() => {
     const compiled = compilePolicy(policy, true)
     if (options !== undefined && (!isRecord(options) || !onlyKeys(options, CREATE_KEYS))) fail('invalid options')
     const {maxIdentityEntries = LIMITS.defaultIdentityEntries, maxRanges = LIMITS.maxRanges} = parseBounds(options ?? {})
-    return deepFreeze(dumpSnapshot(compiled, digestOf(compiled), emptyState(maxRanges, maxIdentityEntries)))
+    return deepFreeze(createSnapshotCompiled(compiled, digestOf(compiled), maxRanges, maxIdentityEntries))
   })
+}
+
+export function resumeInspectCompiled(snapshot, events, compiled, digest, options) {
+  const {ranges: declared, maxChecks} = parseOptions(options, RESUME_KEYS)
+  const bounds = parseBounds(options ?? {})
+  const adapter = own(options ?? {}, 'identityIndex')
+  const index = adapter === undefined ? null : openIndex(adapter, compiled.scope)
+  const state = loadSnapshot(snapshot, compiled, digest)
+  const identity = state.identity
+  const {forgotten} = identity
+  const authoritative = index !== null && consult(index, state)
+
+  // The events the snapshot holds take part in normalization as the earlier events of one batch
+  // would, so a replay or sequence conflict with them fails with the same message and precedence
+  // as in inspectWindow: invalid stream and conflicting replay, then ambiguous sequence, then
+  // coverage. Every other id is looked up, even a provably new one: an index may know more than
+  // this snapshot.
+  const held = [...state.byId].map(([id, {seq, step}]) => ({id, step, seq})).sort((a, b) => a.seq - b.seq)
+  const onRecord = new Set()
+  const lookup = index === null ? undefined : id => {
+    const record = index.read(id)
+    if (record !== undefined) onRecord.add(id)
+    return record
+  }
+  const trace = normalize(events, compiled.scope, held, lookup)
+
+  // A range may only add coverage holes after lastSeq: emitted checks are never revised.
+  // Re-declaring a carried range is an idempotent replay and is accepted while it is held exactly.
+  const {lastSeq} = state
+  if (lastSeq !== null)
+    for (const [start, end] of declared)
+      if (start <= lastSeq && !covers(state.ranges, start, Math.min(end, lastSeq)))
+        fail('stale range')
+  const ranges = union(state.ranges, declared)
+  const nextSeq = trace.length === 0 ? null : trace[trace.length - 1].seq
+  const maxRanges = bounds.maxRanges ?? state.maxRanges
+  const kept = compact(ranges, state.compacted, nextSeq, maxRanges)
+
+  // normalize has already rejected any event that conflicts with a held one, and merged exact
+  // replays of held events into them. Held events are skipped. Any other event at or below lastSeq
+  // is out of order: a check that depends on it may already be out.
+  const fresh = []
+  let unverified = 0
+  for (const event of trace) {
+    if (lastSeq !== null && event.seq <= lastSeq) {
+      if (state.byId.has(event.id)) continue
+      const expired = forgotten !== null && event.seq <= forgotten.throughSeq
+      if (expired && onRecord.has(event.id)) continue // an exact retry, proven by the index
+      // A forgotten event may have been this one. It cannot be told apart from a conflict.
+      fail(expired && !authoritative && !provablyNew(forgotten, event.id) ? 'expired event' : 'stale event')
+    }
+    if (contains(ranges, event.seq)) fail('event inside missing range')
+    const verified = authoritative || provablyNew(forgotten, event.id)
+    if (!verified) unverified++
+    fresh.push({...event, verified})
+  }
+
+  // Checks read the full list, so the result does not depend on maxRanges.
+  const checks = evaluate(compiled, state.latest, fresh, {window: true, ranges, maxChecks})
+  if (fresh.length) {
+    const {id, step, seq} = fresh[fresh.length - 1]
+    state.lastSeq = seq
+    state.last = {id, step, seq}
+  }
+  state.ranges = kept.ranges
+  state.compacted = kept.compacted
+  state.maxRanges = maxRanges
+
+  // Everything the input snapshot holds goes to the index first. The events of this call stay in
+  // the snapshot until the next one, so only indexed events are ever forgotten.
+  if (index !== null) {
+    const from = identity.indexed === null ? -1 : identity.indexed.seq
+    index.write(held.filter(event => event.seq > from))
+    // An event the index knows under another sequence number stays unverified, and cannot anchor.
+    if (authoritative && lastSeq !== null) {
+      const last = held.find(event => event.seq === lastSeq)
+      if (index.read(last.id)?.seq === lastSeq) identity.indexed = last
+    }
+  }
+  identity.limit = bounds.maxIdentityEntries ?? identity.limit
+  const all = [...held, ...fresh] // held events end at lastSeq, fresh ones start after it
+  const keep = index === null ? identity.limit : Math.max(identity.limit, fresh.length)
+  const holds = new Set([...state.latest.values()].map(ref => ref.id))
+  if (state.last !== null) holds.add(state.last.id)
+  Object.assign(identity, retire(forgotten, all, keep, id => holds.has(id)))
+  for (const {id} of identity.entries) holds.add(id)
+
+  return {
+    report: buildReport(compiled, state.latest, kept.ranges, checks, kept.compacted),
+    snapshot: dumpSnapshot(compiled, digest, state),
+    identity: {
+      source: index === null ? 'window' : 'index',
+      certain: identity.forgotten === null || authoritative,
+      unverified,
+      held: holds.size,
+      forgotten: identity.forgotten === null ? null : {...identity.forgotten},
+    },
+  }
 }
 
 // Pure: the same snapshot, events, policy and options always give the same result, and nothing
@@ -250,102 +361,8 @@ export function createSnapshot(policy, options) {
 export function resumeInspect(snapshot, events, policy, options) {
   return guard(() => {
     const compiled = compilePolicy(policy, true)
-    const {ranges: declared, maxChecks} = parseOptions(options, RESUME_KEYS)
-    const bounds = parseBounds(options ?? {})
-    const adapter = own(options ?? {}, 'identityIndex')
-    const index = adapter === undefined ? null : openIndex(adapter, compiled.scope)
     const digest = digestOf(compiled)
-    const state = loadSnapshot(snapshot, compiled, digest)
-    const identity = state.identity
-    const {forgotten} = identity
-    const authoritative = index !== null && consult(index, state)
-
-    // The events the snapshot holds take part in normalization as the earlier events of one batch
-    // would, so a replay or sequence conflict with them fails with the same message and precedence
-    // as in inspectWindow: invalid stream and conflicting replay, then ambiguous sequence, then
-    // coverage. Every other id is looked up, even a provably new one: an index may know more than
-    // this snapshot.
-    const held = [...state.byId].map(([id, {seq, step}]) => ({id, step, seq})).sort((a, b) => a.seq - b.seq)
-    const onRecord = new Set()
-    const lookup = index === null ? undefined : id => {
-      const record = index.read(id)
-      if (record !== undefined) onRecord.add(id)
-      return record
-    }
-    const trace = normalize(events, compiled.scope, held, lookup)
-
-    // A range may only add coverage holes after lastSeq: emitted checks are never revised.
-    // Re-declaring a carried range is an idempotent replay and is accepted while it is held exactly.
-    const {lastSeq} = state
-    if (lastSeq !== null)
-      for (const [start, end] of declared)
-        if (start <= lastSeq && !covers(state.ranges, start, Math.min(end, lastSeq)))
-          fail('stale range')
-    const ranges = union(state.ranges, declared)
-    const nextSeq = trace.length === 0 ? null : trace[trace.length - 1].seq
-    const maxRanges = bounds.maxRanges ?? state.maxRanges
-    const kept = compact(ranges, state.compacted, nextSeq, maxRanges)
-
-    // normalize has already rejected any event that conflicts with a held one, and merged exact
-    // replays of held events into them. Held events are skipped. Any other event at or below lastSeq
-    // is out of order: a check that depends on it may already be out.
-    const fresh = []
-    let unverified = 0
-    for (const event of trace) {
-      if (lastSeq !== null && event.seq <= lastSeq) {
-        if (state.byId.has(event.id)) continue
-        const expired = forgotten !== null && event.seq <= forgotten.throughSeq
-        if (expired && onRecord.has(event.id)) continue // an exact retry, proven by the index
-        // A forgotten event may have been this one. It cannot be told apart from a conflict.
-        fail(expired && !authoritative && !provablyNew(forgotten, event.id) ? 'expired event' : 'stale event')
-      }
-      if (contains(ranges, event.seq)) fail('event inside missing range')
-      const verified = authoritative || provablyNew(forgotten, event.id)
-      if (!verified) unverified++
-      fresh.push({...event, verified})
-    }
-
-    // Checks read the full list, so the result does not depend on maxRanges.
-    const checks = evaluate(compiled, state.latest, fresh, {window: true, ranges, maxChecks})
-    if (fresh.length) {
-      const {id, step, seq} = fresh[fresh.length - 1]
-      state.lastSeq = seq
-      state.last = {id, step, seq}
-    }
-    state.ranges = kept.ranges
-    state.compacted = kept.compacted
-    state.maxRanges = maxRanges
-
-    // Everything the input snapshot holds goes to the index first. The events of this call stay in
-    // the snapshot until the next one, so only indexed events are ever forgotten.
-    if (index !== null) {
-      const from = identity.indexed === null ? -1 : identity.indexed.seq
-      index.write(held.filter(event => event.seq > from))
-      // An event the index knows under another sequence number stays unverified, and cannot anchor.
-      if (authoritative && lastSeq !== null) {
-        const last = held.find(event => event.seq === lastSeq)
-        if (index.read(last.id)?.seq === lastSeq) identity.indexed = last
-      }
-    }
-    identity.limit = bounds.maxIdentityEntries ?? identity.limit
-    const all = [...held, ...fresh] // held events end at lastSeq, fresh ones start after it
-    const keep = index === null ? identity.limit : Math.max(identity.limit, fresh.length)
-    const holds = new Set([...state.latest.values()].map(ref => ref.id))
-    if (state.last !== null) holds.add(state.last.id)
-    Object.assign(identity, retire(forgotten, all, keep, id => holds.has(id)))
-    for (const {id} of identity.entries) holds.add(id)
-
-    return deepFreeze({
-      report: buildReport(compiled, state.latest, kept.ranges, checks, kept.compacted),
-      snapshot: dumpSnapshot(compiled, digest, state),
-      identity: {
-        source: index === null ? 'window' : 'index',
-        certain: identity.forgotten === null || authoritative,
-        unverified,
-        held: holds.size,
-        forgotten: identity.forgotten === null ? null : {...identity.forgotten},
-      },
-    })
+    return deepFreeze(resumeInspectCompiled(snapshot, events, compiled, digest, options))
   })
 }
 

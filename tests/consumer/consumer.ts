@@ -17,6 +17,8 @@ import type {
 } from 'open-flow-discovery'
 import {inspectWindow as inspectInBrowser} from 'open-flow-discovery/browser'
 import {createFileStore} from 'open-flow-discovery/file-store'
+import {streamInspect} from 'open-flow-discovery/stream'
+import type {StreamOptions, StreamPolicy, StreamResult, StreamSummary} from 'open-flow-discovery/stream'
 import schemaV1 from 'open-flow-discovery/schema/snapshot-v1.schema.json' with {type: 'json'}
 import schema from 'open-flow-discovery/schema/snapshot-v2.schema.json' with {type: 'json'}
 
@@ -180,6 +182,24 @@ const expCheck: CheckExplanation | undefined = check ? explainCheck(check, polic
 const expDiscover: DiscoverExplanation = explainDiscover(found, {expected: ['review', 'test', 'deploy']})
 const expLog: LogExplanation = explainLog(logRep1, parsedCsv, logPolicy)
 
+// Stream subpath entry (Node.js only)
+const streamPolicy: StreamPolicy = {rules: [presetTemplate], complete: true}
+const runStream = async (): Promise<StreamSummary> => {
+  const opts: StreamOptions = {
+    input: 'events.jsonl',
+    output: 'out.jsonl',
+    policy: streamPolicy,
+    checkpoint: 'ckpt.jsonl',
+    checkpointEveryLines: 100000,
+    maxStreams: 100,
+    maxIdentityEntries: 16,
+    onlyReview: false,
+    signal: cancelSignal,
+  }
+  const res: StreamResult = await streamInspect(opts)
+  return res.summary
+}
+
 try {
   encodeReport(report, {maxOutputBytes: 1})
 } catch (error) {
@@ -240,4 +260,4 @@ void [first, kinds, hidden, status, pending, version, constant, digest, text, si
   schemaVersion, wrong, v3, doubted, lost, migrate, stores, run, runAsync, concurrentCode, waiting, labels, flipped,
   replayFrom, same, rev0, rev1, revCount, revCov, rewound, unpaired, half, unversionedDigest, badResetNull, badResetNum,
   badLogPolicy, badOcelOpts, parsedXes, parsedOcel, logRep2, logRep3, logRep4, orderDoubt,
-  expReport, expPlain, expCheck, expDiscover, expLog]
+  expReport, expPlain, expCheck, expDiscover, expLog, runStream]
