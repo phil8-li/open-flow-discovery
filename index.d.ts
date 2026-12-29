@@ -563,6 +563,87 @@ export type Rollback = Readonly<{
 /** The compatible snapshot with the highest lastSeq; among equals, one with certain ids. Fails with 'no compatible snapshot'. */
 export function rollbackTo(policy: WindowPolicy, snapshots: readonly (Snapshot | SnapshotV1)[]): Rollback
 
+// ---- Backfill and immutable revision history -------------------------------------------------
+
+export type FlowHistoryOptions = {
+  /** Save an internal rewind checkpoint every N events. Safe integer >= 1; default 1024. */
+  checkpointEvery?: number | undefined
+}
+
+export type BackfillOptions = WindowOptions & {
+  /** Ranges to remove from the current missing coverage. Must lie inside the current missing coverage. */
+  resolved?: readonly SeqRange[] | undefined
+}
+
+export type BackfillEventRef = Readonly<{step: string; id: Key; seq: number}>
+
+export type BackfillReason =
+  | Readonly<{cause: 'late-reset'; event: BackfillEventRef; undeclared: boolean}>
+  | Readonly<{cause: 'late-evidence'; event: BackfillEventRef; undeclared: boolean}>
+  | Readonly<{cause: 'coverage-changed'; before: SeqRange | null; after: SeqRange | null}>
+
+export type BackfillCorrection = Readonly<{
+  rule: string; trigger: Key; seq: number
+  before: WindowCheck; after: WindowCheck
+  statusChanged: boolean
+  reason: readonly BackfillReason[]
+}>
+
+export type BackfillAdded = Readonly<{
+  rule: string; trigger: Key; seq: number; late: boolean; check: WindowCheck
+}>
+
+export type BackfillCoverage = Readonly<{
+  before: readonly SeqRange[]; after: readonly SeqRange[]
+}>
+
+export type BackfillSummary = Readonly<{
+  sentence: string
+  events: Readonly<{new: number; late: number; replayed: number}>
+  rewoundTo: number | null
+  changed: number; added: number
+  transitions: Readonly<Record<string, number>>
+}>
+
+/** One immutable revision returned by FlowHistory.add and FlowHistory.revision. */
+export type BackfillRevision = Readonly<{
+  revision: number
+  report: WindowReport
+  corrections: readonly BackfillCorrection[]
+  added: readonly BackfillAdded[]
+  coverage: BackfillCoverage
+  summary: BackfillSummary
+}>
+
+export type BackfillHistory = {
+  events: readonly Event[]
+  missing?: readonly SeqRange[] | undefined
+}
+
+/** Result of stateless backfillInspect, including the updated normalized history for the next call. */
+export type BackfillResult = Readonly<{
+  report: WindowReport
+  corrections: readonly BackfillCorrection[]
+  added: readonly BackfillAdded[]
+  coverage: BackfillCoverage
+  summary: BackfillSummary
+  history: Readonly<{events: readonly Readonly<Event>[]; missing: readonly SeqRange[]}>
+}>
+
+/** Stateful in-memory history with checkpoint rewind and immutable revisions. */
+export type FlowHistory = Readonly<{
+  readonly report: WindowReport
+  readonly coverage: readonly SeqRange[]
+  readonly revisions: number
+  add(events: readonly Event[], options?: BackfillOptions): BackfillRevision
+  revision(n: number): BackfillRevision
+}>
+
+/** Create a stateful backfill history. Revision 0 is the empty history. */
+export function createFlowHistory(policy: WindowPolicy, options?: FlowHistoryOptions): FlowHistory
+/** Recompute a history with late or new events and return the diff plus the updated history. */
+export function backfillInspect(history: BackfillHistory, late: readonly Event[], policy: WindowPolicy, options?: BackfillOptions): BackfillResult
+
 // ---- Errors and limits -----------------------------------------------------------------------
 
 export type FlowErrorCode =

@@ -22,7 +22,7 @@ const EXPECTED_FILES = ['CHANGELOG.md', 'LICENSE', 'README.md', 'browser.d.ts', 
   'docs/ABOUT.md', 'docs/ARCHITECTURE.md', 'docs/BENCHMARKS.md', 'docs/MIGRATION.md',
   'docs/REQUIREMENTS.md', 'docs/ROADMAP.md', 'docs/TESTING.md', 'example.json', 'example.mjs',
   'file-store.d.ts', 'file-store.js', 'index.d.ts', 'index.js', 'package.json',
-  'schema/snapshot-v1.schema.json', 'schema/snapshot-v2.schema.json', 'src/cli-core.js', 'src/compact.js',
+  'schema/snapshot-v1.schema.json', 'schema/snapshot-v2.schema.json', 'src/backfill.js', 'src/cli-core.js', 'src/compact.js',
   'src/durable.js', 'src/encode.js', 'src/engine.js', 'src/errors.js', 'src/file-store.js', 'src/identity.js',
   'src/input.js', 'src/inspect.js', 'src/limits.js', 'src/policies.js', 'src/process.js', 'src/ranges.js',
   'src/sha256.js', 'src/snapshot.js', 'src/window.js']

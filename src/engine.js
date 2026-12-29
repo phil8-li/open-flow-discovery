@@ -22,47 +22,52 @@ export function effectiveReset(rule, latest) {
   return reset
 }
 
+// Evaluate one event against `latest`, appending any triggered checks to `out` and updating `latest`
+// afterward. `baseChecks` is the number of checks already accepted earlier in the history.
+export function evaluateEvent(compiled, latest, event, mode, budget, baseChecks, out) {
+  const rules = compiled.triggers.get(event.step)
+  if (rules !== undefined) for (const rule of rules) {
+    budget -= rule.require.length + Math.max(0, rule.resets.length - 1)
+    if (budget < 0) fail('evaluation limit')
+    const reset = effectiveReset(rule, latest)
+    const evidence = []
+    const missing = []
+    let earliest = Infinity
+    for (const step of rule.require) {
+      const prior = latest.get(step)
+      if (prior && (!reset || prior.seq > reset.seq)) {
+        evidence.push({step, id: prior.id})
+        if (prior.seq < earliest) earliest = prior.seq
+      } else missing.push(step)
+    }
+    if (baseChecks + out.length >= mode.maxChecks) fail('check limit')
+    const status = !compiled.complete ? 'unknown' : missing.length ? 'gap' : 'observed'
+    const check = {rule: rule.id, trigger: event.id, reset: reset?.id ?? null, evidence, missing, status}
+    if (mode.window) {
+      // A lost event can change this check only inside the open interval (low, trigger):
+      // a hidden reset after the observed one, a hidden requirement after an observed witness,
+      // or a hidden requirement that fills a gap. Outside it, every completion agrees.
+      const low = rule.resets.length > 0 ? (reset ? reset.seq : -1) : missing.length ? -1 : earliest
+      check.hidden = latestWithin(mode.ranges, low + 1, event.seq - 1)
+      if (check.hidden) check.status = 'unknown'
+      const doubts = doubtsOf(rule, event, reset, evidence, latest)
+      if (doubts.length) {
+        check.status = 'unknown'
+        check.identity = {reason: 'identity-horizon', unverified: doubts}
+      }
+    }
+    out.push(check)
+  }
+  if (compiled.steps.has(event.step))
+    latest.set(event.step, {step: event.step, id: event.id, seq: event.seq, verified: event.verified !== false})
+  return budget
+}
+
 // mode: {window: boolean, ranges: canonical missing ranges, maxChecks: number}
 export function evaluate(compiled, latest, trace, mode) {
   let budget = LIMITS.maxEvaluations
   const checks = []
-  for (const event of trace) {
-    const rules = compiled.triggers.get(event.step)
-    if (rules !== undefined) for (const rule of rules) {
-      budget -= rule.require.length + Math.max(0, rule.resets.length - 1)
-      if (budget < 0) fail('evaluation limit')
-      const reset = effectiveReset(rule, latest)
-      const evidence = []
-      const missing = []
-      let earliest = Infinity
-      for (const step of rule.require) {
-        const prior = latest.get(step)
-        if (prior && (!reset || prior.seq > reset.seq)) {
-          evidence.push({step, id: prior.id})
-          if (prior.seq < earliest) earliest = prior.seq
-        } else missing.push(step)
-      }
-      if (checks.length >= mode.maxChecks) fail('check limit')
-      const status = !compiled.complete ? 'unknown' : missing.length ? 'gap' : 'observed'
-      const check = {rule: rule.id, trigger: event.id, reset: reset?.id ?? null, evidence, missing, status}
-      if (mode.window) {
-        // A lost event can change this check only inside the open interval (low, trigger):
-        // a hidden reset after the observed one, a hidden requirement after an observed witness,
-        // or a hidden requirement that fills a gap. Outside it, every completion agrees.
-        const low = rule.resets.length > 0 ? (reset ? reset.seq : -1) : missing.length ? -1 : earliest
-        check.hidden = latestWithin(mode.ranges, low + 1, event.seq - 1)
-        if (check.hidden) check.status = 'unknown'
-        const doubts = doubtsOf(rule, event, reset, evidence, latest)
-        if (doubts.length) {
-          check.status = 'unknown'
-          check.identity = {reason: 'identity-horizon', unverified: doubts}
-        }
-      }
-      checks.push(check)
-    }
-    if (compiled.steps.has(event.step))
-      latest.set(event.step, {step: event.step, id: event.id, seq: event.seq, verified: event.verified !== false})
-  }
+  for (const event of trace) budget = evaluateEvent(compiled, latest, event, mode, budget, 0, checks)
   return checks
 }
 
