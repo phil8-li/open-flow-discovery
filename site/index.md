@@ -72,7 +72,7 @@ console.log(inspectWindow(late, policy, { missing: [[4, 5]] }).checks.map((c) =>
 ## Honest limitations
 
 - Does not mine or learn process models from logs, compare many unrelated processes, or grant authorization. It evaluates explicit rules over one ordered event stream.
-- With random non-monotonic event IDs exceeding maxIdentityEntries (default 1,024) and no host identityIndex or asyncIdentityIndex, later checks conservatively return unknown (identity-horizon).
+- With random non-monotonic event IDs exceeding maxIdentityEntries (default 1,024) and no host identityIndex or asyncIdentityIndex, checks that rely on unverified IDs return unknown (identity-horizon).
 - createFileStore is single-writer with no lock or compare-and-set. Multi-writer deployments require a host CAS FlowStore (createMemoryStore demonstrates the contract).
 - If an outer database transaction rolls back after append resolved, discard the in-memory DurableFlow instance and call openFlow again against the committed store.
 - Sequence numbers already declared in missing cannot be filled retroactively; late events must be appended above lastSeq under a non-rule step name or followed by an explicit reset.

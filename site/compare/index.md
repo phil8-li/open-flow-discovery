@@ -38,7 +38,7 @@ Call inspectWindow(events, policy, { missing: [[start, end]] }). If a lost seque
 
 ### How do I prevent replayed approval event IDs from falsely passing after a revision reset?
 
-Use createSnapshot and resumeInspect (snapshotVersion: 2). Snapshots retain recent event IDs (default 1,024) plus the highest forgotten ID, so monotonic IDs stay exact forever and replaying an old ID after an edit throws a conflicting replay error or returns unknown (identity-horizon) rather than observed.
+Use createSnapshot and resumeInspect. A proven exact retry (same stream, ID, sequence and step) is a no-op. Changing the sequence or step of a retained or indexed ID raises ERR_CONFLICTING_REPLAY. At or below lastSeq, an unverifiable retry in forgotten history raises ERR_EXPIRED_EVENT, and an out-of-order event known to be new raises ERR_STALE_EVENT. Above lastSeq, if the ID might have been used before, checks that rely on it are unknown (identity-horizon). Keep a durable identityIndex to verify older retries beyond the default 1,024 recent IDs.
 
 ### How does crash-safe incremental verification keep snapshot memory bounded?
 
@@ -46,7 +46,7 @@ openFlow journals batches with SHA-256 state digests, compares-and-sets (expecte
 
 ### How does analyzeFlow measure active time, waiting time, handoffs, and rework without guessing?
 
-analyzeFlow computes repeated handoffs, skipped steps, rework, and active versus waiting time with exact denominators and witnesses. When events have only one timestamp or intervals are missing, time.status is 'abstained' and durations are null rather than fabricated.
+analyzeFlow reports counts and witnesses. An earlier gap can hide unfinished work, so even an untimed return to a step is only possible rework. Without any complete intervals, time.status is 'abstained' and durations are null. With some intervals but incomplete coverage, active time is measured and waiting is null.
 
 ### Can I compare two workflow compliance policies on the same historical event stream?
 

@@ -71,7 +71,7 @@ Types are in [index.d.ts](index.d.ts). The snapshot JSON Schemas are exported as
 
 ### Ids across calls
 
-A snapshot holds the latest 1,024 event ids and the highest id it has forgotten. Ids that increase (integers, ULID, UUIDv7) are therefore exact without a limit. For random ids on longer streams, pass a host index:
+By default, a snapshot holds the latest 1,024 event ids and the highest forgotten id of each type. This proves that strictly increasing ids are new. A proven exact retry is a no-op. An old event can still fail with `ERR_EXPIRED_EVENT` if its identity was forgotten, or `ERR_STALE_EVENT` if it is out of order and known to be new. To verify older retries or random ids on longer streams, pass a host index:
 
 ~~~ts
 const index = {
