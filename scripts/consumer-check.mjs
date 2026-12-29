@@ -19,7 +19,7 @@ if (!values.tsc && !values.typescript) throw new Error('pass --tsc <path> or --t
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
 
 const EXPECTED_FILES = ['CHANGELOG.md', 'LICENSE', 'README.md', 'browser.d.ts', 'browser.js', 'cli.js',
-  'docs/ABOUT.md', 'docs/ARCHITECTURE.md', 'docs/BENCHMARKS.md', 'docs/HANDOFF.md', 'docs/MIGRATION.md',
+  'docs/ABOUT.md', 'docs/ARCHITECTURE.md', 'docs/BENCHMARKS.md', 'docs/MIGRATION.md',
   'docs/REQUIREMENTS.md', 'docs/ROADMAP.md', 'docs/TESTING.md', 'example.json', 'example.mjs',
   'file-store.d.ts', 'file-store.js', 'index.d.ts', 'index.js', 'package.json',
   'schema/snapshot-v1.schema.json', 'schema/snapshot-v2.schema.json', 'src/cli-core.js', 'src/compact.js',
@@ -86,10 +86,22 @@ try {
   }
   console.log(`packed files ok: ${files.length}, relative links ok: ${links}`)
 
-  // 2. The README example, imported by package name from the clean project.
+  // 2. The README examples, imported by package name. The first runs verbatim in an empty
+  // directory (no package.json) and its stdout must match the following ~~~text block.
   const readme = readFileSync(join(repo, 'README.md'), 'utf8')
-  const snippet = /^~~~js\n([\s\S]*?)^~~~$/m.exec(readme)?.[1]
-  if (!snippet) throw new Error('README has no ~~~js example')
+  const firstMatch = /^~~~js\n([\s\S]*?)^~~~\n+\n?^~~~text\n([\s\S]*?)^~~~$/m.exec(readme)
+  if (!firstMatch) throw new Error('README has no first ~~~js example followed by ~~~text output')
+  const fresh = join(work, 'fresh')
+  mkdirSync(fresh)
+  execFileSync(npm, ['install', '--no-audit', '--no-fund', '--ignore-scripts', tarball], {cwd: fresh, stdio: 'inherit'})
+  writeFileSync(join(fresh, 'first.mjs'), firstMatch[1])
+  const firstOut = run(process.execPath, ['first.mjs'], fresh, 0)
+  if (firstOut !== firstMatch[2])
+    throw new Error(`first README example output mismatch:\nactual:   ${JSON.stringify(firstOut)}\nexpected: ${JSON.stringify(firstMatch[2])}`)
+  console.log('first README example ok (empty directory)')
+  const snippets = [...readme.matchAll(/^~~~js\n([\s\S]*?)^~~~$/gm)].map(m => m[1])
+  const snippet = snippets[1]
+  if (!snippet) throw new Error('README has no second ~~~js example')
   writeFileSync(join(app, 'smoke.mjs'), snippet)
   process.stdout.write(run(process.execPath, ['smoke.mjs'], app, 0))
 

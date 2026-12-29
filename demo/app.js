@@ -29,6 +29,7 @@
   const plural = (n, one, many = `${one}s`) => `${n.toLocaleString('en')} ${n === 1 ? one : many}`
   const capital = text => text.charAt(0).toUpperCase() + text.slice(1)
   const withArticle = word => `${/^[aeiou]/i.test(word) ? 'an' : 'a'} ${word}`
+  const either = names => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}`
   const list = names => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
 
   // ---- Samples --------------------------------------------------------------------------------
@@ -79,7 +80,8 @@
 
   const keyOf = e => `${e.seq}`
   const isTrigger = step => state.policy.rules.some(rule => rule.before === step)
-  const isReset = step => state.policy.rules.some(rule => rule.reset === step)
+  const resetsOf = rule => (rule.reset === undefined ? [] : [].concat(rule.reset)) // one step or a list
+  const isReset = step => state.policy.rules.some(rule => resetsOf(rule).includes(step))
 
   // Run the package. A rejected history is a result too: `error` keeps its code.
   let result = null
@@ -159,7 +161,7 @@
   // The check that an edit would undo: the selected trigger, or else the last covered one.
   function editTarget() {
     if (!result.report) return null
-    const covered = state.events.filter(e => worst(checksOf(e)) === 'observed' && checksOf(e).some(c => ruleOf(c).reset !== undefined))
+    const covered = state.events.filter(e => worst(checksOf(e)) === 'observed' && checksOf(e).some(c => resetsOf(ruleOf(c)).length))
     return covered.find(e => keyOf(e) === state.selected) ?? covered[covered.length - 1] ?? null
   }
   const ruleOf = check => state.policy.rules.find(rule => rule.id === check.rule)
@@ -168,7 +170,7 @@
     const target = editTarget()
     if (!target) return
     remember()
-    const reset = ruleOf(checksOf(target).find(c => ruleOf(c).reset !== undefined)).reset
+    const reset = resetsOf(ruleOf(checksOf(target).find(c => resetsOf(ruleOf(c)).length)))[0]
     const added = insertBefore(target, reset, state.sample ? 'Ana' : undefined)
     state.inserted = new Set([added.id])
     state.selected = keyOf(target)
@@ -188,7 +190,7 @@
     let time = last.endedAt
     state.inserted = new Set()
     // After missing events, only an explicit reset starts a cycle that is known in full.
-    const steps = [...(check.status === 'unknown' && rule.reset ? [rule.reset] : []), ...(check.status === 'unknown' ? rule.require : check.missing), rule.before]
+    const steps = [...(check.status === 'unknown' ? resetsOf(rule).slice(0, 1) : []), ...(check.status === 'unknown' ? rule.require : check.missing), rule.before]
     for (const step of steps) {
       const previous = [...state.events].reverse().find(e => e.step === step)
       const added = {id: nextId(), stream: state.policy.scope, seq: (seq += 10), step}
@@ -245,7 +247,7 @@
     const total = n => plural(n, what, what.endsWith('sh') ? `${what}es` : `${what}s`)
     const waiting = [...new Set(untriggered.map(id => {
       const rule = state.policy.rules.find(r => r.id === id)
-      return ` There has been no ${rule.before}${state.events.some(e => e.step === rule.before) ? ` since the latest ${rule.reset}` : ' yet'}.`
+      return ` There has been no ${rule.before}${state.events.some(e => e.step === rule.before) ? ` since the latest ${either(resetsOf(rule))}` : ' yet'}.`
     }))].join('')
     const open = undetermined.length ? ' The missing events could also hide a later change.' : ''
     if (count('gap')) return words('circle-x', 'bad', `${count('gap')} of ${total(triggers.length)} ${count('gap') === 1 ? 'is' : 'are'} not covered`,
@@ -361,7 +363,7 @@
         h('div', {class: 'panel-head'},
           h('div', {}, h('h2', {}, 'What happened'), h('p', {}, state.events.length > MAX_SHOWN ? `The first ${MAX_SHOWN} of ${plural(state.events.length, 'event')}.` : ruleText(state.policy))),
           h('div', {class: 'actions'},
-            button(`Simulate ${withArticle(state.policy.rules.find(r => r.reset)?.reset ?? 'edit')}`, 'pencil', simulateEdit,
+            button(`Simulate ${withArticle(state.policy.rules.flatMap(resetsOf)[0] ?? 'edit')}`, 'pencil', simulateEdit,
               {id: 'simulate', disabled: !target, describedBy: !target ? 'simulate-reason' : null}),
             !target ? h('span', {id: 'simulate-reason', class: 'visually-hidden'}, 'No covered checkpoint with a reset rule is available to edit.') : null,
             state.undo.length ? button('Undo', 'rotate-ccw', undo, {quiet: true, id: 'undo'}) : null)),
@@ -401,7 +403,7 @@
   }
 
   const ruleText = policy => policy.rules.map(rule =>
-    `Rule: ${list(rule.require)} before ${rule.before}${rule.reset ? `, and again after each ${rule.reset}` : ''}.`).join(' ')
+    `Rule: ${list(rule.require)} before ${rule.before}${resetsOf(rule).length ? `, and again after each ${either(resetsOf(rule))}` : ''}.`).join(' ')
 
   // ---- Inspector: what happened, evidence, next action ----------------------------------------
 
@@ -451,10 +453,10 @@
         observed: `${capital(list(rule.require))} came first, and nothing changed in between.`,
         gap: ended.length ? `The ${list(ended.map(x => x.event.step))} came before the ${ended[0].reset.step} at ${timeOf(ended[0].reset)}. It approved an older version, so it no longer counts for this ${e.step}.`
           : `No ${list(never)} came before this ${e.step}.`,
-        unknown: check.hidden ? `Events are missing between ${reset ? timeOf(reset) : 'the start'} and ${timeOf(e)}. One of them could be ${rule.reset ? `${withArticle(rule.reset)} that started over` : withArticle(list(rule.require))}, so this result stays open.` : 'The history is marked as incomplete, so this result stays open.',
+        unknown: check.hidden ? `Events are missing between ${reset ? timeOf(reset) : 'the start'} and ${timeOf(e)}. One of them could be ${resetsOf(rule).length ? `${either(resetsOf(rule).map(withArticle))} that started over` : withArticle(list(rule.require))}, so this result stays open.` : 'The history is marked as incomplete, so this result stays open.',
       }[status]
       const after = {
-        observed: rule.reset ? `Nothing to do. To see what a late change does, simulate ${withArticle(rule.reset)}.` : 'Nothing to do.',
+        observed: resetsOf(rule).length ? `Nothing to do. To see what a late change does, simulate ${withArticle(resetsOf(rule)[0])}.` : 'Nothing to do.',
         gap: `Do the ${list(check.missing)} now, then ${e.step} again. A late ${list(check.missing)} does not repair this ${e.step}.`,
         unknown: 'Recover the missing records, or start a new cycle that is known in full.',
       }[status]
@@ -468,11 +470,11 @@
     const required = state.policy.rules.some(rule => rule.require.includes(e.step))
     const lastReset = [...state.events].reverse().find(x => isReset(x.step))
     return shell(nameOf(e), null,
-      part('What happened', h('p', {}, reset ? `This ${e.step} changed the content. Every earlier ${list([...new Set(state.policy.rules.filter(r => r.reset === e.step).flatMap(r => r.require))])} stops counting from here on.`
+      part('What happened', h('p', {}, reset ? `This ${e.step} changed the content. Every earlier ${list([...new Set(state.policy.rules.filter(r => resetsOf(r).includes(e.step)).flatMap(r => r.require))])} stops counting from here on.`
         : required ? (later.length ? 'It counts until the next change.' : lastReset && lastReset.seq > e.seq ? `It stopped counting at ${timeOf(lastReset)}, before anything used it.` : 'It counts for whatever comes next, until the next change.')
           : 'No rule uses this event.')),
       part('Used by', later.length ? h('ul', {class: 'evidence'}, later.map(x => witness(x, STATUS[worst(checksOf(x))].word, STATUS[worst(checksOf(x))].icon, STATUS[worst(checksOf(x))].tone))) : h('p', {class: 'muted'}, 'Nothing so far.')),
-      part('Next', h('p', {}, reset && lastReset === e && !later.length ? `Get a new ${list([...new Set(state.policy.rules.filter(r => r.reset === e.step).flatMap(r => r.require))])} before the next ${state.policy.rules.find(r => r.reset === e.step).before}.` : 'Nothing to do here.')))
+      part('Next', h('p', {}, reset && lastReset === e && !later.length ? `Get a new ${list([...new Set(state.policy.rules.filter(r => resetsOf(r).includes(e.step)).flatMap(r => r.require))])} before the next ${state.policy.rules.find(r => resetsOf(r).includes(e.step)).before}.` : 'Nothing to do here.')))
   }
 
   // The same history in two deliveries, when the saved state has no room to remember event IDs.
@@ -499,7 +501,7 @@
   function proposals() {
     const base = state.policy
     const edit = change => ({...base, version: typeof base.version === 'number' ? base.version + 1 : 'proposed', rules: base.rules.map(change)})
-    const known = new Set(base.rules.flatMap(rule => [...rule.require, rule.before, rule.reset]))
+    const known = new Set(base.rules.flatMap(rule => [...rule.require, rule.before, ...resetsOf(rule)]))
     let extra = ['legal check', 'second review', 'audit check'].find(name => !known.has(name))
     if (extra === undefined) {
       let n = 1
@@ -508,7 +510,7 @@
     }
     return [
       {name: `Also require a ${extra}`, policy: edit(rule => ({...rule, require: [...rule.require, extra]}))},
-      base.rules.some(r => r.reset) && {name: 'Do not start over after a change', policy: edit(({reset, ...rule}) => rule)},
+      base.rules.some(r => resetsOf(r).length) && {name: 'Do not start over after a change', policy: edit(({reset, ...rule}) => rule)},
     ].filter(Boolean)
   }
 
@@ -520,7 +522,7 @@
     const proposal = options[Math.min(state.proposal, options.length - 1)]
     const diff = flow.comparePolicies(state.events, state.policy, proposal.policy, {missing: state.missing})
     const lines = (rule, other, tag) => {
-      const describe = r => [...r.require.map(step => `needs ${step} before ${r.before}`), r.reset ? `starts over after each ${r.reset}` : 'never starts over']
+      const describe = r => [...r.require.map(step => `needs ${step} before ${r.before}`), resetsOf(r).length ? `starts over after each ${either(resetsOf(r))}` : 'never starts over']
       const others = describe(other)
       return describe(rule).map(line => others.includes(line) ? h('span', {}, capital(line)) : h(tag, {}, `${tag === 'ins' ? 'New: ' : 'Gone: '}${line}`))
     }

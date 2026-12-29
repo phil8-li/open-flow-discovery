@@ -6,7 +6,7 @@
 
 discover(events, options) compares a linear path. inspect(events, policy) sorts one stream, deduplicates exact replays, and indexes rules by trigger. A forward scan tracks the most recent prerequisite and reset. Checks describe history. untriggered lists each rule with no checkpoint since its own latest reset. Unknown coverage cannot yield a passing CLI status.
 
-Expected O(n log n + rules + evaluated requirements + r log r) time for n events and r missing ranges, with map lookups, plus output. The evaluation budget is 100,000 requirements per call. At most 10,000 missing ranges are accepted per declared list (counted before merging), per merged call result and per snapshot. The CLI input ceiling is 1 MiB and its output budget defaults to 16 MiB. Hosts must validate identifiers. JSON input assumes unique keys.
+Expected O(n log n + rules + evaluated requirements + r log r) time for n events and r missing ranges, with map lookups, plus output. The evaluation budget is 100,000 requirements per call (every reset step of a rule after the first counts as one additional evaluation). At most 10,000 missing ranges are accepted per declared list (counted before merging), per merged call result and per snapshot. The CLI input ceiling is 1 MiB and its output budget defaults to 16 MiB. Hosts must validate identifiers. JSON input assumes unique keys.
 
 ## Modules
 
@@ -88,8 +88,8 @@ The CLI reads at most 1 MiB, evaluates with `--max-checks`, encodes with `--max-
 }
 ~~~
 
-- `policyDigest` is `sha256:` and the hex SHA-256 of the RFC 8785 (JCS) canonical JSON of `{complete, rules: [{before, id, require, reset}], scope, version}`, with an absent reset or version as null. Rule order is part of the policy because it orders checks and untriggered. The canonical text is independently reproducible with `canonicalize@5.1.0` (see the reuse assessment).
-- `rules` holds, per rule and in policy order, the latest trigger, the latest reset (null for a rule without one) and the latest event of each required step. This is all the forward scan needs.
+- `policyDigest` is `sha256:` and the hex SHA-256 of the RFC 8785 (JCS) canonical JSON of `{complete, rules: [{before, id, require, reset}], scope, version}`, with an absent reset or version as null, a single-element reset list normalized to that string, and two or more reset steps sorted by UTF-16 code unit. Rule order is part of the policy because it orders checks and untriggered. The canonical text is independently reproducible with `canonicalize@5.1.0` (see the reuse assessment).
+- `rules` holds, per rule and in policy order, the latest trigger, the latest effective reset (null for a rule without one) and the latest event of each required step. In version 2, a rule with two or more canonical reset steps also carries `resets` (between `reset` and `require`): the latest event of each reset step in canonical order, and `reset` repeats the latest of them. Version 1 snapshots cannot represent multi-reset rules and fail with `invalid snapshot`. This is all the forward scan needs.
 - `coverage.missing` carries the merged missing ranges, at most `limit` of them. While `compacted` is null it carries all of them, so the final report's coverage equals the batch.
 
 **Invariants checked on resume** (beyond the schema), in this order: the snapshot is a plain object whose own `format` is `open-flow-discovery/snapshot`, else `invalid snapshot` (an object that is not a snapshot at all); `snapshotVersion` is 1 or 2, else `snapshot version` (checked before the key set, so a later version with new keys reports its version); the key set of that version is exact; then stream, policy version and digest match, in that order. Then every field: nested key sets are exact; `lastSeq` and `last` agree; no reference is after `lastSeq` or inside a missing range; one event per sequence number and per id; rules that share a step agree on its latest event; the last event is the latest event of its own step; ranges are canonical (sorted, merged, not adjacent); identity entries are ordered, agree with the rules, and never hold a policy step later than the rules do; an unverified reference needs a forgotten history; envelopes are ordered, disjoint, in different buckets, with possible counts, and before the exact ranges; array elements are own elements. Any failure is `invalid snapshot`, except `snapshot version` and the three named mismatches. A `-0` in a stored snapshot is read as `0`.
@@ -238,7 +238,7 @@ Known limits, each tested or measured where noted. Only risk 2 changes a report 
 
 ## Errors
 
-Every failure is a `FlowError` (`instanceof Error`) with a fixed `message` and a stable `code`. The 0.3 messages are unchanged. A public entry point turns any other exception (a throwing getter, a revoked proxy, a stack overflow on hostile nesting) into `invalid input` or `invalid report`.
+Every failure is a `FlowError` (`instanceof Error`) with a fixed `message`, a stable `code`, and an optional enumerable `line` (1-based safe integer, present only when known; never interpolated into `message`). The 0.3 messages are unchanged. A public entry point turns any other exception (a throwing getter, a revoked proxy, a stack overflow on hostile nesting) into `invalid input` or `invalid report`.
 
 | Message | Code | Message | Code |
 | --- | --- | --- | --- |
@@ -257,7 +257,13 @@ Every failure is a `FlowError` (`instanceof Error`) with a fixed `message` and a
 | expired event | ERR_EXPIRED_EVENT | storage failure | ERR_STORAGE |
 | corrupt storage | ERR_CORRUPT_STORAGE | invalid timing | ERR_INVALID_TIMING |
 | policy scope mismatch | ERR_POLICY_SCOPE | no compatible snapshot | ERR_NO_COMPATIBLE_SNAPSHOT |
-| concurrent write | ERR_CONCURRENT_WRITE | | |
+| concurrent write | ERR_CONCURRENT_WRITE | malformed log | ERR_MALFORMED_LOG |
+| invalid record | ERR_INVALID_RECORD | invalid timestamp | ERR_INVALID_TIMESTAMP |
+| unknown column | ERR_UNKNOWN_COLUMN | object type required | ERR_OBJECT_TYPE |
+| lifecycle required | ERR_LIFECYCLE | conflicting order | ERR_CONFLICTING_ORDER |
+| unknown preset | ERR_UNKNOWN_PRESET | log limit | ERR_LOG_LIMIT |
+| history limit | ERR_HISTORY_LIMIT | line limit | ERR_LINE_LIMIT |
+| checkpoint mismatch | ERR_CHECKPOINT_MISMATCH | | |
 
 ## Reuse assessment
 

@@ -60,10 +60,26 @@ export function normalize(events, scope, known = [], lookup = undefined) {
 const POLICY_KEYS = new Set(['scope', 'complete', 'rules', 'version'])
 const RULE_KEYS = new Set(['id', 'before', 'require', 'reset'])
 
+// The reset steps of a rule as a frozen list, or null when invalid. Any of them starts a new cycle, so
+// their order has no effect: they are sorted by code unit, and lists of the same steps are one policy.
+function resetList(reset) {
+  if (reset === undefined) return Object.freeze([])
+  const list = Array.isArray(reset) ? codeList(reset) : isCode(reset) ? [reset] : null
+  return list && Object.freeze(list.sort())
+}
+
+function overlaps(a, b) {
+  if (!a.length) return false
+  const known = new Set(b)
+  return a.some(item => known.has(item))
+}
+
 // Compile a policy into frozen rules indexed by trigger. `strict` is used by the window and
 // snapshot APIs: it also rejects unknown policy keys and validates the optional version, then the
 // rules, then the scope, so the order matches inspect, which checks the scope with the events.
 // inspect keeps the 0.3 behavior (extra policy keys ignored).
+// A compiled rule has `reset` in canonical form (undefined, one step, or a sorted list of two or more)
+// for digests and comparisons, and `resets`, always a list, for evaluation.
 export function compilePolicy(policy, strict = false) {
   if (!isRecord(policy)) fail('invalid policy')
   if (strict && !onlyKeys(policy, POLICY_KEYS)) fail('invalid policy')
@@ -89,19 +105,20 @@ export function compilePolicy(policy, strict = false) {
     if (!onlyKeys(rule, RULE_KEYS)) fail('unknown rule field')
     const id = own(rule, 'id')
     const before = own(rule, 'before')
-    const reset = own(rule, 'reset')
     const needs = codeList(own(rule, 'require'))
+    const resets = resetList(own(rule, 'reset'))
     if (!isCode(id) || ids.has(id) || !isCode(before) || !needs || needs.includes(before) ||
-        (reset !== undefined && (!isCode(reset) || reset === before || needs.includes(reset))))
+        !resets || resets.includes(before) || overlaps(resets, needs))
       fail('invalid rule')
     ids.add(id)
-    const compiled = Object.freeze({id, before, require: Object.freeze(needs), reset})
+    const reset = resets.length > 1 ? resets : resets.length === 1 ? resets[0] : undefined
+    const compiled = Object.freeze({id, before, require: Object.freeze(needs), reset, resets})
     list.push(compiled)
     if (!triggers.has(before)) triggers.set(before, [])
     triggers.get(before).push(compiled)
     steps.add(before)
     for (const step of needs) steps.add(step)
-    if (reset !== undefined) steps.add(reset)
+    for (const step of resets) steps.add(step)
   }
   if (strict && !isCode(scope)) fail('invalid stream')
   return {scope, complete, version, rules: list, triggers, steps}

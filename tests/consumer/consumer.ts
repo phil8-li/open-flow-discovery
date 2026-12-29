@@ -8,7 +8,7 @@ import {
 import type {
   ActivityEvent, AppendOptions, AppendResult, AsyncIdentityAnswer, AsyncIdentityIndex, CancelSignal, Check, DurableFlow,
   Event, FlowAnalysis, FlowErrorCode, FlowStore, FlowStoreWriteContext, IdentityEntry, IdentityIndex, IdentityRecord, Key,
-  PolicyComparison, Report, Resumed, Rollback, SeqRange, Snapshot, SnapshotV1,
+  PolicyComparison, Report, Resumed, Rollback, RuleState, SeqRange, Snapshot, SnapshotV1,
   WindowCheck, WindowPolicy, WindowReport,
 } from 'open-flow-discovery'
 import {inspectWindow as inspectInBrowser} from 'open-flow-discovery/browser'
@@ -61,6 +61,15 @@ const digest: string = policyDigest(policy)
 const text: string = encodeReport(report, {maxOutputBytes: LIMITS.maxOutputBytes, space: 2})
 const size: number = encodedLength(report, {space: 2})
 const ceiling: 1048576 = LIMITS.maxInputBytes
+const newLimits: [67108864, 1000000, 1000000, 100000, 65536, 10000, 67108864] = [
+  LIMITS.maxLogBytes, LIMITS.maxLogEvents, LIMITS.maxHistoryEvents, LIMITS.maxRevisions,
+  LIMITS.maxLineBytes, LIMITS.maxStreams, LIMITS.maxStreamStateBytes,
+]
+const multiPolicy: WindowPolicy = {scope: 'build-7', complete: true,
+  rules: [{id: 'release', before: 'deploy', require: ['test', 'review'], reset: ['change', 'reopen']}]}
+const multiSnapshot: Snapshot = createSnapshot(multiPolicy)
+const multiRuleState: RuleState | undefined = multiSnapshot.rules[0]
+const multiResets: readonly (RuleState['reset'])[] | undefined = multiRuleState?.resets
 const schemaVersion: unknown[] = [schema.properties.snapshotVersion, schemaV1.properties.snapshotVersion]
 
 // FL-09: a host store with synchronous methods, the memory store and the file store all fit.
@@ -137,7 +146,13 @@ try {
 } catch (error) {
   if (error instanceof FlowError) {
     const code: FlowErrorCode = error.code
-    void code
+    const line: number | undefined = error.line
+    const newCodes: FlowErrorCode[] = [
+      'ERR_MALFORMED_LOG', 'ERR_INVALID_RECORD', 'ERR_INVALID_TIMESTAMP', 'ERR_UNKNOWN_COLUMN',
+      'ERR_OBJECT_TYPE', 'ERR_LIFECYCLE', 'ERR_CONFLICTING_ORDER', 'ERR_UNKNOWN_PRESET',
+      'ERR_LOG_LIMIT', 'ERR_HISTORY_LIMIT', 'ERR_LINE_LIMIT', 'ERR_CHECKPOINT_MISMATCH',
+    ]
+    void [code, line, newCodes]
   }
 }
 
@@ -165,6 +180,11 @@ inspectWindow(events, policy, {maxIdentityEntries: 1})
 openFlow({policy, store: hostStore, identityIndex: index, asyncIdentityIndex: asyncIndex})
 // @ts-expect-error AsyncIdentityIndex requires both getMany and commit
 openFlow({policy, store: hostStore, asyncIdentityIndex: {getMany: async () => []}})
+// @ts-expect-error reset cannot be null
+const badResetNull: WindowPolicy = {scope: 's', complete: true, rules: [{id: 'r', before: 'b', require: ['a'], reset: null}]}
+// @ts-expect-error reset list must contain strings
+const badResetNum: WindowPolicy = {scope: 's', complete: true, rules: [{id: 'r', before: 'b', require: ['a'], reset: [1]}]}
 
-void [first, kinds, hidden, status, pending, version, constant, digest, text, size, ceiling, schemaVersion, wrong, v3,
-  doubted, lost, migrate, stores, run, runAsync, concurrentCode, waiting, labels, flipped, replayFrom, same, unpaired, half, unversionedDigest]
+void [first, kinds, hidden, status, pending, version, constant, digest, text, size, ceiling, newLimits, multiResets,
+  schemaVersion, wrong, v3, doubted, lost, migrate, stores, run, runAsync, concurrentCode, waiting, labels, flipped,
+  replayFrom, same, unpaired, half, unversionedDigest, badResetNull, badResetNum]
