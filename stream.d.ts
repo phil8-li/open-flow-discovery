@@ -16,6 +16,11 @@ export type StreamWriter = {
   write(text: string): void | Promise<void>
 }
 
+/** Input, output and checkpoint must refer to distinct files. File output is renamed on success.
+ * File streams are checked by path and descriptor. Resume verifies the recorded tail and copies only
+ * the checkpointed prefix of unfinished output. Completed output must also match the exact size.
+ * Keep the adjacent .partial file for unfinished checkpoints. Each chunk stages at most
+ * 16 MiB of check output. A larger chunk fails with ERR_OUTPUT_LIMIT. */
 export type StreamOptions = {
   input: string | AsyncIterable<Uint8Array>
   output: string | StreamWriter

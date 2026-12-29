@@ -50,17 +50,29 @@
   <header class="top">
     <div class="brand">
       <h1>Flow replay</h1>
-      <p>Which review counted for each publish?</p>
+      <p>Drop a CSV here or open a CSV or JSON file.</p>
     </div>
     <div class="source">
       <label for="sample">History</label>
       <select id="sample"></select>
       <button id="open-file" class="button quiet" type="button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-folder-open"/></svg>Open a file</button>
-      <input id="file" type="file" accept="application/json,.json" hidden>
+      <input id="file" type="file" accept="application/json,.json,text/csv,.csv" hidden>
     </div>
   </header>
 
   <main id="main" tabindex="-1">
+    <section id="csv" class="panel" aria-labelledby="csv-title" hidden>
+      <h2 id="csv-title">Check a CSV</h2>
+      <form id="csv-form">
+        <label>Case<select id="csv-case" required></select></label>
+        <label>Activity<select id="csv-activity" required></select></label>
+        <label>Timestamp<select id="csv-timestamp" required></select></label>
+        <label>Preset<select id="csv-preset"></select></label>
+        <button class="button" type="submit">Check rows</button>
+      </form>
+      <div id="csv-result" role="status" tabindex="-1"></div>
+    </section>
+    <div id="replay">
     <section id="summary" class="summary" aria-label="Result summary" aria-live="polite" aria-atomic="true"></section>
 
     <div class="tabs" role="tablist" aria-label="Views" tabindex="-1">
@@ -74,6 +86,7 @@
     <section role="tabpanel" id="view-rules" aria-labelledby="tab-rules" hidden></section>
     <section role="tabpanel" id="view-time" aria-labelledby="tab-time" hidden></section>
     <section role="tabpanel" id="view-recovery" aria-labelledby="tab-recovery" hidden></section>
+    </div>
   </main>
 
   <footer>

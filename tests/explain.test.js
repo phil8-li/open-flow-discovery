@@ -135,6 +135,9 @@ test('causal oracle: 1,000 identity horizons including simultaneous hidden, inco
     const events = [...prefix, ...suffix]
     const truth = causalTruth(events.map(e => ({...e, doubt: e.id < 1000})), policy, missing)
     const {report, snapshot} = flow.resumeInspect(first.snapshot, suffix, policy, {missing})
+    if (missing.length) {
+      for (const item of [...truth.checks, ...truth.rules]) item.exhaustive = false
+    }
     checkAttributions(report, policy, {events, snapshot}, truth, `identity ${round}`)
     for (const item of truth.checks) {
       const cause = item.causes.find(c => c.cause === 'identity-horizon')
@@ -246,10 +249,11 @@ test('explain: partial context and compacted coverage must not claim exhaustive 
   assert.deepEqual(multiNoCtx.checks[0].reset, {step: null, id: 1, seq: null})
   assert.equal(multiNoCtx.checks[0].exhaustive, false)
   assert.deepEqual(multiNoCtx.coverage, {complete: true, missing: [], compacted: null})
-  // Compacted envelope at or below low still leaves the check exhaustive.
+  // Even an earlier compacted gap prevents an exhaustive snapshot explanation.
   const earlyEvents = [null, 'edit', 'review', null, 'deploy'].flatMap((s, i) => s ? [event(s, i)] : [])
   const early = flow.resumeInspect(flow.createSnapshot(policy, {maxRanges: 1}), earlyEvents, policy, {missing: [[0, 0], [3, 3]]})
-  assert.equal(flow.explainReport(early.report, policy, {events: earlyEvents, snapshot: early.snapshot}).checks[0].exhaustive, true)
+  assert.equal(flow.explainReport(early.report, policy, {events: earlyEvents}).checks[0].exhaustive, true)
+  assert.equal(flow.explainReport(early.report, policy, {events: earlyEvents, snapshot: early.snapshot}).checks[0].exhaustive, false)
 })
 
 test('explain: pinned spec examples, tied stale log evidence, and XES/OCEL logs', () => {

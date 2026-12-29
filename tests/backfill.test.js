@@ -87,6 +87,20 @@ function expectedRevision(old, delivery, policy, options = {}) {
   }
   const summary = {events: arrivals, rewoundTo: affected.length ? Math.min(...affected) : null,
     changed: corrections.length, added: added.length, transitions}
+  const changes = []
+  for (const {id: rule, before: trigger, reset} of policy.rules) {
+    const status = r => r.untriggered.includes(rule) ? 'untriggered' :
+      r.undetermined.includes(rule) ? 'undetermined' : 'triggered'
+    const before = status(prior)
+    const after = status(report)
+    if (before === after) continue
+    const last = history.events.findLast(e => e.step === trigger || [reset].flat().includes(e.step))
+    const reason = last && after !== 'undetermined' && !old.events.some(e => e.id === last.id)
+      ? {cause: last.step === trigger ? 'trigger' : 'reset', step: last.step, id: last.id, seq: last.seq}
+      : {cause: 'coverage-changed'}
+    changes.push({rule, before, after, reason})
+  }
+  if (changes.length) summary.pendingChanges = changes
   return {history, report, corrections, added, coverage: {before: old.missing, after: history.missing}, summary}
 }
 

@@ -1,5 +1,6 @@
 // Compatibility with 0.3.0, immutability, prototype safety and the error trust boundary.
 import test from 'node:test'
+import {expectedHistory} from './support/history.js'
 import assert from 'node:assert/strict'
 import {
   FlowError, createSnapshot, discover, encodeReport, encodedLength, inspect, inspectWindow, normalizeRanges,
@@ -93,16 +94,18 @@ function assertSameAsBaseline(actual, expected) {
   }
 }
 
+const baselineReport = (events, policy) => ({...baseline.inspect(events, policy), historyFingerprint: expectedHistory(events)})
+
 test('differential: inspect and discover equal 0.3.0 on random valid and invalid inputs', () => {
   const random = rng(42)
   let compared = 0
   for (let round = 0; round < 20000; round++) {
     const {events, policy, options} = randomInputs(random)
-    assertSameAsBaseline(outcome(() => inspect(events, policy)), outcome(() => baseline.inspect(events, policy)))
+    assertSameAsBaseline(outcome(() => inspect(events, policy)), outcome(() => baselineReport(events, policy)))
     assertSameAsBaseline(outcome(() => discover(events, options)), outcome(() => baseline.discover(events, options)))
     compared += 2
   }
-  for (const {input} of positive) assert.deepEqual(inspect(input.events, input.policy), baseline.inspect(input.events, input.policy))
+  for (const {input} of positive) assert.deepEqual(inspect(input.events, input.policy), baselineReport(input.events, input.policy))
   assert.equal(compared, 40000)
 })
 

@@ -1,5 +1,7 @@
 // Reference evaluator for small valid histories. No implementation imports. Work backwards from
 // each occurrence, never across its nearest reset. The caller supplies unique ids and positions.
+import {expectedHistory} from './history.js'
+
 export const resetsOf = rule => rule.reset === undefined ? [] : [].concat(rule.reset)
 
 export function previous(events, rule, trigger) {
@@ -56,7 +58,7 @@ export function reverseWindow(events, policy, ranges = []) {
     if (changing.length) undetermined.push(rule.id)
     else if (pending) untriggered.push(rule.id)
   }
-  return {complete: policy.complete, checks, untriggered, undetermined, coverage: {missing: ranges}}
+  return {complete: policy.complete, checks, untriggered, undetermined, coverage: {missing: ranges}, historyFingerprint: expectedHistory(events)}
 }
 
 export function asRanges(positions) {

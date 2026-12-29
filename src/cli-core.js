@@ -163,7 +163,7 @@ const needsReview = report =>
   (report.coverage !== undefined && report.coverage.missing.length > 0) ||
   report.checks.some(c => c.status !== 'observed')
 
-const logNeedsReview = report => !report.complete || report.cases.some(c => needsReview(c.report))
+const logNeedsReview = report => !report.complete || !report.cases.length || report.cases.some(c => needsReview(c.report))
 
 const UTF8_DECODER = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true})
 
@@ -221,9 +221,10 @@ function logErrorMessage(format, error) {
   const code = error instanceof FlowError ? error.code : undefined
   if (code === 'ERR_OUTPUT_LIMIT') return MESSAGES.output
   if (code === 'ERR_CHECK_LIMIT') return MESSAGES.checks
-  if (code === 'ERR_UNKNOWN_COLUMN') return MESSAGES.unknownColumn
+  const location = error?.line ? `Invalid ${FORMAT_LABELS[format]} input at line ${error.line}. ` : ''
+  if (code === 'ERR_UNKNOWN_COLUMN') return location + MESSAGES.unknownColumn
   if (code === 'ERR_OBJECT_TYPE') return MESSAGES.objectType
-  if (code === 'ERR_LIFECYCLE') return MESSAGES.lifecycle
+  if (code === 'ERR_LIFECYCLE') return location + MESSAGES.lifecycle
   if (code === 'ERR_INVALID_POLICY' || code === 'ERR_INVALID_RULE' || code === 'ERR_UNKNOWN_RULE_FIELD')
     return MESSAGES.policy
   const label = FORMAT_LABELS[format]
@@ -241,7 +242,7 @@ export function runCli(argv, input, policyText) {
   if (flags.format !== undefined && flags.format !== 'json') {
     try {
       const policy = buildLogPolicy(flags, policyText)
-      const text = decodeStrictUtf8(input, LIMITS.maxLogBytes, 'log limit', 'malformed log')
+      const text = decodeStrictUtf8(input, LIMITS.maxInputBytes, 'log limit', 'malformed log')
       const parseOpts = {}
       if (flags.format === 'csv') {
         if (flags.order !== undefined) parseOpts.order = flags.order

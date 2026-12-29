@@ -2,6 +2,7 @@
 // needs: the last sequence, the latest relevant event per rule, and the missing ranges.
 // FL-08: version 2 adds a bounded memory of accepted ids (src/identity.js) and a bounded summary of
 // old missing ranges (src/compact.js). Version 1 is still read, with an unknown id history.
+import {fingerprint, withHistory} from './history.js'
 import {fail, guard} from './errors.js'
 import {
   compilePolicy, deepFreeze, exactKeys, isCode, isKey, isRecord, isSeq, normalize, onlyKeys, own,
@@ -257,7 +258,7 @@ export function createSnapshot(policy, options) {
   })
 }
 
-export function resumeInspectCompiled(snapshot, events, compiled, digest, options) {
+export function resumeInspectCompiled(snapshot, events, compiled, digest, options, includeHistory = false) {
   const {ranges: declared, maxChecks} = parseOptions(options, RESUME_KEYS)
   const bounds = parseBounds(options ?? {})
   const adapter = own(options ?? {}, 'identityIndex')
@@ -342,8 +343,12 @@ export function resumeInspectCompiled(snapshot, events, compiled, digest, option
   Object.assign(identity, retire(forgotten, all, keep, id => holds.has(id)))
   for (const {id} of identity.entries) holds.add(id)
 
+  // A report can describe the whole history only while its input prefix is intact.
+  // Durable replay must use the original report bytes for checkpoints and state digests.
+  const report = buildReport(compiled, state.latest, kept.ranges, checks, kept.compacted)
+  if (includeHistory && forgotten === null) withHistory(report, fingerprint(all))
   return {
-    report: buildReport(compiled, state.latest, kept.ranges, checks, kept.compacted),
+    report,
     snapshot: dumpSnapshot(compiled, digest, state),
     identity: {
       source: index === null ? 'window' : 'index',
@@ -362,7 +367,7 @@ export function resumeInspect(snapshot, events, policy, options) {
   return guard(() => {
     const compiled = compilePolicy(policy, true)
     const digest = digestOf(compiled)
-    return deepFreeze(resumeInspectCompiled(snapshot, events, compiled, digest, options))
+    return deepFreeze(resumeInspectCompiled(snapshot, events, compiled, digest, options, true))
   })
 }
 

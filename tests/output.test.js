@@ -1,5 +1,6 @@
 // FL-06 bounded output: encodedLength, encodeReport and the CLI limits.
 import test from 'node:test'
+import {expectedHistory} from './support/history.js'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {encodeReport, encodedLength, inspect, inspectWindow, LIMITS} from '../index.js'
@@ -186,7 +187,7 @@ test('CLI: fixtures give their documented exit codes and reports; unknown input 
     const result = runCli([], JSON.stringify(fixture.input))
     assert.equal(result.exitCode, fixture.exit, fixture.name)
     assert.equal(result.stderr, fixture.exit === 1 ? MESSAGES.review + '\n' : '')
-    const expected = Object.hasOwn(fixture.input, 'missing') ? fixture.window
+    const expected = Object.hasOwn(fixture.input, 'missing') ? {...fixture.window, historyFingerprint: expectedHistory(fixture.input.events)}
       : inspect(fixture.input.events, fixture.input.policy)
     assert.equal(result.stdout, pretty(expected), fixture.name)
   }
@@ -196,11 +197,15 @@ test('CLI: fixtures give their documented exit codes and reports; unknown input 
     assert.equal(runCli([], typeof input === 'string' ? input : JSON.stringify(input)).exitCode, 2)
 })
 
-test('CLI: without missing ranges the output is byte-identical to the 0.3 CLI', async () => {
+test('CLI: without missing ranges only the fingerprint extends the 0.3 CLI output', async () => {
   const {inspect: baseline} = await import('./support/baseline-0.3.0.js')
   for (const fixture of positive.filter(f => !Object.hasOwn(f.input, 'missing'))) {
     const result = spawnCli([], Buffer.from(JSON.stringify(fixture.input)))
-    assert.equal(result.stdout, pretty(baseline(fixture.input.events, fixture.input.policy)))
+    const {events, policy} = fixture.input
+    const legacy = baseline(events, policy)
+    assert.equal(result.stdout, pretty({...legacy, historyFingerprint: expectedHistory(events)}))
+    const {historyFingerprint, ...original} = JSON.parse(result.stdout)
+    assert.equal(pretty(original), pretty(legacy))
   }
 })
 

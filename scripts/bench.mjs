@@ -3,6 +3,7 @@
 // (process.resourceUsage().maxRSS) belongs to that scenario alone. Prints one JSON line per scenario.
 //   node scripts/bench.mjs            run all scenarios
 //   node scripts/bench.mjs <name>     run one scenario in this process
+import {verifyStreamRun} from './stream-budget.mjs'
 import {createHash} from 'node:crypto'
 import {spawn, spawnSync} from 'node:child_process'
 import {existsSync, mkdtempSync, openSync, readSync, writeSync, closeSync, readdirSync, rmSync, statSync} from 'node:fs'
@@ -282,6 +283,26 @@ async function runStreamBench({lines, flows, randomIds, checkpointEveryLines}) {
   const checkpoint = join(dir, 'ckpt.jsonl')
   try {
     const inputBytes = writeStreamFixture(input, {lines, flows, randomIds})
+    if (lines === 10000000) {
+      // Isolate the real CLI from fixture generation. Read only the final summary line.
+      const started = performance.now()
+      const child = spawnSync(process.execPath, ['--input-type=module', '-e',
+        "await import('./stream-cli.js'); console.log(process.resourceUsage().maxRSS)",
+        'stream-cli.js', '--preset', 'release-review', '--complete', '--input', input,
+        '--output', output, '--checkpoint', checkpoint, '--checkpoint-every', String(checkpointEveryLines),
+        ...(flows === 1 ? ['--scope', 'bench'] : ['--max-streams', String(flows)])],
+        {cwd: new URL('../', import.meta.url), encoding: 'utf8'})
+      const ms = Math.round(performance.now() - started)
+      if (child.status !== 1 || child.error) throw child.error ?? new Error(child.stderr || 'Expected pending review')
+      const maxRssKiB = Number(child.stdout)
+      const outputBytes = statSync(output).size
+      const tail = Buffer.alloc(1024)
+      const fd = openSync(output, 'r')
+      try { readSync(fd, tail, 0, tail.length, outputBytes - tail.length) } finally { closeSync(fd) }
+      const summary = JSON.parse(tail.toString().trimEnd().split('\n').at(-1))
+      verifyStreamRun(summary, flows, maxRssKiB)
+      return {lines, flows, inputBytes, outputBytes, checks: summary.checks, ms, maxRssKiB}
+    }
     const streamPolicy = flows === 1
       ? {scope: 'bench', complete: true, rules: [presetRule('release-review')]}
       : {complete: true, rules: [presetRule('release-review')]}
@@ -482,11 +503,12 @@ const scenarios = {
 const name = process.argv[2]
 if (name) {
   const result = await scenarios[name]()
-  console.log(JSON.stringify({scenario: name, ...result, maxRssMiB: Math.round(process.resourceUsage().maxRSS / 1024)}))
+  console.log(JSON.stringify({scenario: name, ...result, maxRssMiB: Math.round((result.maxRssKiB ?? process.resourceUsage().maxRSS) / 1024)}))
 } else {
   console.log(JSON.stringify({node: process.version, platform: process.platform, arch: process.arch}))
   for (const scenario of Object.keys(scenarios)) {
     const child = spawnSync(process.execPath, ['--expose-gc', fileURLToPath(import.meta.url), scenario], {encoding: 'utf8'})
     process.stdout.write(child.stdout || child.stderr)
+    if (child.status !== 0) process.exitCode = 1
   }
 }

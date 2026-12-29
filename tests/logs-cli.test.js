@@ -88,7 +88,7 @@ test('CLI log flags: XES --lifecycle and OCEL --object-type', () => {
   assert.deepEqual(needLc, {
     exitCode: 2,
     stdout: '',
-    stderr: 'This XES file has lifecycle values other than complete. Choose with --lifecycle.\n',
+    stderr: 'Invalid XES input at line 4. This XES file has lifecycle values other than complete. Choose with --lifecycle.\n',
   })
 
   const withLc = runCli(['--format', 'xes', '--preset', 'release-review', '--complete', '--lifecycle', 'complete'], xes)
@@ -159,7 +159,7 @@ test('CLI log flags: exact stderr messages, invalid UTF-8, JSON restrictions and
   assert.deepEqual(badCol, {
     exitCode: 2,
     stdout: '',
-    stderr: 'A column was not found or is ambiguous. Set it with --column, for example --column case=NAME.\n',
+    stderr: 'Invalid CSV input at line 1. A column was not found or is ambiguous. Set it with --column, for example --column case=NAME.\n',
   })
   assert(!badCol.stderr.includes('SECRET_COL'))
 

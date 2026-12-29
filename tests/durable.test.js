@@ -10,7 +10,7 @@ import {createMemoryAsyncIdentityIndex, createMemoryStore, createSnapshot, inspe
 import {createFileStore} from '../file-store.js'
 import {sha256} from '../src/sha256.js'
 import {crashStore} from './support/crash-store.js'
-import {batches, makeBatches, policy} from './support/durable-input.js'
+import {batches, legacyCheckpoint, makeBatches, policy} from './support/durable-input.js'
 
 const plain = value => JSON.parse(JSON.stringify(value))
 const checksOf = delivered => [...delivered.keys()].sort((a, b) => a - b).flatMap(n => delivered.get(n).checks)
@@ -1572,8 +1572,10 @@ test('confirmLastInStore, openFlow and createMemoryStore remaining guards: polic
   // 8. stateDigest must still cover snapshot: identical contentDigest, report, and identity at batch 3
   // with different snapshot rule state (signoff vs recheck at batch 2) must refuse retry and next submit.
   {
-    const makeTx = () => {
+    const makeTx = async () => {
       const base = createMemoryStore()
+      const {checkpoint} = await legacyCheckpoint(wsPolicy, ev(1, 'change', 0))
+      await base.checkpoint(wsPolicy.scope, checkpoint)
       let buf = null
       return {
         begin() { buf = [] },
@@ -1586,22 +1588,21 @@ test('confirmLastInStore, openFlow and createMemoryStore remaining guards: polic
         checkpoint: (s, t, c) => (buf ? undefined : base.checkpoint(s, t, c)),
       }
     }
-    const s = makeTx()
-    const fRetry = await openFlow({policy: wsPolicy, store: s})
-    await fRetry.append([ev(1, 'change', 0)])
-    const fNext = await openFlow({policy: wsPolicy, store: s})
+    const s = await makeTx()
+    const fRetry = await openFlow({policy: wsPolicy, store: s, maxIdentityEntries: 4})
+    const fNext = await openFlow({policy: wsPolicy, store: s, maxIdentityEntries: 4})
     for (const f of [fRetry, fNext]) {
       s.begin()
-      await f.append([ev(2, 'signoff', 1)])
-      await f.append([ev(3, 'note', 2)])
+      await f.append([ev(2, 'signoff', 2)])
+      await f.append([ev(3, 'note', 3)])
       s.rollback()
     }
-    const w = await openFlow({policy: wsPolicy, store: s})
-    await w.append([ev(2, 'recheck', 1)])
-    const committed = await w.append([ev(3, 'note', 2)])
+    const w = await openFlow({policy: wsPolicy, store: s, maxIdentityEntries: 4})
+    await w.append([ev(2, 'recheck', 2)])
+    const committed = await w.append([ev(3, 'note', 3)])
     assert.deepEqual(plain(committed.report), plain(fRetry.last.report))
     assert.deepEqual(plain(committed.identity), plain(fRetry.last.identity))
-    await assert.rejects(fRetry.append([ev(3, 'note', 2)]), {code: 'ERR_CONCURRENT_WRITE'})
-    await assert.rejects(fNext.append([ev(4, 'submit', 3)]), {code: 'ERR_CONCURRENT_WRITE'})
+    await assert.rejects(fRetry.append([ev(3, 'note', 3)]), {code: 'ERR_CONCURRENT_WRITE'})
+    await assert.rejects(fNext.append([ev(4, 'submit', 4)]), {code: 'ERR_CONCURRENT_WRITE'})
   }
 })

@@ -105,7 +105,6 @@ function findChrome(explicit) {
     'google-chrome-stable',
     'chromium',
     'chromium-browser',
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   ]
   for (const cmd of candidates) {
     const probe = spawnSync(cmd, ['--version'], {encoding: 'utf8', timeout: 5000})
