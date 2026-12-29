@@ -26,7 +26,8 @@ const EXPECTED_FILES = ['CHANGELOG.md', 'LICENSE', 'README.md', 'browser.d.ts', 
   'src/csv.js', 'src/durable.js', 'src/encode.js', 'src/engine.js', 'src/errors.js', 'src/file-store.js',
   'src/identity.js', 'src/input.js', 'src/inspect.js', 'src/json-lines.js', 'src/limits.js', 'src/log.js',
   'src/ocel.js', 'src/policies.js', 'src/presets.js', 'src/process.js', 'src/ranges.js', 'src/sha256.js',
-  'src/snapshot.js', 'src/time.js', 'src/window.js', 'src/xes.js']
+  'src/snapshot.js', 'src/stream.js', 'src/time.js', 'src/window.js', 'src/xes.js', 'stream-cli.js', 'stream.d.ts',
+  'stream.js']
 // Absolute paths, file URLs and private hosts must not ship.
 const FORBIDDEN = [/\/Users\//, /\/home\//, /[A-Z]:\\/, /file:\/\//, /airlock/i, /corp\.google/i, /googleplex/i]
 
@@ -111,8 +112,13 @@ try {
   run(process.execPath, [cli], app, 1, readFileSync(join(installed, 'example.json')))
   run(process.execPath, [cli, '--max-output-bytes=64'], app, 2, readFileSync(join(installed, 'example.json')))
   run(process.execPath, [cli], app, 2, 'not json')
-  if (process.platform !== 'win32')
+  const streamCli = join(installed, 'stream-cli.js')
+  const sampleJsonl = '{"id":1,"stream":"s","step":"review","seq":0}\n{"id":2,"stream":"s","step":"publish","seq":1}\n'
+  run(process.execPath, [streamCli, '--preset', 'release-review', '--scope', 's', '--complete'], app, 0, sampleJsonl)
+  if (process.platform !== 'win32') {
     run(join(app, 'node_modules', '.bin', 'flow-check'), [], app, 1, readFileSync(join(installed, 'example.json')))
+    run(join(app, 'node_modules', '.bin', 'flow-check-stream'), ['--preset', 'release-review', '--scope', 's', '--complete'], app, 0, sampleJsonl)
+  }
   console.log('installed CLI ok')
 
   // 4. The schema subpath exports resolve.
@@ -125,9 +131,17 @@ try {
   writeFileSync(join(app, 'entries.mjs'), `import * as core from 'open-flow-discovery'
 import * as browser from 'open-flow-discovery/browser'
 import {createFileStore} from 'open-flow-discovery/file-store'
+import {streamInspect} from 'open-flow-discovery/stream'
 import {mkdtempSync, rmSync} from 'node:fs'
 import {join} from 'node:path'
-if (Object.keys(core).join() !== Object.keys(browser).join() || 'createFileStore' in core) process.exit(3)
+if (Object.keys(core).join() !== Object.keys(browser).join() || 'createFileStore' in core || 'streamInspect' in core) process.exit(3)
+const out = []
+const streamed = await streamInspect({
+  input: (async function* () { yield Buffer.from('{"id":1,"stream":"s","step":"review","seq":0}\\n{"id":2,"stream":"s","step":"publish","seq":1}\\n') })(),
+  output: {write(t) { out.push(t) }},
+  policy: {scope: 's', complete: true, rules: [core.presetRule('release-review')]},
+})
+if (streamed.summary.checks.observed !== 1 || !out.join('').includes('"type":"summary"')) process.exit(6)
 const directory = mkdtempSync(join(import.meta.dirname, 'store-'))
 const store = createFileStore(directory)
 const policy = {scope: 's', complete: true, rules: [{id: 'r', before: 'ship', require: ['check']}]}

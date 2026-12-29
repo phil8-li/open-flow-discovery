@@ -16,6 +16,10 @@
       "types": "./file-store.d.ts",
       "default": "./file-store.js"
     },
+    "./stream": {
+      "types": "./stream.d.ts",
+      "default": "./stream.js"
+    },
     "./schema/snapshot-v1.schema.json": "./schema/snapshot-v1.schema.json",
     "./schema/snapshot-v2.schema.json": "./schema/snapshot-v2.schema.json",
     "./package.json": "./package.json"
@@ -36,7 +40,8 @@
   "repository": "github:phil8-li/open-flow-discovery",
   "types": "./index.d.ts",
   "bin": {
-    "flow-check": "cli.js"
+    "flow-check": "cli.js",
+    "flow-check-stream": "stream-cli.js"
   },
   "files": [
     "index.js",
@@ -45,6 +50,9 @@
     "browser.d.ts",
     "file-store.js",
     "file-store.d.ts",
+    "stream.js",
+    "stream.d.ts",
+    "stream-cli.js",
     "src",
     "schema",
     "example.json",

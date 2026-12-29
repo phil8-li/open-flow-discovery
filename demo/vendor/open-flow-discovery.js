@@ -1162,92 +1162,105 @@ function dumpSnapshot(compiled, digest, state) {
     identity: dumpIdentity(state.identity),
   }
 }
+function createSnapshotCompiled(compiled, digest, maxRanges = LIMITS.maxRanges, maxIdentityEntries = LIMITS.defaultIdentityEntries) {
+  return dumpSnapshot(compiled, digest, emptyState(maxRanges, maxIdentityEntries))
+}
+function validateSnapshotCompiled(snapshot, compiled, digest) {
+  return loadSnapshot(snapshot, compiled, digest)
+}
+function snapshotPendingCompiled(snapshot, compiled, digest) {
+  const state = loadSnapshot(snapshot, compiled, digest)
+  return buildReport(compiled, state.latest, state.ranges, [], state.compacted)
+}
 function createSnapshot(policy, options) {
   return guard(() => {
     const compiled = compilePolicy(policy, true)
     if (options !== undefined && (!isRecord(options) || !onlyKeys(options, CREATE_KEYS))) fail('invalid options')
     const {maxIdentityEntries = LIMITS.defaultIdentityEntries, maxRanges = LIMITS.maxRanges} = parseBounds(options ?? {})
-    return deepFreeze(dumpSnapshot(compiled, digestOf(compiled), emptyState(maxRanges, maxIdentityEntries)))
+    return deepFreeze(createSnapshotCompiled(compiled, digestOf(compiled), maxRanges, maxIdentityEntries))
   })
+}
+function resumeInspectCompiled(snapshot, events, compiled, digest, options) {
+  const {ranges: declared, maxChecks} = parseOptions(options, RESUME_KEYS)
+  const bounds = parseBounds(options ?? {})
+  const adapter = own(options ?? {}, 'identityIndex')
+  const index = adapter === undefined ? null : openIndex(adapter, compiled.scope)
+  const state = loadSnapshot(snapshot, compiled, digest)
+  const identity = state.identity
+  const {forgotten} = identity
+  const authoritative = index !== null && consult(index, state)
+  const held = [...state.byId].map(([id, {seq, step}]) => ({id, step, seq})).sort((a, b) => a.seq - b.seq)
+  const onRecord = new Set()
+  const lookup = index === null ? undefined : id => {
+    const record = index.read(id)
+    if (record !== undefined) onRecord.add(id)
+    return record
+  }
+  const trace = normalize(events, compiled.scope, held, lookup)
+  const {lastSeq} = state
+  if (lastSeq !== null)
+    for (const [start, end] of declared)
+      if (start <= lastSeq && !covers(state.ranges, start, Math.min(end, lastSeq)))
+        fail('stale range')
+  const ranges = union(state.ranges, declared)
+  const nextSeq = trace.length === 0 ? null : trace[trace.length - 1].seq
+  const maxRanges = bounds.maxRanges ?? state.maxRanges
+  const kept = compact(ranges, state.compacted, nextSeq, maxRanges)
+  const fresh = []
+  let unverified = 0
+  for (const event of trace) {
+    if (lastSeq !== null && event.seq <= lastSeq) {
+      if (state.byId.has(event.id)) continue
+      const expired = forgotten !== null && event.seq <= forgotten.throughSeq
+      if (expired && onRecord.has(event.id)) continue // an exact retry, proven by the index
+      fail(expired && !authoritative && !provablyNew(forgotten, event.id) ? 'expired event' : 'stale event')
+    }
+    if (contains(ranges, event.seq)) fail('event inside missing range')
+    const verified = authoritative || provablyNew(forgotten, event.id)
+    if (!verified) unverified++
+    fresh.push({...event, verified})
+  }
+  const checks = evaluate(compiled, state.latest, fresh, {window: true, ranges, maxChecks})
+  if (fresh.length) {
+    const {id, step, seq} = fresh[fresh.length - 1]
+    state.lastSeq = seq
+    state.last = {id, step, seq}
+  }
+  state.ranges = kept.ranges
+  state.compacted = kept.compacted
+  state.maxRanges = maxRanges
+  if (index !== null) {
+    const from = identity.indexed === null ? -1 : identity.indexed.seq
+    index.write(held.filter(event => event.seq > from))
+    if (authoritative && lastSeq !== null) {
+      const last = held.find(event => event.seq === lastSeq)
+      if (index.read(last.id)?.seq === lastSeq) identity.indexed = last
+    }
+  }
+  identity.limit = bounds.maxIdentityEntries ?? identity.limit
+  const all = [...held, ...fresh] // held events end at lastSeq, fresh ones start after it
+  const keep = index === null ? identity.limit : Math.max(identity.limit, fresh.length)
+  const holds = new Set([...state.latest.values()].map(ref => ref.id))
+  if (state.last !== null) holds.add(state.last.id)
+  Object.assign(identity, retire(forgotten, all, keep, id => holds.has(id)))
+  for (const {id} of identity.entries) holds.add(id)
+  return {
+    report: buildReport(compiled, state.latest, kept.ranges, checks, kept.compacted),
+    snapshot: dumpSnapshot(compiled, digest, state),
+    identity: {
+      source: index === null ? 'window' : 'index',
+      certain: identity.forgotten === null || authoritative,
+      unverified,
+      held: holds.size,
+      forgotten: identity.forgotten === null ? null : {...identity.forgotten},
+    },
+  }
 }
 function resumeInspect(snapshot, events, policy, options) {
   return guard(() => {
     const compiled = compilePolicy(policy, true)
-    const {ranges: declared, maxChecks} = parseOptions(options, RESUME_KEYS)
-    const bounds = parseBounds(options ?? {})
-    const adapter = own(options ?? {}, 'identityIndex')
-    const index = adapter === undefined ? null : openIndex(adapter, compiled.scope)
     const digest = digestOf(compiled)
-    const state = loadSnapshot(snapshot, compiled, digest)
-    const identity = state.identity
-    const {forgotten} = identity
-    const authoritative = index !== null && consult(index, state)
-    const held = [...state.byId].map(([id, {seq, step}]) => ({id, step, seq})).sort((a, b) => a.seq - b.seq)
-    const onRecord = new Set()
-    const lookup = index === null ? undefined : id => {
-      const record = index.read(id)
-      if (record !== undefined) onRecord.add(id)
-      return record
-    }
-    const trace = normalize(events, compiled.scope, held, lookup)
-    const {lastSeq} = state
-    if (lastSeq !== null)
-      for (const [start, end] of declared)
-        if (start <= lastSeq && !covers(state.ranges, start, Math.min(end, lastSeq)))
-          fail('stale range')
-    const ranges = union(state.ranges, declared)
-    const nextSeq = trace.length === 0 ? null : trace[trace.length - 1].seq
-    const maxRanges = bounds.maxRanges ?? state.maxRanges
-    const kept = compact(ranges, state.compacted, nextSeq, maxRanges)
-    const fresh = []
-    let unverified = 0
-    for (const event of trace) {
-      if (lastSeq !== null && event.seq <= lastSeq) {
-        if (state.byId.has(event.id)) continue
-        const expired = forgotten !== null && event.seq <= forgotten.throughSeq
-        if (expired && onRecord.has(event.id)) continue // an exact retry, proven by the index
-        fail(expired && !authoritative && !provablyNew(forgotten, event.id) ? 'expired event' : 'stale event')
-      }
-      if (contains(ranges, event.seq)) fail('event inside missing range')
-      const verified = authoritative || provablyNew(forgotten, event.id)
-      if (!verified) unverified++
-      fresh.push({...event, verified})
-    }
-    const checks = evaluate(compiled, state.latest, fresh, {window: true, ranges, maxChecks})
-    if (fresh.length) {
-      const {id, step, seq} = fresh[fresh.length - 1]
-      state.lastSeq = seq
-      state.last = {id, step, seq}
-    }
-    state.ranges = kept.ranges
-    state.compacted = kept.compacted
-    state.maxRanges = maxRanges
-    if (index !== null) {
-      const from = identity.indexed === null ? -1 : identity.indexed.seq
-      index.write(held.filter(event => event.seq > from))
-      if (authoritative && lastSeq !== null) {
-        const last = held.find(event => event.seq === lastSeq)
-        if (index.read(last.id)?.seq === lastSeq) identity.indexed = last
-      }
-    }
-    identity.limit = bounds.maxIdentityEntries ?? identity.limit
-    const all = [...held, ...fresh] // held events end at lastSeq, fresh ones start after it
-    const keep = index === null ? identity.limit : Math.max(identity.limit, fresh.length)
-    const holds = new Set([...state.latest.values()].map(ref => ref.id))
-    if (state.last !== null) holds.add(state.last.id)
-    Object.assign(identity, retire(forgotten, all, keep, id => holds.has(id)))
-    for (const {id} of identity.entries) holds.add(id)
-    return deepFreeze({
-      report: buildReport(compiled, state.latest, kept.ranges, checks, kept.compacted),
-      snapshot: dumpSnapshot(compiled, digest, state),
-      identity: {
-        source: index === null ? 'window' : 'index',
-        certain: identity.forgotten === null || authoritative,
-        unverified,
-        held: holds.size,
-        forgotten: identity.forgotten === null ? null : {...identity.forgotten},
-      },
-    })
+    return deepFreeze(resumeInspectCompiled(snapshot, events, compiled, digest, options))
   })
 }
 function consult(index, state) {
@@ -1397,7 +1410,7 @@ function planAsyncBatch(snapshot, events, policy, options, asyncAnswers) {
     })
   })
 }
-return {canonicalPolicy, digestOf, policyDigest, parseBounds, createSnapshot, resumeInspect, collectQueryIds, planAsyncBatch}
+return {canonicalPolicy, digestOf, policyDigest, parseBounds, createSnapshotCompiled, validateSnapshotCompiled, snapshotPendingCompiled, createSnapshot, resumeInspectCompiled, resumeInspect, collectQueryIds, planAsyncBatch}
 })()
 // src/durable.js
 const m12 = (() => {
