@@ -16,7 +16,7 @@ Install the tarball in an empty ESM project. Copy the package-name import exampl
 
 ## Test inventory
 
-`npm test` runs `node --test index.test.js "tests/*.test.js"`: 224 tests.
+`npm test` runs `node --test index.test.js "tests/*.test.js"`: 225 tests.
 
 | File | Tests | Scope |
 | --- | --- | --- |
@@ -36,7 +36,7 @@ Install the tarball in an empty ESM project. Copy the package-name import exampl
 | `tests/logs.test.js` | 13 | 1,200-history brute-force tie permutation oracle, all 4 `order.tied` shapes, 3 presets & `presetRule`, ISO 8601/integer precision intervals, CSV, XES, OCEL 2.0 parsers with 1-based error lines. |
 | `tests/logs-cli.test.js` | 6 | CLI log flags (`--format`, `--preset`, `--policy`, `--complete`, `--column`, `--delimiter`, `--object-type`, `--lifecycle`, `--order`), strict UTF-8, exact stderr messages, `parseFlags([])` 3-key compatibility. |
 | `tests/backfill.test.js` | 8 | 10,000-history (30,000-revision) out-of-order backfill oracle, byte-identical `inspectWindow` parity, range split/resolve at `Number.MAX_SAFE_INTEGER`, atomic rollback, no-op replays, `maxRevisions`/`maxHistoryEvents` limits. |
-| `tests/explain.test.js` | 8 | 1,000-window causal oracle, 1,000-identity-horizon oracle, 1,000-timestamp-tie oracle, 1,000 discover paths, partial context & compacted coverage exhaustiveness, pinned examples, safe quoting, CLI `--explain`. |
+| `tests/explain.test.js` | 9 | 1,000-window causal oracle, 1,000-identity-horizon oracle, 1,000-timestamp-tie oracle, 1,000 discover paths, partial context & compacted coverage exhaustiveness, pinned examples, safe quoting, CLI `--explain`. |
 
 Fixtures: 16 positive cases with hand-computed reports and exit codes (`fixtures/positive/`), 14 negative cases with their error message (`fixtures/negative/`), and 2 golden snapshots in versions 1 and 2, whose digests were computed independently with `shasum -a 256` (`fixtures/snapshots/`). All are synthetic. Fixtures and tests are not packed.
 

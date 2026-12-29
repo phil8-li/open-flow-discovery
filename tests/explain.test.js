@@ -364,3 +364,48 @@ test('CLI --explain wraps JSON, CSV, XES and OCEL reports, preserving stdout rep
     if (isLog) assert.equal(typeof check.trigger.line, 'number')
   }
 })
+
+test('explain: undetermined identity-horizon without snapshot, explainCheck compacted snapshot, and report guards', () => {
+  const policy = {scope: 's', complete: true, rules: [release]}
+  const prefix = [event('note', 0, 1000), event('note', 1, 2000)]
+  const first = flow.resumeInspect(flow.createSnapshot(policy, {maxIdentityEntries: 0}), prefix, policy)
+  // Repro A: unverified trigger without snapshot falls back to pending, never empty causes or "; .".
+  const suffixA = [event('review', 2, 3000), event('deploy', 3, 5)]
+  const resA = flow.resumeInspect(first.snapshot, suffixA, policy)
+  assert.deepEqual(resA.report.undetermined, ['release'])
+  const ruleA = flow.explainReport(resA.report, policy, {events: [...prefix, ...suffixA]}).rules[0]
+  assert.deepEqual(ruleA.causes, [{cause: 'pending'}])
+  assert.deepEqual(ruleA.resolve, [{action: 'add-record', steps: ['deploy'], after: null, before: null}])
+  assert.equal(ruleA.exhaustive, false)
+  assert(!ruleA.sentence.includes('; .') && ruleA.sentence.includes('"deploy"') && ruleA.sentence.includes('5'))
+  // Repro B: unverified reset hiding earlier gap without snapshot also falls back to pending.
+  const suffixB = [event('edit', 4, 5)]
+  const resB = flow.resumeInspect(first.snapshot, suffixB, policy, {missing: [[3, 3]]})
+  assert.deepEqual(resB.report.undetermined, ['release'])
+  const ruleB = flow.explainReport(resB.report, policy, {events: [...prefix, ...suffixB]}).rules[0]
+  assert.deepEqual(ruleB.causes, [{cause: 'pending'}])
+  assert.deepEqual(ruleB.resolve, [{action: 'add-record', steps: ['deploy'], after: {step: 'edit', id: 5, seq: 4}, before: null}])
+  assert.equal(ruleB.exhaustive, false)
+  assert(!ruleB.sentence.includes('; .'))
+  // explainCheck propagates snapshot.coverage.compacted into exhaustiveness.
+  const events = ['review', 'edit', null, 'note', null, 'deploy'].flatMap((s, i) => s ? [event(s, i)] : [])
+  const comp = flow.resumeInspect(flow.createSnapshot(policy, {maxRanges: 1}), events, policy, {missing: [[2, 2], [4, 4]]})
+  const chk = flow.explainCheck(comp.report.checks[0], policy, {events, snapshot: comp.snapshot, missing: comp.report.coverage.missing})
+  assert.equal(chk.exhaustive, false)
+  // Caller-supplied missing omitting check.hidden leaves exhaustive false.
+  const win = flow.inspectWindow(events, policy, {missing: [[2, 2], [4, 4]]})
+  const omitted = flow.explainCheck(win.checks[0], policy, {events, missing: []})
+  assert.equal(omitted.exhaustive, false)
+  assert.deepEqual(omitted.causes[1], {cause: 'missing-range', ranges: [[4, 4]]})
+  // Consistency guards on invalid reports.
+  assert.throws(() => flow.explainReport({complete: true, checks: [], untriggered: [], undetermined: [], coverage: {}}, policy),
+    {message: 'invalid report'})
+  assert.throws(() => flow.explainReport({complete: true, checks: [], untriggered: ['release'], undetermined: ['release'], coverage: {missing: []}}, policy),
+    {message: 'invalid report'})
+  const log = flow.parseCsv('case,activity,timestamp\ns,publish,1\n')
+  const lp = {rules: [flow.presetRule('release-review')], complete: true}
+  assert.throws(() => flow.explainLog({cases: [{stream: 's', report: {complete: true, checks: [], untriggered: [], undetermined: ['release-review'], coverage: {missing: []}}}]}, log, lp),
+    {message: 'invalid report'})
+  assert.throws(() => flow.explainCheck(comp.report.checks[0], policy, {snapshot: {...comp.snapshot, coverage: null}}),
+    {message: 'invalid snapshot'})
+})

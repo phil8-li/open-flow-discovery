@@ -117,22 +117,22 @@ function readKeyArray(value, err) {
   return out
 }
 
-function readCompactedSummary(value) {
+function readCompactedSummary(value, err = 'invalid report') {
   if (value === undefined || value === null) return null
-  if (!isRecord(value)) fail('invalid report')
+  if (!isRecord(value)) fail(err)
   const precisionLoss = own(value, 'precisionLoss')
   const width = own(value, 'width')
   const raw = own(value, 'envelopes')
-  if (precisionLoss !== true || !isSeq(width) || width < 1 || !Array.isArray(raw)) fail('invalid report')
+  if (precisionLoss !== true || !isSeq(width) || width < 1 || !Array.isArray(raw)) fail(err)
   const envelopes = []
   for (let i = 0; i < raw.length; i++) {
     const env = own(raw, i)
-    if (!isRecord(env)) fail('invalid report')
+    if (!isRecord(env)) fail(err)
     const start = own(env, 'start')
     const end = own(env, 'end')
     const ranges = own(env, 'ranges')
     const sequences = own(env, 'sequences')
-    if (!isSeq(start) || !isSeq(end) || start > end || !isSeq(ranges) || !isSeq(sequences)) fail('invalid report')
+    if (!isSeq(start) || !isSeq(end) || start > end || !isSeq(ranges) || !isSeq(sequences)) fail(err)
     envelopes.push({start: start + 0, end: end + 0, ranges: ranges + 0, sequences: sequences + 0})
   }
   return {precisionLoss: true, width: width + 0, envelopes}
@@ -291,7 +291,11 @@ function indexSnapshot(snapshot, compiled) {
     const normId = typeof id === 'number' ? id + 0 : id
     if (!byId.has(normId)) byId.set(normId, {step, id: normId, seq: seq + 0})
   }
+  let compacted = null
   if (version === 2) {
+    const rawCoverage = own(snapshot, 'coverage')
+    if (!isRecord(rawCoverage)) fail('invalid snapshot')
+    compacted = readCompactedSummary(own(rawCoverage, 'compacted'), 'invalid snapshot')
     const rawIdentity = own(snapshot, 'identity')
     if (!isRecord(rawIdentity)) fail('invalid snapshot')
     const rawEntries = own(rawIdentity, 'entries')
@@ -307,7 +311,7 @@ function indexSnapshot(snapshot, compiled) {
       if (!byId.has(normId)) byId.set(normId, {step, id: normId, seq: seq + 0})
     }
   }
-  return {byId, verifiedById, byRule}
+  return {byId, verifiedById, byRule, compacted}
 }
 
 function indexEvents(rawEvents, scope, allowTies, includeLine) {
@@ -515,7 +519,10 @@ function buildCheckExplanation(check, rule, complete, ctx) {
     let ranges
     if (hasMissing && events !== null && low !== null && trigger.seq !== null) {
       ranges = clipRanges(missing, low + 1, trigger.seq - 1)
-      if (!ranges.length) ranges = [[check.hidden[0], check.hidden[1]]]
+      if (!ranges.length) {
+        ranges = [[check.hidden[0], check.hidden[1]]]
+        exhaustive = false
+      }
       if (hasCompactedAbove(compacted, low)) exhaustive = false
     } else {
       ranges = [[check.hidden[0], check.hidden[1]]]
@@ -606,7 +613,8 @@ function buildRuleExplanation(rule, status, ctx) {
     }
     const causes = []
     const resolve = []
-    if (status === 'undetermined' && kt >= 0 && kr === kt) {
+    if (status === 'undetermined') {
+      if (!(kt >= 0 && kr === kt)) fail('invalid report')
       const trigger = trigGroup.length === 1
         ? makeRef(trigGroup[0].step, trigGroup[0].id, trigGroup[0].seq, trigGroup[0].line)
         : null
@@ -729,6 +737,12 @@ function buildRuleExplanation(rule, status, ctx) {
         resolve.push({action: 'verify-ids', ids: [trigger.id]})
       }
     }
+    if (!causes.length) {
+      if (snap !== null) fail('invalid report')
+      causes.push({cause: 'pending'})
+      resolve.push({action: 'add-record', steps: [rule.before], after: reset, before: null})
+      exhaustive = false
+    }
   } else {
     if (trigger === null) causes.push({cause: 'no-trigger', step: rule.before})
     else if (reset === null) fail('invalid report')
@@ -761,20 +775,21 @@ function explainCaseReport(rawReport, compiled, ruleById, ctx) {
   const untriggeredSet = new Set(untriggered)
   const undeterminedSet = new Set(undetermined)
   for (const id of untriggeredSet) if (!ruleById.has(id)) fail('invalid report')
-  for (const id of undeterminedSet) if (!ruleById.has(id)) fail('invalid report')
+  for (const id of undeterminedSet) if (!ruleById.has(id) || untriggeredSet.has(id)) fail('invalid report')
 
   let missing = ctx.missing
   let hasMissing = ctx.hasMissing
-  let compacted = null
+  let compacted = ctx.compacted
   const rawCoverage = own(rawReport, 'coverage')
   if (rawCoverage !== undefined) {
-    if (!isRecord(rawCoverage)) fail('invalid report')
+    if (!isRecord(rawCoverage) || own(rawCoverage, 'missing') === undefined) fail('invalid report')
     const reportMissing = parseRanges(own(rawCoverage, 'missing'))
     if (!hasMissing) {
       missing = reportMissing
       hasMissing = true
     }
-    compacted = readCompactedSummary(own(rawCoverage, 'compacted'))
+    const reportCompacted = readCompactedSummary(own(rawCoverage, 'compacted'))
+    compacted = reportCompacted ?? ctx.compacted
   } else if (!hasMissing) {
     missing = []
     hasMissing = true
@@ -824,7 +839,7 @@ function parseContext(context, compiled) {
   const snap = rawSnapshot === undefined ? null : indexSnapshot(rawSnapshot, compiled)
   const hasMissing = rawMissing !== undefined
   const missing = hasMissing ? parseRanges(rawMissing) : []
-  return {events, snap, missing, hasMissing, compacted: null}
+  return {events, snap, missing, hasMissing, compacted: snap === null ? null : snap.compacted}
 }
 
 export function explainCheck(check, policy, context) {
