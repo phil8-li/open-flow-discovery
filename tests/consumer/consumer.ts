@@ -1,13 +1,13 @@
 // Strict NodeNext consumer of the packed package. Copied into a clean temporary project by
 // scripts/consumer-check.mjs and type-checked there with tsc -p tsconfig.json (no emit).
 import {
-  FlowError, LIMITS, SNAPSHOT_VERSION, analyzeFlow, comparePolicies, createMemoryAsyncIdentityIndex, createMemoryStore,
+  FlowError, LIMITS, SNAPSHOT_VERSION, analyzeFlow, backfillInspect, comparePolicies, createFlowHistory, createMemoryAsyncIdentityIndex, createMemoryStore,
   createSnapshot, discover, encodeReport, encodedLength, inspect, inspectWindow, normalizeRanges, openFlow, policyDigest,
   resumeInspect, rollbackTo,
 } from 'open-flow-discovery'
 import type {
-  ActivityEvent, AppendOptions, AppendResult, AsyncIdentityAnswer, AsyncIdentityIndex, CancelSignal, Check, DurableFlow,
-  Event, FlowAnalysis, FlowErrorCode, FlowStore, FlowStoreWriteContext, IdentityEntry, IdentityIndex, IdentityRecord, Key,
+  ActivityEvent, AppendOptions, AppendResult, AsyncIdentityAnswer, AsyncIdentityIndex, BackfillHistory, BackfillResult, BackfillRevision, CancelSignal, Check, DurableFlow,
+  Event, FlowAnalysis, FlowErrorCode, FlowHistory, FlowStore, FlowStoreWriteContext, IdentityEntry, IdentityIndex, IdentityRecord, Key,
   PolicyComparison, Report, Resumed, Rollback, RuleState, SeqRange, Snapshot, SnapshotV1,
   WindowCheck, WindowPolicy, WindowReport,
 } from 'open-flow-discovery'
@@ -141,6 +141,16 @@ const back: Rollback = rollbackTo(policy, [snapshot])
 const replayFrom: number | null = back.replayFrom
 const same: WindowReport = inspectInBrowser(events, policy)
 
+// Backfill
+const flowHistory: FlowHistory = createFlowHistory(policy, {checkpointEvery: 64})
+const rev0: BackfillRevision = flowHistory.revision(0)
+const rev1: BackfillRevision = flowHistory.add(events, {missing: [[4, 5]], resolved: undefined})
+const revCount: number = flowHistory.revisions
+const revCov: readonly SeqRange[] = flowHistory.coverage
+const seedHistory: BackfillHistory = {events, missing: [[4, 5]]}
+const pureBackfill: BackfillResult = backfillInspect(seedHistory, [{id: 99, stream: 'build-7', step: 'review', seq: 4}], policy, {resolved: [[5, 5]]})
+const rewound: number | null = pureBackfill.summary.rewoundTo
+
 try {
   encodeReport(report, {maxOutputBytes: 1})
 } catch (error) {
@@ -184,7 +194,9 @@ openFlow({policy, store: hostStore, asyncIdentityIndex: {getMany: async () => []
 const badResetNull: WindowPolicy = {scope: 's', complete: true, rules: [{id: 'r', before: 'b', require: ['a'], reset: null}]}
 // @ts-expect-error reset list must contain strings
 const badResetNum: WindowPolicy = {scope: 's', complete: true, rules: [{id: 'r', before: 'b', require: ['a'], reset: [1]}]}
+// @ts-expect-error backfill history cannot be a snapshot
+backfillInspect(snapshot, [], policy)
 
 void [first, kinds, hidden, status, pending, version, constant, digest, text, size, ceiling, newLimits, multiResets,
   schemaVersion, wrong, v3, doubted, lost, migrate, stores, run, runAsync, concurrentCode, waiting, labels, flipped,
-  replayFrom, same, unpaired, half, unversionedDigest, badResetNull, badResetNum]
+  replayFrom, same, rev0, rev1, revCount, revCov, rewound, unpaired, half, unversionedDigest, badResetNull, badResetNum]
