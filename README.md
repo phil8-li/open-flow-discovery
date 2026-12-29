@@ -118,6 +118,8 @@ const {time, rework, handoffs} = analyzeFlow([
 
 With one timestamp per event, `time.status` is `abstained` and the durations are null. When an event is missing or has no end, `time.waiting` is null. Waiting is never guessed.
 
+`rework.total` counts certain returns to a step after another activity. Any earlier missing range can hide an unfinished start of that step, even before the first visible occurrence. Such a return counts toward `rework.possible` even without timestamps. A gap only after the return does not change its classification.
+
 ### In a browser
 
 `import {inspectWindow} from 'open-flow-discovery/browser'` has the same functions. No module behind it uses Node.js.

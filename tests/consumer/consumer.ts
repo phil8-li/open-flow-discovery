@@ -117,6 +117,9 @@ const activities: ActivityEvent[] = [
 ]
 const analysis: FlowAnalysis = analyzeFlow(activities, {scope: 'build-7', complete: true, expected: ['review', 'test']})
 const waiting: number | null = analysis.time.waiting
+const repeated = analyzeFlow(['a', 'b', 'a'].map((step, i) => ({id: i + 1, stream: 's', seq: i + 1, step})),
+  {scope: 's', complete: true, missing: [[0, 0]]})
+const possible: number = repeated.rework.possible // 1, since the gap could hide an unfinished start of a
 const labels: 'hypothesis'[] = analysis.hypotheses.map(h => h.label)
 
 // FL-12

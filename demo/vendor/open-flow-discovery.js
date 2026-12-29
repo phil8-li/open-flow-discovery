@@ -2003,7 +2003,7 @@ return {openFlow, createMemoryStore}
 const m13 = (() => {
 const {fail, guard} = m0
 const {codeList, deepFreeze, isCode, isKey, isObject, isSeq, normalize, onlyKeys, own} = m2
-const {anyAfter, latestWithin, parseRanges} = m3
+const {latestWithin, parseRanges} = m3
 const OPTION_KEYS = new Set(['scope', 'complete', 'expected', 'missing', 'maxWitnesses'])
 const TIMING = ['startedAt', 'endedAt', 'phase', 'at', 'work']
 const MAX_WITNESSES = 100
@@ -2102,7 +2102,7 @@ function analyzeFlow(events, options) {
     const some = list => list.slice(0, maxWitnesses)
     const pair = ({from, to}) => ({from: from.ref, to: to.ref})
     const handoffs = measureHandoffs(moves, some, pair)
-    const rework = measureRework(units, moves, hides, seq => !complete || anyAfter(ranges, seq), some)
+    const rework = measureRework(units, moves, hides, some)
     const time = measureTime(units, tally, complete, ranges, some)
     const {hypotheses, abstained} = correlate(moves, rework.returns, time.waits, some, pair)
     return deepFreeze({
@@ -2193,14 +2193,8 @@ function measureSkipped(units, expected, hides, limit) {
   return {status: 'measured', reason: null, of, steps}
 }
 const BETWEEN = 8
-function measureRework(units, moves, hides, hidesAfter, some) {
+function measureRework(units, moves, hides, some) {
   const known = new Map() // per step: the latest activity, and how far the earlier ones reach
-  const lastUnpairedEnd = new Map() // per step: highest unit index of an unpaired end event
-  const provenPrefix = new Int32Array(units.length + 1)
-  units.forEach((unit, i) => {
-    if (unit.unpairedEnd) lastUnpairedEnd.set(unit.step, i)
-    provenPrefix[i + 1] = provenPrefix[i] + (unit.unpairedEnd ? 0 : 1)
-  })
   const steps = new Map()
   const returns = new Set()
   let possible = 0
@@ -2213,12 +2207,8 @@ function measureRework(units, moves, hides, hidesAfter, some) {
     const {at} = before
     const earlier = units[at]
     const unstarted = unit.uncertainStart || (unit.start === undefined && (unit.end !== undefined || before.end >= 0))
-    const hiddenOverlap =
-      (hides(-1, unit.seq) && (earliest !== undefined || (lastUnpairedEnd.get(unit.step) ?? -1) > i || hidesAfter(unit.seq))) ||
-      (at < i - 1 && hides(units[i - 1].seq, unit.seq))
     if (at < i - 1) {
-      const betweenProven = !hides(-1, earlier.seq) || provenPrefix[i] - provenPrefix[at + 1] > 0
-      if (before.open || unstarted || hiddenOverlap || !betweenProven) possible++
+      if (before.open || unstarted || hides(-1, unit.seq)) possible++
       else {
         returns.add(unit)
         if (!steps.has(unit.step)) steps.set(unit.step, [])

@@ -455,8 +455,9 @@ export type FlowAnalysis = Readonly<{
     }>[]
   }>
   rework: Readonly<Measured & {
+    /** Certain returns after another step. Only these have witnesses in steps. */
     total: number
-    /** The same step again, but with missing events in between or before the first one ended. */
+    /** Uncertain repeats, including untimed returns after a gap that could hide unfinished work. */
     possible: number
     steps: readonly Readonly<{
       step: string; count: number
