@@ -1,6 +1,6 @@
 # Open Flow Discovery
 
-Check event prerequisites at each occurrence, with revision resets and explicit coverage.
+Open Flow Discovery checks an event log against rules you write; it does not discover a process or work out the rules for you.
 
 Release engineering teams need to know which test and review preceded each deployment. A warehouse needs to know whether every reseal followed a fresh scan and weighing.
 
@@ -20,7 +20,29 @@ node example.mjs
 npm pack
 ~~~
 
-Install the resulting tarball in a separate ESM project with npm install /absolute/path/to/open-flow-discovery-0.6.1.tgz. Import using the package name. No npm registry availability is implied. In the repository, `node scripts/consumer-check.mjs --tsc <path to tsc>` does this in a temporary project, then runs the example below, the CLI and a strict TypeScript check from there.
+Install the resulting tarball in a separate empty directory with `npm install /absolute/path/to/open-flow-discovery-0.6.1.tgz`, save the snippet below as `first.mjs`, and run `node first.mjs`. No npm registry availability is implied. In the repository, `node scripts/consumer-check.mjs --tsc <path to tsc>` does this in a temporary project, checks the output below, then runs the longer example, the CLI and a strict TypeScript check from there.
+
+~~~js
+import {inspect} from 'open-flow-discovery'
+const events = [
+  {stream: 'doc', id: 1, step: 'review', seq: 0},
+  {stream: 'doc', id: 2, step: 'edit', seq: 1},
+  {stream: 'doc', id: 3, step: 'publish', seq: 2},
+]
+const policy = {
+  scope: 'doc',
+  complete: true,
+  rules: [{id: 'publish-check', before: 'publish', require: ['review'], reset: ['edit', 'reopen']}],
+}
+const {checks} = inspect(events, policy)
+console.log(JSON.stringify(checks.map(c => ({rule: c.rule, status: c.status, missing: c.missing, reset: c.reset}))))
+~~~
+
+~~~text
+[{"rule":"publish-check","status":"gap","missing":["review"],"reset":2}]
+~~~
+
+Windows with missing sequences, incremental snapshots and output budgets:
 
 ~~~js
 import {inspect, inspectWindow, createSnapshot, resumeInspect, encodeReport} from 'open-flow-discovery'
@@ -51,7 +73,7 @@ discover(events, options) compares a linear path. inspect(events, policy) sorts 
 | Function | Purpose | Ticket |
 | --- | --- | --- |
 | `discover(events, options)` | Compare a linear path with an expected order. Unchanged. | FL-04 |
-| `inspect(events, policy)` | Check every trigger against earlier evidence in its cycle. Unchanged output. | FL-01 to FL-04 |
+| `inspect(events, policy)` | Check every trigger against earlier evidence in its cycle. A rule's `reset` may be one step or a non-empty list of unique steps (order-independent; a single-element list equals that string). Unchanged output. | FL-01 to FL-04 |
 | `inspectWindow(events, policy, {missing, maxChecks})` | inspect with closed ranges `[start, end]` of lost sequence numbers. A check that a lost event could change is `unknown` and names the range in `hidden`. Pending rules split into `untriggered` and `undetermined`. `maxChecks` is 1 to 100,000, as `--max-checks`. | FL-05 |
 | `normalizeRanges(ranges)` | Validate, sort and merge adjacent or overlapping ranges. | FL-05 |
 | `encodeReport(value, {maxOutputBytes, space})`, `encodedLength(value, {space})` | Exact UTF-8 size of `JSON.stringify(value, null, space)`, measured without building the text. Encode only when it fits. | FL-06 |
@@ -133,13 +155,13 @@ flow-check [--max-output-bytes N] [--max-checks N] < input.json
 ~~~
 
 - The input is one JSON object up to 1 MiB with the keys `events`, `policy` and, optionally, `missing`. Other keys are invalid. With `missing`, the CLI runs inspectWindow. Without it, the CLI runs inspect, and the output is byte-identical to 0.3.
-- Exit 0 means all configured rules triggered after their latest resets, with no historical gaps, no unknown checks, no undetermined rules and complete coverage (no missing ranges). Exit 1 means review. Exit 2 means invalid arguments or input, or an exceeded limit.
+- Exit 0 means all configured rules triggered after their latest resets, with no historical gaps, no unknown checks, no undetermined rules and complete coverage (no missing ranges); stderr stays empty. Exit 1 means review: stdout is unchanged JSON and stderr prints one fixed hint line pointing to the report. Exit 2 means invalid arguments or input, or an exceeded limit.
 - `--max-output-bytes` (default 16 MiB, at most 256 MiB) bounds every byte written to stdout, including the final newline. `--max-checks` (default and maximum 100,000) bounds the number of checks. Both apply before any report text exists. When a limit is exceeded, stdout stays empty and stderr names the flag. Flag values are never echoed.
 
 ## Limits
 
-Expected O(n log n + rules + evaluated requirements + r log r) time for n events and r missing ranges, with map lookups, plus output. The evaluation budget is 100,000 requirements per call. At most 10,000 missing ranges per declared list (counted before merging, so 10,001 copies of one range fail), and at most 10,000 exact ranges per batch result and per snapshot; a snapshot summarizes older ones. The CLI input ceiling is 1 MiB and its output budget defaults to 16 MiB. Hosts must validate identifiers. JSON input assumes unique keys. Measured runtimes and memory are in [benchmarks](docs/BENCHMARKS.md); known limits that remain are the [residual risks](docs/ARCHITECTURE.md#residual-risks).
+Expected O(n log n + rules + evaluated requirements + r log r) time for n events and r missing ranges, with map lookups, plus output. The evaluation budget is 100,000 requirements per call (each reset step of a rule after the first counts as one additional evaluation). At most 10,000 missing ranges per declared list (counted before merging, so 10,001 copies of one range fail), and at most 10,000 exact ranges per batch result and per snapshot; a snapshot summarizes older ones. The CLI input ceiling is 1 MiB and its output budget defaults to 16 MiB. Hosts must validate identifiers. JSON input assumes unique keys. Measured runtimes and memory are in [benchmarks](docs/BENCHMARKS.md); known limits that remain are the [residual risks](docs/ARCHITECTURE.md#residual-risks).
 
 ## Start contributing
 
-Read [AGENTS.md](https://github.com/phil8-li/open-flow-discovery/blob/main/AGENTS.md), [about](docs/ABOUT.md), [handoff](docs/HANDOFF.md), [requirements](docs/REQUIREMENTS.md), [architecture](docs/ARCHITECTURE.md), [testing](docs/TESTING.md), [roadmap](docs/ROADMAP.md) and the [changelog](CHANGELOG.md). See the [API](index.d.ts). [MIT](LICENSE). No third-party code is packed: the core uses plain JavaScript, and the CLI and file store use Node.js built-in modules.
+Read [AGENTS.md](https://github.com/phil8-li/open-flow-discovery/blob/main/AGENTS.md), [about](docs/ABOUT.md), [handoff](https://github.com/phil8-li/open-flow-discovery/blob/main/docs/HANDOFF.md), [requirements](docs/REQUIREMENTS.md), [architecture](docs/ARCHITECTURE.md), [testing](docs/TESTING.md), [roadmap](docs/ROADMAP.md) and the [changelog](CHANGELOG.md). See the [API](index.d.ts). [MIT](LICENSE). No third-party code is packed: the core uses plain JavaScript, and the CLI and file store use Node.js built-in modules.

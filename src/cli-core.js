@@ -1,5 +1,5 @@
 // The CLI as a pure function: flags and input bytes in, exit code and output text out.
-// stdout receives either one complete JSON report or nothing at all.
+// stdout receives either one complete JSON report or nothing at all. stderr explains exits 1 and 2.
 import {parseArgs} from 'node:util'
 import {FlowError} from './errors.js'
 import {isRecord, onlyKeys, own} from './input.js'
@@ -13,6 +13,7 @@ const USAGE = 'Usage: flow-check [--max-output-bytes N] [--max-checks N] < input
 export const MESSAGES = Object.freeze({
   usage: USAGE,
   arguments: `Invalid arguments.\n${USAGE}`,
+  review: 'Review needed (exit code 1). The report is on stdout: look at checks, untriggered, undetermined and coverage.',
   invalid: 'Invalid input. Provide a single JSON object up to 1 MiB with events and policy.',
   output: 'Output limit exceeded. No report was written. Raise --max-output-bytes or narrow the input.',
   checks: 'Check limit exceeded. No report was written. Raise --max-checks or narrow the input.',
@@ -69,7 +70,9 @@ export function runCli(argv, input) {
       : inspectLimited(events, policy, flags.maxChecks)
     // The budget covers every byte written to stdout, including the final newline.
     const text = encodeReport(report, {maxOutputBytes: flags.maxOutputBytes - 1, space: 2})
-    return {exitCode: needsReview(report) ? 1 : 0, stdout: text + '\n', stderr: ''}
+    return needsReview(report)
+      ? {exitCode: 1, stdout: text + '\n', stderr: MESSAGES.review + '\n'}
+      : {exitCode: 0, stdout: text + '\n', stderr: ''}
   } catch (error) {
     const code = error instanceof FlowError ? error.code : undefined
     const message = code === 'ERR_OUTPUT_LIMIT' ? MESSAGES.output

@@ -32,20 +32,35 @@ const CODES = new Map([
   ['policy scope mismatch', 'ERR_POLICY_SCOPE'],
   ['no compatible snapshot', 'ERR_NO_COMPATIBLE_SNAPSHOT'],
   ['concurrent write', 'ERR_CONCURRENT_WRITE'],
+  ['malformed log', 'ERR_MALFORMED_LOG'],
+  ['invalid record', 'ERR_INVALID_RECORD'],
+  ['invalid timestamp', 'ERR_INVALID_TIMESTAMP'],
+  ['unknown column', 'ERR_UNKNOWN_COLUMN'],
+  ['object type required', 'ERR_OBJECT_TYPE'],
+  ['lifecycle required', 'ERR_LIFECYCLE'],
+  ['conflicting order', 'ERR_CONFLICTING_ORDER'],
+  ['unknown preset', 'ERR_UNKNOWN_PRESET'],
+  ['log limit', 'ERR_LOG_LIMIT'],
+  ['history limit', 'ERR_HISTORY_LIMIT'],
+  ['line limit', 'ERR_LINE_LIMIT'],
+  ['checkpoint mismatch', 'ERR_CHECKPOINT_MISMATCH'],
 ])
 
+// `line` (optional) is the 1-based input line of the problem. It is a separate number, never part of
+// the message, and the property exists only when the line is known.
 export class FlowError extends Error {
-  constructor(message) {
+  constructor(message, line) {
     const code = CODES.get(message)
     if (code === undefined) throw new TypeError('unregistered error message')
     super(message)
     Object.defineProperty(this, 'code', {value: code, enumerable: true})
+    if (Number.isSafeInteger(line) && line >= 1) Object.defineProperty(this, 'line', {value: line, enumerable: true})
   }
 }
 Object.defineProperty(FlowError.prototype, 'name', {value: 'FlowError'})
 
-export function fail(message) {
-  throw new FlowError(message)
+export function fail(message, line) {
+  throw new FlowError(message, line)
 }
 
 // Run a public entry point. Known failures pass through unchanged; anything else (a throwing getter,

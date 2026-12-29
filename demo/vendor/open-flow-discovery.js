@@ -35,18 +35,31 @@ const CODES = new Map([
   ['policy scope mismatch', 'ERR_POLICY_SCOPE'],
   ['no compatible snapshot', 'ERR_NO_COMPATIBLE_SNAPSHOT'],
   ['concurrent write', 'ERR_CONCURRENT_WRITE'],
+  ['malformed log', 'ERR_MALFORMED_LOG'],
+  ['invalid record', 'ERR_INVALID_RECORD'],
+  ['invalid timestamp', 'ERR_INVALID_TIMESTAMP'],
+  ['unknown column', 'ERR_UNKNOWN_COLUMN'],
+  ['object type required', 'ERR_OBJECT_TYPE'],
+  ['lifecycle required', 'ERR_LIFECYCLE'],
+  ['conflicting order', 'ERR_CONFLICTING_ORDER'],
+  ['unknown preset', 'ERR_UNKNOWN_PRESET'],
+  ['log limit', 'ERR_LOG_LIMIT'],
+  ['history limit', 'ERR_HISTORY_LIMIT'],
+  ['line limit', 'ERR_LINE_LIMIT'],
+  ['checkpoint mismatch', 'ERR_CHECKPOINT_MISMATCH'],
 ])
 class FlowError extends Error {
-  constructor(message) {
+  constructor(message, line) {
     const code = CODES.get(message)
     if (code === undefined) throw new TypeError('unregistered error message')
     super(message)
     Object.defineProperty(this, 'code', {value: code, enumerable: true})
+    if (Number.isSafeInteger(line) && line >= 1) Object.defineProperty(this, 'line', {value: line, enumerable: true})
   }
 }
 Object.defineProperty(FlowError.prototype, 'name', {value: 'FlowError'})
-function fail(message) {
-  throw new FlowError(message)
+function fail(message, line) {
+  throw new FlowError(message, line)
 }
 function guard(run, fallback = 'invalid input') {
   try {
@@ -78,6 +91,13 @@ const LIMITS = Object.freeze({
   maxIdentityEntries: 100000, // highest accepted identity window of a snapshot
   defaultIdentityEntries: 1024, // identity window of a new snapshot
   maxEnvelopes: 64, // coarse envelopes that summarize compacted ranges, per snapshot
+  maxLogBytes: 67108864, // text of one imported log file (64 MiB)
+  maxLogEvents: 1000000, // events of one imported log file
+  maxHistoryEvents: 1000000, // events of one backfill history
+  maxRevisions: 100000, // revisions of one backfill history
+  maxLineBytes: 65536, // one line of a JSON Lines stream (64 KiB)
+  maxStreams: 10000, // streams in one JSON Lines run
+  maxStreamStateBytes: 67108864, // stored snapshot text of all streams in one JSON Lines run (64 MiB)
 })
 const SNAPSHOT_VERSION = 2
 return {LIMITS, SNAPSHOT_VERSION}
@@ -128,6 +148,16 @@ function normalize(events, scope, known = [], lookup = undefined) {
 }
 const POLICY_KEYS = new Set(['scope', 'complete', 'rules', 'version'])
 const RULE_KEYS = new Set(['id', 'before', 'require', 'reset'])
+function resetList(reset) {
+  if (reset === undefined) return Object.freeze([])
+  const list = Array.isArray(reset) ? codeList(reset) : isCode(reset) ? [reset] : null
+  return list && Object.freeze(list.sort())
+}
+function overlaps(a, b) {
+  if (!a.length) return false
+  const known = new Set(b)
+  return a.some(item => known.has(item))
+}
 function compilePolicy(policy, strict = false) {
   if (!isRecord(policy)) fail('invalid policy')
   if (strict && !onlyKeys(policy, POLICY_KEYS)) fail('invalid policy')
@@ -153,19 +183,20 @@ function compilePolicy(policy, strict = false) {
     if (!onlyKeys(rule, RULE_KEYS)) fail('unknown rule field')
     const id = own(rule, 'id')
     const before = own(rule, 'before')
-    const reset = own(rule, 'reset')
     const needs = codeList(own(rule, 'require'))
+    const resets = resetList(own(rule, 'reset'))
     if (!isCode(id) || ids.has(id) || !isCode(before) || !needs || needs.includes(before) ||
-        (reset !== undefined && (!isCode(reset) || reset === before || needs.includes(reset))))
+        !resets || resets.includes(before) || overlaps(resets, needs))
       fail('invalid rule')
     ids.add(id)
-    const compiled = Object.freeze({id, before, require: Object.freeze(needs), reset})
+    const reset = resets.length > 1 ? resets : resets.length === 1 ? resets[0] : undefined
+    const compiled = Object.freeze({id, before, require: Object.freeze(needs), reset, resets})
     list.push(compiled)
     if (!triggers.has(before)) triggers.set(before, [])
     triggers.get(before).push(compiled)
     steps.add(before)
     for (const step of needs) steps.add(step)
-    if (reset !== undefined) steps.add(reset)
+    for (const step of resets) steps.add(step)
   }
   if (strict && !isCode(scope)) fail('invalid stream')
   return {scope, complete, version, rules: list, triggers, steps}
@@ -251,15 +282,23 @@ const m4 = (() => {
 const {fail} = m0
 const {latestWithin, anyAfter} = m3
 const {LIMITS} = m1
+function effectiveReset(rule, latest) {
+  let reset
+  for (const step of rule.resets) {
+    const event = latest.get(step)
+    if (event && (!reset || event.seq > reset.seq)) reset = event
+  }
+  return reset
+}
 function evaluate(compiled, latest, trace, mode) {
   let budget = LIMITS.maxEvaluations
   const checks = []
   for (const event of trace) {
     const rules = compiled.triggers.get(event.step)
     if (rules !== undefined) for (const rule of rules) {
-      budget -= rule.require.length
+      budget -= rule.require.length + Math.max(0, rule.resets.length - 1)
       if (budget < 0) fail('evaluation limit')
-      const reset = rule.reset === undefined ? undefined : latest.get(rule.reset)
+      const reset = effectiveReset(rule, latest)
       const evidence = []
       const missing = []
       let earliest = Infinity
@@ -274,7 +313,7 @@ function evaluate(compiled, latest, trace, mode) {
       const status = !compiled.complete ? 'unknown' : missing.length ? 'gap' : 'observed'
       const check = {rule: rule.id, trigger: event.id, reset: reset?.id ?? null, evidence, missing, status}
       if (mode.window) {
-        const low = rule.reset !== undefined ? (reset ? reset.seq : -1) : missing.length ? -1 : earliest
+        const low = rule.resets.length > 0 ? (reset ? reset.seq : -1) : missing.length ? -1 : earliest
         check.hidden = latestWithin(mode.ranges, low + 1, event.seq - 1)
         if (check.hidden) check.status = 'unknown'
         const doubts = doubtsOf(rule, event, reset, evidence, latest)
@@ -286,14 +325,14 @@ function evaluate(compiled, latest, trace, mode) {
       checks.push(check)
     }
     if (compiled.steps.has(event.step))
-      latest.set(event.step, {id: event.id, seq: event.seq, verified: event.verified !== false})
+      latest.set(event.step, {step: event.step, id: event.id, seq: event.seq, verified: event.verified !== false})
   }
   return checks
 }
 function doubtsOf(rule, event, reset, evidence, latest) {
   const doubts = []
   if (event.verified === false) doubts.push({role: 'trigger', step: rule.before, id: event.id})
-  if (reset?.verified === false) doubts.push({role: 'reset', step: rule.reset, id: reset.id})
+  if (reset?.verified === false) doubts.push({role: 'reset', step: reset.step, id: reset.id})
   for (const {step, id} of evidence)
     if (latest.get(step).verified === false) doubts.push({role: 'evidence', step, id})
   return doubts
@@ -303,17 +342,17 @@ function pending(compiled, latest, ranges) {
   const undetermined = []
   for (const rule of compiled.rules) {
     const trigger = latest.get(rule.before)
-    const reset = rule.reset === undefined ? undefined : latest.get(rule.reset)
+    const reset = effectiveReset(rule, latest)
     if (!trigger || (reset && reset.seq > trigger.seq)) {
       const low = reset?.verified ? reset.seq : -1
       if (anyAfter(ranges, low) || (trigger && !reset.verified)) undetermined.push(rule.id)
       else untriggered.push(rule.id)
-    } else if (trigger.verified === false || (rule.reset !== undefined && anyAfter(ranges, trigger.seq)))
+    } else if (trigger.verified === false || (rule.resets.length > 0 && anyAfter(ranges, trigger.seq)))
       undetermined.push(rule.id)
   }
   return {untriggered, undetermined}
 }
-return {evaluate, pending}
+return {effectiveReset, evaluate, pending}
 })()
 // src/inspect.js
 const m5 = (() => {
@@ -936,7 +975,7 @@ const {compilePolicy, deepFreeze, exactKeys, isCode, isKey, isRecord, isSeq, nor
 const {contains, covers, union} = m3
 const {compact, readCompacted} = m8
 const {dumpIdentity, emptyIdentity, openIndex, provablyNew, readIdentity, retire, unknownHistory, validLimit,} = m9
-const {evaluate} = m4
+const {effectiveReset, evaluate} = m4
 const {buildReport, parseOptions} = m6
 const {LIMITS, SNAPSHOT_VERSION} = m1
 const {sha256} = m10
@@ -949,6 +988,7 @@ const KEYS = new Map([
     coverage: new Set(['limit', 'missing', 'compacted'])}],
 ])
 const RULE_STATE_KEYS = new Set(['rule', 'trigger', 'reset', 'require'])
+const MULTI_RESET_KEYS = new Set([...RULE_STATE_KEYS, 'resets'])
 const LAST_KEYS = new Set(['id', 'step', 'seq'])
 const DIGEST = /^sha256:[0-9a-f]{64}$/
 function canonicalPolicy(compiled) {
@@ -1045,7 +1085,7 @@ function loadSnapshot(snapshot, compiled, digest) {
       const verified = version > 1 ? own(value, 'verified') : false
       if (!isKey(id) || !isSeq(seq) || typeof verified !== 'boolean') fail('invalid snapshot')
       remember(step, id, seq + 0)
-      ref = {id, seq: seq + 0, verified}
+      ref = {step, id, seq: seq + 0, verified}
     }
     if (byStep.has(step) && !sameRef(byStep.get(step), ref)) fail('invalid snapshot')
     byStep.set(step, ref)
@@ -1054,10 +1094,20 @@ function loadSnapshot(snapshot, compiled, digest) {
   if (!Array.isArray(rules) || rules.length !== compiled.rules.length) fail('invalid snapshot')
   compiled.rules.forEach((rule, i) => {
     const entry = own(rules, i)
-    if (!isRecord(entry) || !exactKeys(entry, RULE_STATE_KEYS) || own(entry, 'rule') !== rule.id)
+    const multi = rule.resets.length > 1
+    if ((multi && version === 1) || !isRecord(entry) || !exactKeys(entry, multi ? MULTI_RESET_KEYS : RULE_STATE_KEYS) ||
+        own(entry, 'rule') !== rule.id)
       fail('invalid snapshot')
     readRef(own(entry, 'trigger'), rule.before)
-    if (rule.reset === undefined) {
+    if (multi) {
+      const resets = own(entry, 'resets')
+      if (!Array.isArray(resets) || resets.length !== rule.resets.length) fail('invalid snapshot')
+      rule.resets.forEach((step, j) => readRef(own(resets, j), step))
+      const effective = effectiveReset(rule, byStep)
+      if (effective === undefined) {
+        if (own(entry, 'reset') !== null) fail('invalid snapshot')
+      } else readRef(own(entry, 'reset'), effective.step)
+    } else if (rule.reset === undefined) {
       if (own(entry, 'reset') !== null) fail('invalid snapshot')
     } else readRef(own(entry, 'reset'), rule.reset)
     const needs = own(entry, 'require')
@@ -1102,7 +1152,8 @@ function dumpSnapshot(compiled, digest, state) {
     rules: compiled.rules.map(rule => ({
       rule: rule.id,
       trigger: ref(state.latest.get(rule.before)),
-      reset: rule.reset === undefined ? null : ref(state.latest.get(rule.reset)),
+      reset: ref(effectiveReset(rule, state.latest)),
+      ...(rule.resets.length > 1 ? {resets: rule.resets.map(step => ref(state.latest.get(step)))} : {}),
       require: rule.require.map(step => ref(state.latest.get(step))),
     })),
     coverage: {limit: state.maxRanges, missing: state.ranges, compacted: state.compacted},
@@ -1224,6 +1275,7 @@ function collectQueryIds(snapshot, events) {
     for (const rule of snapshot.rules) {
       if (rule.trigger !== null && rule.trigger.seq > from) add(rule.trigger.id)
       if (rule.reset !== null && rule.reset.seq > from) add(rule.reset.id)
+      for (const reset of own(rule, 'resets') ?? []) if (reset !== null && reset.seq > from) add(reset.id)
       for (const req of rule.require) if (req !== null && req.seq > from) add(req.id)
     }
     if (snapshot.last !== null && snapshot.last.seq > from) add(snapshot.last.id)

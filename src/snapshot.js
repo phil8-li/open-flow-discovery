@@ -11,7 +11,7 @@ import {compact, readCompacted} from './compact.js'
 import {
   dumpIdentity, emptyIdentity, openIndex, provablyNew, readIdentity, retire, unknownHistory, validLimit,
 } from './identity.js'
-import {evaluate} from './engine.js'
+import {effectiveReset, evaluate} from './engine.js'
 import {buildReport, parseOptions} from './window.js'
 import {LIMITS, SNAPSHOT_VERSION} from './limits.js'
 import {sha256} from './sha256.js'
@@ -26,11 +26,13 @@ const KEYS = new Map([
     coverage: new Set(['limit', 'missing', 'compacted'])}],
 ])
 const RULE_STATE_KEYS = new Set(['rule', 'trigger', 'reset', 'require'])
+// A rule with several reset steps also stores the latest event of each one, in canonical order.
+const MULTI_RESET_KEYS = new Set([...RULE_STATE_KEYS, 'resets'])
 const LAST_KEYS = new Set(['id', 'step', 'seq'])
 const DIGEST = /^sha256:[0-9a-f]{64}$/
 
 // RFC 8785 (JCS) canonical JSON of the compiled policy: keys in code-unit order, rules in policy
-// order, an absent reset or version as null. Rule order matters: it orders checks and untriggered.
+// order, an absent reset or version as null, several reset steps as a sorted list. Rule order matters: it orders checks and untriggered.
 export function canonicalPolicy(compiled) {
   return JSON.stringify({
     complete: compiled.complete,
@@ -149,7 +151,7 @@ function loadSnapshot(snapshot, compiled, digest) {
       const verified = version > 1 ? own(value, 'verified') : false
       if (!isKey(id) || !isSeq(seq) || typeof verified !== 'boolean') fail('invalid snapshot')
       remember(step, id, seq + 0)
-      ref = {id, seq: seq + 0, verified}
+      ref = {step, id, seq: seq + 0, verified}
     }
     if (byStep.has(step) && !sameRef(byStep.get(step), ref)) fail('invalid snapshot')
     byStep.set(step, ref)
@@ -159,10 +161,22 @@ function loadSnapshot(snapshot, compiled, digest) {
   if (!Array.isArray(rules) || rules.length !== compiled.rules.length) fail('invalid snapshot')
   compiled.rules.forEach((rule, i) => {
     const entry = own(rules, i)
-    if (!isRecord(entry) || !exactKeys(entry, RULE_STATE_KEYS) || own(entry, 'rule') !== rule.id)
+    const multi = rule.resets.length > 1
+    // Version 1 predates rules with several reset steps, so it cannot hold the state of one.
+    if ((multi && version === 1) || !isRecord(entry) || !exactKeys(entry, multi ? MULTI_RESET_KEYS : RULE_STATE_KEYS) ||
+        own(entry, 'rule') !== rule.id)
       fail('invalid snapshot')
     readRef(own(entry, 'trigger'), rule.before)
-    if (rule.reset === undefined) {
+    if (multi) {
+      const resets = own(entry, 'resets')
+      if (!Array.isArray(resets) || resets.length !== rule.resets.length) fail('invalid snapshot')
+      rule.resets.forEach((step, j) => readRef(own(resets, j), step))
+      // `reset` repeats the one that counts.
+      const effective = effectiveReset(rule, byStep)
+      if (effective === undefined) {
+        if (own(entry, 'reset') !== null) fail('invalid snapshot')
+      } else readRef(own(entry, 'reset'), effective.step)
+    } else if (rule.reset === undefined) {
       if (own(entry, 'reset') !== null) fail('invalid snapshot')
     } else readRef(own(entry, 'reset'), rule.reset)
     const needs = own(entry, 'require')
@@ -212,7 +226,8 @@ function dumpSnapshot(compiled, digest, state) {
     rules: compiled.rules.map(rule => ({
       rule: rule.id,
       trigger: ref(state.latest.get(rule.before)),
-      reset: rule.reset === undefined ? null : ref(state.latest.get(rule.reset)),
+      reset: ref(effectiveReset(rule, state.latest)),
+      ...(rule.resets.length > 1 ? {resets: rule.resets.map(step => ref(state.latest.get(step)))} : {}),
       require: rule.require.map(step => ref(state.latest.get(step))),
     })),
     coverage: {limit: state.maxRanges, missing: state.ranges, compacted: state.compacted},
@@ -369,6 +384,7 @@ export function collectQueryIds(snapshot, events) {
     for (const rule of snapshot.rules) {
       if (rule.trigger !== null && rule.trigger.seq > from) add(rule.trigger.id)
       if (rule.reset !== null && rule.reset.seq > from) add(rule.reset.id)
+      for (const reset of own(rule, 'resets') ?? []) if (reset !== null && reset.seq > from) add(reset.id)
       for (const req of rule.require) if (req !== null && req.seq > from) add(req.id)
     }
     if (snapshot.last !== null && snapshot.last.seq > from) add(snapshot.last.id)

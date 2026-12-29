@@ -50,6 +50,7 @@
     "example.json",
     "cli.js",
     "docs",
+    "!docs/HANDOFF.md",
     "CHANGELOG.md",
     "example.mjs"
   ]

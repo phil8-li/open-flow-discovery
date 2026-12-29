@@ -4,7 +4,12 @@
 export type Key = string | number
 export type Event = {id: Key; stream: string; step: string; seq: number}
 export type Base = {scope: string; complete: boolean}
-export type Rule = {id: string; before: string; require: readonly string[]; reset?: string}
+/**
+ * `reset`: a step after which earlier evidence no longer counts, or a non-empty list of such steps
+ * without repeats. The latest event of any of them counts. The order of the list has no effect, and a
+ * list of one step is the same policy as that step alone.
+ */
+export type Rule = {id: string; before: string; require: readonly string[]; reset?: string | readonly string[]}
 export type Policy = Base & {rules: readonly Rule[]}
 export type Check = {
   rule: string; trigger: Key; reset: Key | null
@@ -122,8 +127,10 @@ export type EventRef = Readonly<{id: Key; seq: number; verified: boolean}>
 export type RuleState = Readonly<{
   rule: string
   trigger: EventRef | null
-  /** Always null for a rule without a reset. */
+  /** The latest reset. Always null for a rule without a reset. */
   reset: EventRef | null
+  /** Only for a rule with two or more reset steps: the latest event of each, steps sorted by code unit. */
+  resets?: readonly (EventRef | null)[]
   /** Latest event per required step, in the rule's order. */
   require: readonly (EventRef | null)[]
 }>
@@ -567,12 +574,17 @@ export type FlowErrorCode =
   | 'ERR_POLICY_DIGEST' | 'ERR_STALE_EVENT' | 'ERR_STALE_RANGE'
   | 'ERR_EXPIRED_EVENT' | 'ERR_IDENTITY_INDEX' | 'ERR_STORAGE' | 'ERR_CORRUPT_STORAGE'
   | 'ERR_INVALID_TIMING' | 'ERR_POLICY_SCOPE' | 'ERR_NO_COMPATIBLE_SNAPSHOT' | 'ERR_CONCURRENT_WRITE'
+  | 'ERR_MALFORMED_LOG' | 'ERR_INVALID_RECORD' | 'ERR_INVALID_TIMESTAMP' | 'ERR_UNKNOWN_COLUMN'
+  | 'ERR_OBJECT_TYPE' | 'ERR_LIFECYCLE' | 'ERR_CONFLICTING_ORDER' | 'ERR_UNKNOWN_PRESET' | 'ERR_LOG_LIMIT'
+  | 'ERR_HISTORY_LIMIT' | 'ERR_LINE_LIMIT' | 'ERR_CHECKPOINT_MISMATCH'
 
 /** Every failure. The message is a fixed phrase and never contains caller input. */
 export class FlowError extends Error {
   private constructor()
   readonly name: 'FlowError'
   readonly code: FlowErrorCode
+  /** The 1-based input line of the problem. Present only when a line is known. */
+  readonly line?: number
 }
 
 export const LIMITS: Readonly<{
@@ -584,7 +596,7 @@ export const LIMITS: Readonly<{
   maxOutputBytesCeiling: 268435456
   /** Default and highest check limit per call, for the maxChecks option and --max-checks. */
   maxChecks: 100000
-  /** Requirement evaluations per call. */
+  /** Requirement evaluations per call. Every reset step of a rule after the first counts as one more. */
   maxEvaluations: 100000
   /** Missing ranges per declared list (before merging), and exact ranges per batch or snapshot. */
   maxRanges: 10000
@@ -594,5 +606,19 @@ export const LIMITS: Readonly<{
   defaultIdentityEntries: 1024
   /** Envelopes in one compacted coverage summary. */
   maxEnvelopes: 64
+  /** Text of one imported log file (64 MiB). */
+  maxLogBytes: 67108864
+  /** Events of one imported log file. */
+  maxLogEvents: 1000000
+  /** Events of one backfill history. */
+  maxHistoryEvents: 1000000
+  /** Revisions of one backfill history. */
+  maxRevisions: 100000
+  /** One line of a JSON Lines stream (64 KiB). */
+  maxLineBytes: 65536
+  /** Streams in one JSON Lines run. */
+  maxStreams: 10000
+  /** Stored snapshot text of all streams in one JSON Lines run (64 MiB). */
+  maxStreamStateBytes: 67108864
 }>
 export const SNAPSHOT_VERSION: 2

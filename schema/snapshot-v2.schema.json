@@ -80,6 +80,12 @@
         "rule": {"$ref": "#/$defs/code"},
         "trigger": {"$ref": "#/$defs/ref"},
         "reset": {"$ref": "#/$defs/ref"},
+        "resets": {
+          "description": "Only for a rule with two or more reset steps: the latest event of each one, in the order of the canonical policy. reset repeats the latest of them.",
+          "type": "array",
+          "minItems": 2,
+          "items": {"$ref": "#/$defs/ref"}
+        },
         "require": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/ref"}}
       }
     },

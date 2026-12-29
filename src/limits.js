@@ -10,6 +10,13 @@ export const LIMITS = Object.freeze({
   maxIdentityEntries: 100000, // highest accepted identity window of a snapshot
   defaultIdentityEntries: 1024, // identity window of a new snapshot
   maxEnvelopes: 64, // coarse envelopes that summarize compacted ranges, per snapshot
+  maxLogBytes: 67108864, // text of one imported log file (64 MiB)
+  maxLogEvents: 1000000, // events of one imported log file
+  maxHistoryEvents: 1000000, // events of one backfill history
+  maxRevisions: 100000, // revisions of one backfill history
+  maxLineBytes: 65536, // one line of a JSON Lines stream (64 KiB)
+  maxStreams: 10000, // streams in one JSON Lines run
+  maxStreamStateBytes: 67108864, // stored snapshot text of all streams in one JSON Lines run (64 MiB)
 })
 
 export const SNAPSHOT_VERSION = 2

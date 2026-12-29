@@ -1,6 +1,7 @@
 // The forward scan shared by inspect, inspectWindow and resumeInspect.
 //
-// `latest` maps each step the policy references to its most recent event {id, seq, verified}. A
+// `latest` maps each step the policy references to its most recent event
+// {step, id, seq, verified}. A
 // check at a trigger reads only earlier events: the trigger updates `latest` after its own checks.
 //
 // An event with `verified: false` has an id that could repeat one the snapshot has forgotten
@@ -10,6 +11,17 @@ import {fail} from './errors.js'
 import {latestWithin, anyAfter} from './ranges.js'
 import {LIMITS} from './limits.js'
 
+// A rule may have several reset steps. The one that counts is the latest event of any of them, exactly
+// as if they were one step. Undefined when none has occurred.
+export function effectiveReset(rule, latest) {
+  let reset
+  for (const step of rule.resets) {
+    const event = latest.get(step)
+    if (event && (!reset || event.seq > reset.seq)) reset = event
+  }
+  return reset
+}
+
 // mode: {window: boolean, ranges: canonical missing ranges, maxChecks: number}
 export function evaluate(compiled, latest, trace, mode) {
   let budget = LIMITS.maxEvaluations
@@ -17,9 +29,9 @@ export function evaluate(compiled, latest, trace, mode) {
   for (const event of trace) {
     const rules = compiled.triggers.get(event.step)
     if (rules !== undefined) for (const rule of rules) {
-      budget -= rule.require.length
+      budget -= rule.require.length + Math.max(0, rule.resets.length - 1)
       if (budget < 0) fail('evaluation limit')
-      const reset = rule.reset === undefined ? undefined : latest.get(rule.reset)
+      const reset = effectiveReset(rule, latest)
       const evidence = []
       const missing = []
       let earliest = Infinity
@@ -37,7 +49,7 @@ export function evaluate(compiled, latest, trace, mode) {
         // A lost event can change this check only inside the open interval (low, trigger):
         // a hidden reset after the observed one, a hidden requirement after an observed witness,
         // or a hidden requirement that fills a gap. Outside it, every completion agrees.
-        const low = rule.reset !== undefined ? (reset ? reset.seq : -1) : missing.length ? -1 : earliest
+        const low = rule.resets.length > 0 ? (reset ? reset.seq : -1) : missing.length ? -1 : earliest
         check.hidden = latestWithin(mode.ranges, low + 1, event.seq - 1)
         if (check.hidden) check.status = 'unknown'
         const doubts = doubtsOf(rule, event, reset, evidence, latest)
@@ -49,7 +61,7 @@ export function evaluate(compiled, latest, trace, mode) {
       checks.push(check)
     }
     if (compiled.steps.has(event.step))
-      latest.set(event.step, {id: event.id, seq: event.seq, verified: event.verified !== false})
+      latest.set(event.step, {step: event.step, id: event.id, seq: event.seq, verified: event.verified !== false})
   }
   return checks
 }
@@ -57,7 +69,7 @@ export function evaluate(compiled, latest, trace, mode) {
 function doubtsOf(rule, event, reset, evidence, latest) {
   const doubts = []
   if (event.verified === false) doubts.push({role: 'trigger', step: rule.before, id: event.id})
-  if (reset?.verified === false) doubts.push({role: 'reset', step: rule.reset, id: reset.id})
+  if (reset?.verified === false) doubts.push({role: 'reset', step: reset.step, id: reset.id})
   for (const {step, id} of evidence)
     if (latest.get(step).verified === false) doubts.push({role: 'evidence', step, id})
   return doubts
@@ -71,13 +83,13 @@ export function pending(compiled, latest, ranges) {
   const undetermined = []
   for (const rule of compiled.rules) {
     const trigger = latest.get(rule.before)
-    const reset = rule.reset === undefined ? undefined : latest.get(rule.reset)
+    const reset = effectiveReset(rule, latest)
     if (!trigger || (reset && reset.seq > trigger.seq)) {
       // Without a verified reset, a lost trigger counts wherever it was.
       const low = reset?.verified ? reset.seq : -1
       if (anyAfter(ranges, low) || (trigger && !reset.verified)) undetermined.push(rule.id)
       else untriggered.push(rule.id)
-    } else if (trigger.verified === false || (rule.reset !== undefined && anyAfter(ranges, trigger.seq)))
+    } else if (trigger.verified === false || (rule.resets.length > 0 && anyAfter(ranges, trigger.seq)))
       undetermined.push(rule.id)
   }
   return {untriggered, undetermined}
