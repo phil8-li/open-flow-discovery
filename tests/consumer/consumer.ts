@@ -1,15 +1,17 @@
 // Strict NodeNext consumer of the packed package. Copied into a clean temporary project by
 // scripts/consumer-check.mjs and type-checked there with tsc -p tsconfig.json (no emit).
 import {
-  FlowError, LIMITS, SNAPSHOT_VERSION, analyzeFlow, backfillInspect, comparePolicies, createFlowHistory, createMemoryAsyncIdentityIndex, createMemoryStore,
-  createSnapshot, discover, encodeReport, encodedLength, inspect, inspectWindow, normalizeRanges, openFlow, policyDigest,
-  resumeInspect, rollbackTo,
+  FlowError, LIMITS, PRESETS, SNAPSHOT_VERSION, analyzeFlow, backfillInspect, comparePolicies, createFlowHistory,
+  createMemoryAsyncIdentityIndex, createMemoryStore, createSnapshot, discover, encodeReport, encodedLength, inspect,
+  inspectCsv, inspectLog, inspectOcel, inspectWindow, inspectXes, normalizeRanges, openFlow, parseCsv, parseOcel,
+  parseXes, policyDigest, presetRule, resumeInspect, rollbackTo,
 } from 'open-flow-discovery'
 import type {
-  ActivityEvent, AppendOptions, AppendResult, AsyncIdentityAnswer, AsyncIdentityIndex, BackfillHistory, BackfillResult, BackfillRevision, CancelSignal, Check, DurableFlow,
-  Event, FlowAnalysis, FlowErrorCode, FlowHistory, FlowStore, FlowStoreWriteContext, IdentityEntry, IdentityIndex, IdentityRecord, Key,
-  PolicyComparison, Report, Resumed, Rollback, RuleState, SeqRange, Snapshot, SnapshotV1,
-  WindowCheck, WindowPolicy, WindowReport,
+  ActivityEvent, AppendOptions, AppendResult, AsyncIdentityAnswer, AsyncIdentityIndex, BackfillHistory, BackfillResult,
+  BackfillRevision, CancelSignal, Check, CsvOptions, DurableFlow, Event, EventLog, FlowAnalysis, FlowErrorCode,
+  FlowHistory, FlowStore, FlowStoreWriteContext, IdentityEntry, IdentityIndex, IdentityRecord, Key, LogPolicy,
+  LogReport, OcelOptions, OrderDoubt, PolicyComparison, PresetName, Report, Resumed, Rollback, RuleState, SeqRange,
+  Snapshot, SnapshotV1, WindowCheck, WindowPolicy, WindowReport, XesOptions,
 } from 'open-flow-discovery'
 import {inspectWindow as inspectInBrowser} from 'open-flow-discovery/browser'
 import {createFileStore} from 'open-flow-discovery/file-store'
@@ -151,6 +153,23 @@ const seedHistory: BackfillHistory = {events, missing: [[4, 5]]}
 const pureBackfill: BackfillResult = backfillInspect(seedHistory, [{id: 99, stream: 'build-7', step: 'review', seq: 4}], policy, {resolved: [[5, 5]]})
 const rewound: number | null = pureBackfill.summary.rewoundTo
 
+// Log parsers and presets
+const presetKey: PresetName = 'release-review'
+const presetTemplate = PRESETS[presetKey]
+const customPreset = presetRule('payment-approval', {reset: null})
+const csvOpts: CsvOptions = {order: 'time', delimiter: ',', columns: {case: 'case', activity: 'activity', timestamp: 'timestamp'}}
+const xesOpts: XesOptions = {order: 'document', lifecycle: ['complete']}
+const ocelOpts: OcelOptions = {objectType: 'order'}
+const logPolicy: LogPolicy = {rules: [presetTemplate, customPreset], complete: false}
+const parsedCsv: EventLog = parseCsv('case,activity,timestamp\nc1,review,1\nc1,publish,2\n', csvOpts)
+const parsedXes: EventLog = parseXes('<log/>', xesOpts)
+const parsedOcel: EventLog = parseOcel('{"objectTypes":[{"name":"order"}],"eventTypes":[],"objects":[],"events":[]}', ocelOpts)
+const logRep1: LogReport = inspectLog(parsedCsv, logPolicy, {maxChecks: 10})
+const logRep2: LogReport = inspectCsv('case,activity,timestamp\nc1,review,1\nc1,publish,2\n', logPolicy, {...csvOpts, maxChecks: 10})
+const logRep3: LogReport = inspectXes('<log/>', logPolicy, {...xesOpts, maxChecks: 10})
+const logRep4: LogReport = inspectOcel('{"objectTypes":[{"name":"order"}],"eventTypes":[],"objects":[],"events":[]}', logPolicy, {...ocelOpts, maxChecks: 10})
+const orderDoubt: OrderDoubt | undefined = logRep1.cases[0]?.report.checks[0]?.order
+
 try {
   encodeReport(report, {maxOutputBytes: 1})
 } catch (error) {
@@ -196,7 +215,14 @@ const badResetNull: WindowPolicy = {scope: 's', complete: true, rules: [{id: 'r'
 const badResetNum: WindowPolicy = {scope: 's', complete: true, rules: [{id: 'r', before: 'b', require: ['a'], reset: [1]}]}
 // @ts-expect-error backfill history cannot be a snapshot
 backfillInspect(snapshot, [], policy)
+// @ts-expect-error log policy must not include scope
+const badLogPolicy: LogPolicy = {scope: 's', rules: [presetRule('release-review')]}
+// @ts-expect-error OCEL options do not accept document order
+const badOcelOpts: OcelOptions = {objectType: 'order', order: 'document'}
+// @ts-expect-error unknown preset name is rejected at compile time
+presetRule('unknown-preset')
 
 void [first, kinds, hidden, status, pending, version, constant, digest, text, size, ceiling, newLimits, multiResets,
   schemaVersion, wrong, v3, doubted, lost, migrate, stores, run, runAsync, concurrentCode, waiting, labels, flipped,
-  replayFrom, same, rev0, rev1, revCount, revCov, rewound, unpaired, half, unversionedDigest, badResetNull, badResetNum]
+  replayFrom, same, rev0, rev1, revCount, revCov, rewound, unpaired, half, unversionedDigest, badResetNull, badResetNum,
+  badLogPolicy, badOcelOpts, parsedXes, parsedOcel, logRep2, logRep3, logRep4, orderDoubt]

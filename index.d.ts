@@ -56,6 +56,23 @@ export type WindowCheck = Readonly<{
   hidden: SeqRange | null
   /** Present only when a resume cannot verify the id of a witness (FL-08). The status is unknown. */
   identity?: IdentityDoubt
+  /** Present only in log inspection when overlapping timestamps leave event order ambiguous. The status is unknown. */
+  order?: OrderDoubt
+}>
+
+/** One ambiguous witness or reset entry in a tied-timestamp group. */
+export type TiedOrderEntry = Readonly<{
+  role: 'reset' | 'evidence'
+  step: string
+  ids: readonly Key[]
+  conflict: 'trigger' | 'peer' | 'reset' | 'reset-trigger'
+  with: readonly Key[]
+}>
+
+/** Overlapping timestamps prevented ordering the witnesses of this check. */
+export type OrderDoubt = Readonly<{
+  reason: 'ambiguous-order'
+  tied: readonly TiedOrderEntry[]
 }>
 
 /**
@@ -643,6 +660,90 @@ export type FlowHistory = Readonly<{
 export function createFlowHistory(policy: WindowPolicy, options?: FlowHistoryOptions): FlowHistory
 /** Recompute a history with late or new events and return the diff plus the updated history. */
 export function backfillInspect(history: BackfillHistory, late: readonly Event[], policy: WindowPolicy, options?: BackfillOptions): BackfillResult
+
+// ---- Log parsers and presets -----------------------------------------------------------------
+
+export type PresetName = 'release-review' | 'shipment-scan' | 'payment-approval'
+
+export type PresetOverrides = {
+  id?: string | undefined
+  before?: string | undefined
+  require?: readonly string[] | undefined
+  /** Pass null to remove the preset's reset step. */
+  reset?: string | readonly string[] | null | undefined
+}
+
+/**
+ * Built-in rule templates. Note on payment-approval: one approval covers subsequent payments
+ * until an amend resets it.
+ */
+export const PRESETS: Readonly<Record<PresetName, Readonly<Rule>>>
+export function presetRule(name: PresetName, overrides?: PresetOverrides): Readonly<Rule>
+
+export type LogFormat = 'csv' | 'xes' | 'ocel'
+export type LogOrder = 'time' | 'document'
+
+export type LogEvent = Readonly<{id: Key; stream: string; step: string; seq: number; line: number}>
+export type LogSkipped = Readonly<{replayed: number; lifecycle: number; unrelated: number}>
+
+export type EventLog = Readonly<{
+  format: LogFormat
+  order: LogOrder
+  cases: readonly Readonly<{stream: string; events: readonly LogEvent[]}>[]
+  skipped: LogSkipped
+}>
+
+/** Policy for multi-case log inspection. `complete` defaults to false; `scope` is forbidden. */
+export type LogPolicy = {
+  rules: readonly Rule[]
+  complete?: boolean | undefined
+  version?: string | number | undefined
+}
+
+export type LogInspectOptions = {
+  maxChecks?: number | undefined
+}
+
+export type LogReport = Readonly<{
+  format: LogFormat
+  order: LogOrder
+  complete: boolean
+  completeness: 'unknown' | 'attested'
+  cases: readonly Readonly<{stream: string; report: WindowReport}>[]
+  totals: Readonly<{cases: number; events: number; tied: number; observed: number; gap: number; unknown: number}>
+  skipped: LogSkipped
+  unseenSteps: readonly string[]
+}>
+
+export type CsvColumns = {
+  case?: string | undefined
+  activity?: string | undefined
+  timestamp?: string | undefined
+  id?: string | undefined
+}
+
+export type CsvOptions = {
+  order?: LogOrder | undefined
+  delimiter?: ',' | ';' | '\t' | '|' | undefined
+  columns?: CsvColumns | undefined
+}
+
+export type XesOptions = {
+  order?: LogOrder | undefined
+  lifecycle?: 'all' | readonly string[] | undefined
+}
+
+export type OcelOptions = {
+  objectType?: string | undefined
+}
+
+export function parseCsv(text: string, options?: CsvOptions): EventLog
+export function parseXes(text: string, options?: XesOptions): EventLog
+export function parseOcel(text: string, options?: OcelOptions): EventLog
+export function inspectLog(log: EventLog, policy: LogPolicy, options?: LogInspectOptions): LogReport
+export function inspectCsv(text: string, policy: LogPolicy, options?: CsvOptions & LogInspectOptions): LogReport
+export function inspectXes(text: string, policy: LogPolicy, options?: XesOptions & LogInspectOptions): LogReport
+export function inspectOcel(text: string, policy: LogPolicy, options?: OcelOptions & LogInspectOptions): LogReport
 
 // ---- Errors and limits -----------------------------------------------------------------------
 

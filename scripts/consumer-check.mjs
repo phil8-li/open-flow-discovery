@@ -23,9 +23,10 @@ const EXPECTED_FILES = ['CHANGELOG.md', 'LICENSE', 'README.md', 'browser.d.ts', 
   'docs/REQUIREMENTS.md', 'docs/ROADMAP.md', 'docs/TESTING.md', 'example.json', 'example.mjs',
   'file-store.d.ts', 'file-store.js', 'index.d.ts', 'index.js', 'package.json',
   'schema/snapshot-v1.schema.json', 'schema/snapshot-v2.schema.json', 'src/backfill.js', 'src/cli-core.js', 'src/compact.js',
-  'src/durable.js', 'src/encode.js', 'src/engine.js', 'src/errors.js', 'src/file-store.js', 'src/identity.js',
-  'src/input.js', 'src/inspect.js', 'src/limits.js', 'src/policies.js', 'src/process.js', 'src/ranges.js',
-  'src/sha256.js', 'src/snapshot.js', 'src/window.js']
+  'src/csv.js', 'src/durable.js', 'src/encode.js', 'src/engine.js', 'src/errors.js', 'src/file-store.js',
+  'src/identity.js', 'src/input.js', 'src/inspect.js', 'src/json-lines.js', 'src/limits.js', 'src/log.js',
+  'src/ocel.js', 'src/policies.js', 'src/presets.js', 'src/process.js', 'src/ranges.js', 'src/sha256.js',
+  'src/snapshot.js', 'src/time.js', 'src/window.js', 'src/xes.js']
 // Absolute paths, file URLs and private hosts must not ship.
 const FORBIDDEN = [/\/Users\//, /\/home\//, /[A-Z]:\\/, /file:\/\//, /airlock/i, /corp\.google/i, /googleplex/i]
 
