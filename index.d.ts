@@ -428,6 +428,12 @@ export type Witness = Readonly<{id: Key; seq: number}>
 export type Move = Readonly<{from: Witness; to: Witness}>
 /** `of` is the number of cases looked at. `abstained` means the events cannot answer; see `reason`. */
 type Measured = {status: 'measured' | 'abstained'; reason: string | null; of: number}
+/**
+ * For handoff-rework, `of` counts certain transitions with both actors known and excludes
+ * possible returns. `withHandoff` groups actor changes and `without` groups same-actor moves.
+ * `value` counts certain returns in that group. For handoff-waiting it sums milliseconds
+ * over `of` idle periods with both actors known.
+ */
 export type Ratio = Readonly<{value: number; of: number}>
 
 export type FlowAnalysis = Readonly<{
@@ -457,7 +463,7 @@ export type FlowAnalysis = Readonly<{
   rework: Readonly<Measured & {
     /** Certain returns after another step. Only these have witnesses in steps. */
     total: number
-    /** Uncertain repeats, including untimed returns after a gap that could hide unfinished work. */
+    /** Uncertain repeats, including untimed returns after a gap. Excluded from both handoff-rework groups. */
     possible: number
     steps: readonly Readonly<{
       step: string; count: number

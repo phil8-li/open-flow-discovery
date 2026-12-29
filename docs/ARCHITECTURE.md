@@ -187,7 +187,7 @@ An envelope says that inside `[start, end]`, `sequences` sequence numbers in `ra
 
 **Abstention.** A single timestamp per event says when something was recorded, not when work began. Then `time.status` is `abstained`, all durations are null, and `reason` says what to record. The same holds for handoffs without actors and skipped steps without an expected path. A null is not a zero.
 
-**Hypotheses.** Rework after handoffs, and waiting at handoffs, are compared with the transitions that are not handoffs. Transitions across missing events are left out. Both sides need three cases. A finding carries both numbers, the label `hypothesis` and the sentence that it is not a cause. Causal claims need a comparison this package cannot make.
+**Hypotheses.** Both comparisons group cases by whether the actor changes or stays the same. Both actors must be known and each group needs at least three cases. Waiting compares mean idle times. Rework compares certain returns per certain transition, excluding possible returns from both groups. Excluding possible returns can itself reverse the comparison. With gaps, a positive result must also hold in one simple completion where all missing events are unrelated work by unnamed actors. This conservative check can abstain even when another completion supports the result. It never adds hypothetical events to the reported counts. A finding carries both numbers, the label `hypothesis` and the sentence that it is not a cause. Causal claims need a comparison this package cannot make.
 
 ## FL-11 demo
 

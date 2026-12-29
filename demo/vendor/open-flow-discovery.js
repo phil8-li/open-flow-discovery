@@ -2017,6 +2017,7 @@ const REASONS = Object.freeze({
   missing: 'Events are missing: unseen work could fill any idle time.',
   untimed: 'Some events have no start and end: their work could fill any idle time.',
   smallSample: 'Fewer than three cases on one side.',
+  missingRework: 'The rework comparison depends on missing events.',
 })
 function annotations(event) {
   const actor = own(event, 'actor')
@@ -2104,7 +2105,7 @@ function analyzeFlow(events, options) {
     const handoffs = measureHandoffs(moves, some, pair)
     const rework = measureRework(units, moves, hides, some)
     const time = measureTime(units, tally, complete, ranges, some)
-    const {hypotheses, abstained} = correlate(moves, rework.returns, time.waits, some, pair)
+    const {hypotheses, abstained} = correlate(moves, rework, time.waits, some, pair, ranges)
     return deepFreeze({
       scope, complete,
       coverage: {missing: ranges},
@@ -2197,7 +2198,7 @@ function measureRework(units, moves, hides, some) {
   const known = new Map() // per step: the latest activity, and how far the earlier ones reach
   const steps = new Map()
   const returns = new Set()
-  let possible = 0
+  const uncertain = new Map() // A gap may be the only reason a return is uncertain.
   units.forEach((unit, i) => {
     const before = known.get(unit.step)
     known.set(unit.step, {at: i, last: Math.max(before?.last ?? -1, unit.last), end: Math.max(before?.end ?? -1, unit.end ?? -1),
@@ -2208,16 +2209,17 @@ function measureRework(units, moves, hides, some) {
     const earlier = units[at]
     const unstarted = unit.uncertainStart || (unit.start === undefined && (unit.end !== undefined || before.end >= 0))
     if (at < i - 1) {
-      if (before.open || unstarted || hides(-1, unit.seq)) possible++
+      if (before.open || unstarted) uncertain.set(unit, 'timing')
+      else if (hides(-1, unit.seq)) uncertain.set(unit, 'gap')
       else {
         returns.add(unit)
         if (!steps.has(unit.step)) steps.set(unit.step, [])
         steps.get(unit.step).push({first: earlier.ref, again: unit.ref, activitiesBetween: i - at - 1,
           between: [...new Set(units.slice(at + 1, Math.min(i, at + 1 + BETWEEN)).map(u => u.step))]})
       }
-    } else if (before.open || hides(earlier.seq, unit.seq)) possible++
+    } else if (before.open || hides(earlier.seq, unit.seq)) uncertain.set(unit, before.open ? 'timing' : 'gap')
   })
-  return {returns, result: {status: 'measured', reason: null, total: returns.size, of: moves.length, possible,
+  return {returns, uncertain, result: {status: 'measured', reason: null, total: returns.size, of: moves.length, possible: uncertain.size,
     steps: [...steps].map(([step, cycles]) => ({step, count: cycles.length, witnesses: some(cycles)}))}}
 }
 function measureTime(units, tally, complete, ranges, some) {
@@ -2254,16 +2256,31 @@ function measureTime(units, tally, complete, ranges, some) {
     elapsed: latest.end - timed[0].start, overlap, of: denominators,
     idle: some([...idle].sort((a, b) => b.ms - a.ms)).map(({after, before, ms}) => ({after: after.endRef ?? after.ref, before: before.ref, ms}))}}
 }
-function correlate(moves, returns, idle, some, pair) {
+function correlate(moves, {returns, uncertain}, idle, some, pair, ranges) {
   const hypotheses = []
   const abstained = []
-  const known = moves.filter(({from, to, uncertain}) => !uncertain && from.actor !== undefined && to.actor !== undefined)
+  const named = moves.filter(({from, to}) => from.actor !== undefined && to.actor !== undefined)
+  const known = named.filter(move => !move.uncertain && !uncertain.has(move.to))
   const changed = known.filter(({from, to}) => from.actor !== to.actor)
   const kept = known.filter(({from, to}) => from.actor === to.actor)
+  const supported = () => {
+    const across = {value: 0, of: 0}
+    const within = {value: 0, of: 0}
+    for (const {from, to} of named) {
+      if (uncertain.get(to) === 'timing' || latestWithin(ranges, from.seq + 1, to.seq - 1)) continue
+      const group = from.actor !== to.actor ? across : within
+      group.of++
+      if (returns.has(to) || uncertain.has(to)) group.value++
+    }
+    return across.value * within.of > within.value * across.of
+  }
   const compare = (kind, withHandoff, without, statement, witnesses) => {
     if (withHandoff.of < MIN_SAMPLE || without.of < MIN_SAMPLE) abstained.push({kind, reason: REASONS.smallSample, withHandoff, without})
-    else if (withHandoff.value * without.of > without.value * withHandoff.of)
-      hypotheses.push({label: 'hypothesis', kind, statement, withHandoff, without, witnesses})
+    else if (withHandoff.value * without.of > without.value * withHandoff.of) {
+      if (kind === 'handoff-rework' && ranges.length && !supported())
+        abstained.push({kind, reason: REASONS.missingRework, withHandoff, without})
+      else hypotheses.push({label: 'hypothesis', kind, statement, withHandoff, without, witnesses})
+    }
   }
   const back = list => list.filter(move => returns.has(move.to))
   compare('handoff-rework', {value: back(changed).length, of: changed.length}, {value: back(kept).length, of: kept.length},
