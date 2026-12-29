@@ -56,7 +56,7 @@ console.log(JSON.stringify({
 }
 ~~~
 
-`completeness` starts as `'unknown'` because `complete` defaults to `false` on imported logs: `status` stays `'unknown'` until you pass `complete: true` to attest the log is complete, while `recorded` and `sentence` still show what the present rows say (here a missing `review` after `edit` on line 3). Use `inspectCsv(csv, policy)` (or `inspectXes` / `inspectOcel`) when you only need the report. Try the CLI on the synthetic [examples/release-log.csv](https://github.com/phil8-li/open-flow-discovery/blob/main/examples/release-log.csv):
+`completeness` starts as `'unknown'` because `complete` defaults to `false` on imported logs: `status` stays `'unknown'` until you pass `complete: true` to attest the log is complete, while `recorded` and `sentence` still show what the present rows say (here a missing `review` after `edit` on line 3). Each entry in `report.cases` and `explained.cases` identifies its case under `.stream`. Use `inspectCsv(csv, policy)` (or `inspectXes` / `inspectOcel`) when you only need the report. Try the CLI on the synthetic [examples/release-log.csv](https://github.com/phil8-li/open-flow-discovery/blob/main/examples/release-log.csv):
 
 ~~~sh
 node cli.js --format csv --preset release-review --explain < examples/release-log.csv
@@ -66,9 +66,9 @@ node cli.js --format csv --preset release-review --explain < examples/release-lo
 
 All three parsers are zero-dependency, browser-safe, and fail closed with a 1-based `FlowError.line` (never echoing raw input text into `message`):
 
-- **CSV** (`parseCsv` / `inspectCsv`): RFC 4180 (BOM stripped; CRLF, LF or CR; empty lines skipped; cell values preserved untrimmed except timestamps). Default delimiter is `,`; pass `delimiter: ';'` / `'\t'` / `'|'` (never guessed). Default headers match case-insensitive aliases (`case`/`case_id`/`case id`/`caseid`/`case:concept:name`, `activity`/`step`/`event`/`concept:name`, `timestamp`/`time`/`time:timestamp`), or pass explicit `columns: {case, activity, timestamp, id?}` (matched exactly against trimmed headers). Missing/ambiguous headers fail with `ERR_UNKNOWN_COLUMN` at line 1. Without an `id` column, ids are `L<line>`.
-- **XES** (`parseXes` / `inspectXes`): IEEE 1849 XML reader (5 standard entities, numeric refs, CDATA, comments; `DOCTYPE` rejected with `ERR_MALFORMED_LOG`). Reads direct children of `<trace>` and `<event>`, ignores `<global>`, keeps empty traces, and assigns `E<n>` ids. If any `lifecycle:transition` is not `complete`, you must pass `lifecycle: 'all'` or an explicit list of values to keep (`ERR_LIFECYCLE`).
-- **OCEL 2.0** (`parseOcel` / `inspectOcel`): strict RFC 8259 JSON parser with 1-based line numbers, duplicate-key rejection, and depth limit 64 (`order: 'document'` is rejected). Pass `objectType` when the file declares more than one type (`ERR_OBJECT_TYPE`). Each object of that type becomes a case; events linked to several objects appear in each; unlinked events are counted in `skipped.unrelated`.
+- **CSV** (`parseCsv(text, options?)` / `inspectCsv(text, policy, options?)`): RFC 4180 (BOM stripped; CRLF, LF or CR; empty lines skipped; cell values preserved untrimmed except timestamps). Default delimiter is `,`; pass `delimiter: ';'` / `'\t'` / `'|'` (never guessed). Default headers match case-insensitive aliases (`case`/`case_id`/`case id`/`caseid`/`case:concept:name`, `activity`/`step`/`event`/`concept:name`, `timestamp`/`time`/`time:timestamp`), or pass explicit `columns: {case, activity, timestamp, id?}` (matched exactly against trimmed headers). Missing/ambiguous headers fail with `ERR_UNKNOWN_COLUMN` at line 1; ragged rows, stray quotes, and unclosed quotes fail with `ERR_MALFORMED_LOG`. Without an `id` column, ids are `L<line>`.
+- **XES** (`parseXes(xml, options?)` / `inspectXes(xml, policy, options?)`): IEEE 1849 XML reader (5 standard entities, numeric refs, CDATA, comments; `DOCTYPE` rejected with `ERR_MALFORMED_LOG`). Reads direct children of `<trace>` and `<event>`, ignores `<global>`, keeps empty traces, and assigns `E<n>` ids. If any `lifecycle:transition` is not `complete`, you must pass `lifecycle: 'all'` or an explicit list of values to keep (`ERR_LIFECYCLE`); dropped events are counted in `skipped.lifecycle`.
+- **OCEL 2.0** (`parseOcel(json, options?)` / `inspectOcel(json, policy, options?)`): strict RFC 8259 JSON parser with 1-based line numbers, duplicate-key rejection (`ERR_MALFORMED_LOG`), and depth limit 64 (`order: 'document'` is rejected). Pass `objectType` when the file declares more than one type (`ERR_OBJECT_TYPE`). Each object of that type becomes a case; events linked to several objects appear in each; unlinked events are counted in `skipped.unrelated`.
 
 **Built-in presets** (`PRESETS` and `presetRule(name, overrides?)`, pass `reset: null` to drop the reset):
 
@@ -102,6 +102,17 @@ console.log([...first.report.checks,...next.report.checks].length) // 3
 
 // Fail before building output text larger than the budget.
 console.log(encodeReport(window,{maxOutputBytes:4096}).length)
+~~~
+
+Backfilling a late event without modifying earlier revisions (`createFlowHistory`):
+
+~~~js
+import {createFlowHistory} from 'open-flow-discovery'
+const history = createFlowHistory({scope: 'doc', complete: true,
+  rules: [{id: 'r', before: 'publish', require: ['review'], reset: 'edit'}]})
+history.add([{stream: 'doc', id: 1, step: 'review', seq: 0}, {stream: 'doc', id: 3, step: 'publish', seq: 2}])
+const rev2 = history.add([{stream: 'doc', id: 2, step: 'edit', seq: 1}])
+console.log(history.revision(1).report.checks[0].status, '->', rev2.report.checks[0].status) // observed -> gap
 ~~~
 
 discover(events, options) compares a linear path. inspect(events, policy) sorts one stream, deduplicates exact replays, and indexes rules by trigger. A forward scan tracks the most recent prerequisite and reset. Checks describe history. untriggered lists each rule with no checkpoint since its own latest reset. Unknown coverage cannot yield a passing CLI status.
@@ -199,7 +210,7 @@ flow-check [--format json|csv|xes|ocel] [--preset NAME] [--policy FILE] [--compl
 ~~~
 
 - **JSON (default, or `--format json`):** one JSON object up to 1 MiB with `events`, `policy` and optionally `missing`. Other keys are invalid. Only `--explain`, `--max-output-bytes` and `--max-checks` are allowed with JSON. With `missing`, the CLI runs `inspectWindow`; without it, `inspect` (byte-identical to 0.3).
-- **Log formats (`--format csv|xes|ocel`):** strict UTF-8 up to `LIMITS.maxLogBytes` (64 MiB). Require at least one `--preset` (repeatable) or `--policy FILE` (JSON up to 1 MiB with `{rules, complete?, version?}`). Preset rules come before file rules; `--complete` overrides the file. Use `--column key=name` (`case`, `activity`, `timestamp`, `id`) and `--delimiter` for CSV, `--lifecycle` (repeatable or `all`) for XES, `--object-type` for OCEL, and `--order time|document` for CSV/XES.
+- **Log formats (`--format csv|xes|ocel`):** strict UTF-8 up to `LIMITS.maxLogBytes` (64 MiB). Require at least one `--preset` (repeatable) or `--policy FILE` (JSON up to 1 MiB with `{rules, complete?, version?}`). Preset rules come before file rules; `--complete` overrides the file. Use `--column key=name` (repeatable; overrides specific columns while keeping default aliases for others; keys: `case`, `activity`, `timestamp`, `id`) and `--delimiter` for CSV, `--lifecycle` (repeatable or `all`) for XES, `--object-type` for OCEL, and `--order time|document` for CSV/XES.
 - **`--explain`:** wraps the JSON report on stdout as `{report, explanation}` (using `explainReport` for JSON and `explainLog` for logs).
 - **Exit codes:** Exit 0 means all configured rules triggered after their latest resets, with no historical gaps, no unknown checks, no undetermined rules and complete coverage (no missing ranges); stderr stays empty. Exit 1 means review: stdout is unchanged JSON and stderr prints one fixed hint line pointing to the report. Exit 2 means invalid arguments or input, or an exceeded limit; stdout stays empty and stderr names the fixed reason (including line number when known, never echoing input values, flag values or paths).
 - **Budgets:** `--max-output-bytes` (default 16 MiB, at most 256 MiB) bounds every byte written to stdout, including the final newline. `--max-checks` (default and maximum 100,000) bounds checks across the whole input. Both apply before any report text exists.

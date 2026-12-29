@@ -2,6 +2,32 @@
 
 All inputs are synthetic. Times are single runs without warm-up, on a machine that also ran other work, so read them as orders of magnitude. Bytes and counts are deterministic.
 
+## Streaming & 0.6.1+ core benchmarks
+
+Measured on 2026-12-29 on Linux x86_64 (64-core AMD EPYC 7B13, 117 GiB RAM), Node.js v24.23.0, default V8 flags.
+
+**Same-machine core comparison** — before (`d651f6a`) vs after (`975caab`), 5 interleaved trials via `node scripts/bench.mjs <scenario>`:
+
+| Scenario | Input | Before (`d651f6a`) p50 / p95 (RSS) | After (`975caab`) p50 / p95 (RSS) |
+| --- | --- | --- | --- |
+| `inspect-100k-events` | 100k events, 25k checks | 78.8 / 102.4 ms (138 MiB) | 92.2 / 107.1 ms (146 MiB) |
+| `window-100k-events-6k-ranges` | 100k events, 6,249 ranges, 25k checks | 158.0 / 162.6 ms (149 MiB) | 154.1 / 158.3 ms (156 MiB) |
+| `resume-100k-events-in-100-chunks` | 100k events, 100 chunks, 25k checks | 507.8 / 532.1 ms (171 MiB) | 477.6 / 494.8 ms (170 MiB) |
+
+**10M-line JSONL streaming CLI** (`/usr/bin/time -v node stream-cli.js --preset release-review --complete ...`, single run, default V8 flags, commit `975caab`):
+
+| Workload | Lines / flows | Input / output (avg B/line) | Observed checks | Wall time (throughput) | Peak maxRSS |
+| --- | --- | --- | --- | --- | --- |
+| Single stream | 10,000,000 / 1 | 625,277,787 B / 521,389,209 B (62.53 B/line) | 2,500,000 | 20.90 s (478,469 lines/s) | 212.8 MiB (217,936 KiB) |
+| Interleaved multi-stream | 10,000,000 / 10,000 | 534,220,000 B / 489,621,604 B (53.42 B/line) | 2,500,000 | 65.11 s (153,586 lines/s) | 215.8 MiB (221,028 KiB) |
+
+Both 10M-line runs stayed comfortably under the 256 MiB (262,144 KiB) ceiling. Note that the in-process `bench.mjs` helpers (`stream-10m-single` and `stream-10m-10k-streams`) also generate the 534–614 MB input file inside the same Node process, so their single-run RSS is higher (245 MiB for 1 flow, 275 MiB for 10,000 flows) while a clean `stream-cli.js` process stays at 212.8 MiB and 215.8 MiB.
+
+**Random-ID and crash-resume streaming** (`node scripts/bench.mjs <scenario>`, 3 trials each, default V8 flags, commit `975caab`):
+
+- `stream-1m-random-ids` (1,000,000 lines, 1 flow, 72.38 B/line, 10,923 observed / 322,410 unknown / 967,230 unverified): median 3,993 ms / p95 4,444 ms, peak maxRSS 255 MiB (261,556 KiB <= 256 MiB; in-process fixture generation shares V8 heap and RSS plateaus at ~255.6 MiB through 2.4M lines).
+- `stream-sigkill-resume` (1,000,000 lines, 59.44 B/line, `SIGKILL` after checkpoint at line 262,144, 333,333 checks): baseline median 2,412 ms / p95 2,420 ms, resume 1,745–1,795 ms, `byteIdentical: true` (3/3), peak maxRSS 250 MiB (255,652 KiB).
+
 ## Open per action with small batches (1 to 3 events)
 
 A host that calls `openFlow` on every user action with 1 to 3 events per batch replays every uncheckpointed journal record on open, checking the snapshot's identity window on each record. Measured on macOS arm64, Node.js 24.22.3, 2026-12-24 (`node scripts/bench.mjs <scenario>`, Mulberry32 `seed: 14001`, in-memory store and index):

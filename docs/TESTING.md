@@ -16,7 +16,7 @@ Install the tarball in an empty ESM project. Copy the package-name import exampl
 
 ## Test inventory
 
-`npm test` runs `node --test index.test.js "tests/*.test.js"`: 225 tests.
+`npm test` runs `node --test index.test.js "tests/*.test.js"`: 237 tests.
 
 | File | Tests | Scope |
 | --- | --- | --- |
@@ -37,6 +37,8 @@ Install the tarball in an empty ESM project. Copy the package-name import exampl
 | `tests/logs-cli.test.js` | 6 | CLI log flags (`--format`, `--preset`, `--policy`, `--complete`, `--column`, `--delimiter`, `--object-type`, `--lifecycle`, `--order`), strict UTF-8, exact stderr messages, `parseFlags([])` 3-key compatibility. |
 | `tests/backfill.test.js` | 8 | 10,000-history (30,000-revision) out-of-order backfill oracle, byte-identical `inspectWindow` parity, range split/resolve at `Number.MAX_SAFE_INTEGER`, atomic rollback, no-op replays, `maxRevisions`/`maxHistoryEvents` limits. |
 | `tests/explain.test.js` | 9 | 1,000-window causal oracle, 1,000-identity-horizon oracle, 1,000-timestamp-tie oracle, 1,000 discover paths, partial context & compacted coverage exhaustiveness, pinned examples, safe quoting, CLI `--explain`. |
+| `tests/stream.test.js` | 11 | Single-stream & bounded multi-stream JSONL streaming, monotonic/random-ID parity oracles, chunk-boundary sorting, `onlyReview`, exact 1-based line errors, real subprocess `SIGKILL` byte-for-byte resume parity, `checkpoint mismatch` vs `corrupt storage`, `flow-check-stream` CLI. |
+| `tests/build-og.test.js` | 1 | `scripts/build-og.mjs --check` (missing, corrupt, wrong-size, stale hash vs matching 1200x630 PNG with SVG SHA-256 `tEXt` chunk). |
 
 Fixtures: 16 positive cases with hand-computed reports and exit codes (`fixtures/positive/`), 14 negative cases with their error message (`fixtures/negative/`), and 2 golden snapshots in versions 1 and 2, whose digests were computed independently with `shasum -a 256` (`fixtures/snapshots/`). All are synthetic. Fixtures and tests are not packed.
 
@@ -80,6 +82,17 @@ Fixtures `positive/03` (the story), `positive/04` (late review) and `positive/07
 - No error message, stack or serialized error contains caller identifiers or source text.
 
 ## Results for 0.6.1
+
+### 2026-12-29 (commit `975caab`, Linux x86_64, Node.js v24.23.0)
+
+- `npm test`: 237 tests, 237 pass (0 fail), including 10,000-history backfill oracle, 1,200-history brute-force tie permutation oracle, 1,000-history causal explanation oracles (windows, identity horizons, timestamp ties, discover paths), 5^5 multi-reset exhaustive oracle, and real `SIGKILL` streaming crash-resume parity.
+- `node example.mjs`: passes.
+- `node scripts/build-demo.mjs --check` & `node scripts/build-og.mjs --check`: both pass (`site/og.png` 1200x630 with matching SVG SHA-256).
+- `node scripts/consumer-check.mjs --typescript 5.8.3`: passes (52 packed files, `docs/HANDOFF.md` excluded, 29 relative links, first 3-column CSV README example verified verbatim in an empty directory, installed `flow-check` and `flow-check-stream`, browser + file-store + `./stream` entries, strict NodeNext TypeScript 5.8.3).
+- `node site/check.mjs` & `node site/aeo-audit.mjs`: both pass.
+- Cold-start README acceptance test (5 independent agents reading only `README.md`): 5/5 passed in 24.7–83.5 s (all under 5 minutes), reproducing exact `completeness` values and 1-based bad-file line numbers.
+
+### 2026-12-24 (earlier 0.6.1 head, macOS arm64)
 
 Run on 2026-12-24, macOS arm64, on clean-clone gate for Node.js 24 (`npm test`, `node example.mjs`, `node scripts/build-demo.mjs --check`, `npm pack`, `node scripts/consumer-check.mjs --typescript 5.8.3`, clean tree; Node 22.12.0 and 22 were run on the earlier 0.6.1 head, not re-run on this fix-3 head):
 
