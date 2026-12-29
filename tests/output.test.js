@@ -145,7 +145,8 @@ test('CLI: the output budget is exact and counts the final newline', () => {
   const expected = pretty(inspect(events, policy))
   const size = Buffer.byteLength(expected)
   const fits = spawnCli([`--max-output-bytes=${size}`], example)
-  assert.deepEqual([fits.status, fits.stdout, fits.stderr], [1, expected, ''])
+  assert.equal(MESSAGES.review, 'Review needed (exit code 1). The report is on stdout: look at checks, untriggered, undetermined and coverage.')
+  assert.deepEqual([fits.status, fits.stdout, fits.stderr], [1, expected, MESSAGES.review + '\n'])
   const over = spawnCli([`--max-output-bytes=${size - 1}`], example)
   assert.deepEqual([over.status, over.stdout, over.stderr], [2, '', MESSAGES.output + '\n'])
   assert.equal(runCli(['--max-output-bytes=1'], example).exitCode, 2)
@@ -184,7 +185,7 @@ test('CLI: fixtures give their documented exit codes and reports; unknown input 
   for (const fixture of positive) {
     const result = runCli([], JSON.stringify(fixture.input))
     assert.equal(result.exitCode, fixture.exit, fixture.name)
-    assert.equal(result.stderr, '')
+    assert.equal(result.stderr, fixture.exit === 1 ? MESSAGES.review + '\n' : '')
     const expected = Object.hasOwn(fixture.input, 'missing') ? fixture.window
       : inspect(fixture.input.events, fixture.input.policy)
     assert.equal(result.stdout, pretty(expected), fixture.name)
