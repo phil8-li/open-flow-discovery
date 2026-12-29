@@ -1,4 +1,7 @@
-import {inspect, inspectWindow, createSnapshot, resumeInspect, encodeReport} from './index.js'
+import {
+  inspect, inspectWindow, createSnapshot, resumeInspect, encodeReport,
+  parseCsv, inspectLog, presetRule, explainLog, createFlowHistory,
+} from './index.js'
 const events=['review','publish','edit','publish'].map((step,seq)=>
   ({stream:'demo',id:seq+1,step,seq}))
 const policy={scope:'demo',complete:true,
@@ -38,3 +41,27 @@ try { resumeInspect(held,replayed,policy) } catch (error) { console.log('replaye
 const tiny=resumeInspect(createSnapshot(policy,{maxIdentityEntries:0}),before,policy).snapshot
 const doubt=resumeInspect(tiny,replayed,policy).report.checks[0]
 console.log('beyond the horizon:', doubt.status, JSON.stringify(doubt.identity.unverified))
+
+// Multi-reset rules: either reset step starts a fresh cycle.
+const multiPolicy={scope:'demo',complete:true,
+  rules:[{id:'publish-check',before:'publish',require:['review'],reset:['edit','reopen']}]}
+const multiEvents=['review','reopen','publish'].map((step,seq)=>({stream:'demo',id:seq+1,step,seq}))
+console.log('multi-reset:', inspect(multiEvents,multiPolicy).checks.map(c=>`${c.status} reset=${c.reset}`).join(', '))
+
+// Log ingestion, built-in presets, and causal explanations (complete defaults to false).
+const csv=['case,activity,timestamp',
+  'rel-1,review,2026-01-05T09:00:00Z',
+  'rel-1,edit,2026-01-05T09:30:00Z',
+  'rel-1,publish,2026-01-05T10:00:00Z'].join('\n')
+const log=parseCsv(csv)
+const logPolicy={rules:[presetRule('release-review')]}
+const logReport=inspectLog(log,logPolicy)
+const explained=explainLog(logReport,log,logPolicy)
+console.log('csv explain:', logReport.completeness, '|', explained.cases[0].checks[0].sentence)
+
+// Backfill a late-arriving reset while keeping prior revisions immutable.
+const history=createFlowHistory(policy)
+history.add([{stream:'demo',id:1,step:'review',seq:0},{stream:'demo',id:3,step:'publish',seq:2}])
+const rev2=history.add([{stream:'demo',id:2,step:'edit',seq:1}])
+console.log('backfill:', history.revision(1).report.checks[0].status, '->', rev2.report.checks[0].status,
+  '| rewoundTo', rev2.summary.rewoundTo)
