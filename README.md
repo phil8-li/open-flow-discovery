@@ -4,23 +4,153 @@ Open Flow Discovery checks an event log against rules you write; it does not dis
 
 Release engineering teams need to know which test and review preceded each deployment. A warehouse needs to know whether every reseal followed a fresh scan and weighing.
 
-**The problem in short.** A review, then an edit, then a publish. The review approved an older version, so it does not count for that publish. This package finds such cases, names the events that count, and says "unknown" when missing data could change the answer.
+**The problem in short.** A review, then an edit, then a publish. The review approved an older version, so it does not count for that publish. This package finds such cases, names the events that count, and says `"unknown"` when missing data or tied timestamps could change the answer.
 
-To see it, clone the [repository](https://github.com/phil8-li/open-flow-discovery) and open `demo/index.html` in a browser, or run `node demo/serve.mjs`. Choose **Simulate an edit** and watch the earlier review stop counting.
+To see it visually, clone the [repository](https://github.com/phil8-li/open-flow-discovery) and open `demo/index.html` in a browser, or run `node demo/serve.mjs`. Choose **Simulate an edit** and watch the earlier review stop counting.
 
-**Status (2026-12-25):** Version `0.6.1` reference implementation (unreleased on `main`; `v0.3.0` tagged). The package sets `"private": true` and is not published to npm. A static product site lives under `site/` and the interactive demo lives under `demo/` (staged together by `site/stage.mjs` for planned GitHub Pages canonical `https://phil8-li.github.io/open-flow-discovery/`, pending Pages enablement).
+**Status (2026-12-31):** Version `0.6.1` reference implementation (unreleased on `main`; `v0.3.0` tagged). The package sets `"private": true` and is not published to npm. A static product site lives under `site/` and the interactive demo lives under `demo/` (staged together by `site/stage.mjs` for planned GitHub Pages canonical `https://phil8-li.github.io/open-flow-discovery/`, pending Pages enablement).
 
-## Quick start: 3-column CSV to explained report
+## Check your own file (CLI quick start)
 
-Node.js 22.12+ or 24, or a browser. No accounts, paid APIs, model or runtime dependencies. This is a reference implementation with open work. The private npm flag prevents accidental registry publication.
+Requires Node.js 22.12+ or 24 (or a browser for the JS API). Zero runtime dependencies, accounts, or paid APIs.
+
+Install the packed tarball into any folder (no npm registry availability is implied):
 
 ~~~sh
-npm test
-node example.mjs
-npm pack
+npm install /absolute/path/to/open-flow-discovery-0.6.1.tgz
 ~~~
 
-Install the resulting tarball in a separate empty directory with `npm install /absolute/path/to/open-flow-discovery-0.6.1.tgz`, save the snippet below as `first.mjs`, and run `node first.mjs`. No npm registry availability is implied. In the repository, `node scripts/consumer-check.mjs --tsc <path to tsc>` does this in a temporary empty directory, checks stdout against the text block below verbatim, then runs the longer example, the CLI and a strict TypeScript check.
+**Before your first command — three rules that save time:**
+
+1. **`flow-check` always reads from stdin (`< file`), never a positional filename.** Passing `flow-check file.csv` exits `2` (`Invalid arguments`). Use `npx flow-check ... < your-file.csv` (or `node node_modules/open-flow-discovery/cli.js ... < your-file.csv`).
+2. **Understand `--complete`, `completeness`, `status`, and `recorded`:**
+   - **Without `--complete` (the default for CSV, XES, and OCEL):** `report.completeness` is `"unknown"`, every check has `status: "unknown"`, and `totals.gap` is `0` — even when a review is visibly missing — because the tool will not certify a pass or gap unless you say no rows are missing from the export.
+   - **With `--complete`:** `report.completeness` becomes `"attested"` (meaning *you* declared the file complete, not that the tool proved it), and checks report `"observed"` or `"gap"` (staying `"unknown"` only when tied timestamps make order ambiguous).
+   - **With `--explain`:** stdout wraps `{report, explanation}` with human-readable `sentence` text, 1-based line numbers, and `explanation.cases[].checks[].recorded` (`"observed"` or `"gap"` for what the present rows say even when `--complete` is omitted, or `null` on a timestamp tie). Raw `report.cases[].report.checks[]` does **not** include `recorded`.
+3. **Quote `";"` and `"|"` in your shell** when passing `--delimiter`, or the shell treats them as command separators.
+
+Run your first check on a CSV file using the built-in `release-review` preset (`review` required before `publish`, reset by `edit`):
+
+~~~sh
+npx flow-check --format csv --preset release-review --complete --explain < your-file.csv
+~~~
+
+### Your file → your flags
+
+| Your file | Command & flags | Notes |
+| --- | --- | --- |
+| Comma CSV (`.csv`), standard headers | `npx flow-check --format csv --preset release-review --complete --explain < file.csv` | Matches `case`/`case_id`/`case id`/`caseid`/`case:concept:name`, `activity`/`step`/`event`/`concept:name`, `timestamp`/`time`/`time:timestamp` (case-insensitive). |
+| Semicolon CSV (European spreadsheets) | `npx flow-check --format csv --delimiter ";" --preset release-review --complete --explain < file.csv` | Always quote `";"`. Delimiters are never guessed. |
+| Tab-separated (`.tsv`) | `npx flow-check --format csv --delimiter tab --preset release-review --complete --explain < file.tsv` | Literal word `tab` (or a real tab character). |
+| Pipe-separated (`.txt`) | `npx flow-check --format csv --delimiter "\|" --preset release-review --complete --explain < file.txt` | Always quote `"\|"`. |
+| Custom CSV column names | Add `--column case=COL --column activity=COL --column timestamp=COL` | Repeatable; matched exactly against trimmed headers. Add `--column id=COL` when your file has an event-ID column such as `event_id`. |
+| XES (`.xes`) | `npx flow-check --format xes --preset release-review --lifecycle complete --complete --explain < file.xes` | `--lifecycle complete` counts finished work (normal choice). `--lifecycle all` also counts `schedule`, `start`, `withdraw`, and `ate_abort`. Required whenever the file contains non-`complete` transitions. |
+| OCEL 2.0 (`.json`) | `npx flow-check --format ocel --object-type "TYPE" --preset release-review --complete --explain < file.json` | `--object-type` is required when the file has more than one object type; quote names with spaces (e.g. `"Purchase Order"`). Inspect `"objectTypes"` in the JSON to list available types. OCEL 1.0 is not supported. |
+| Single-stream JSON (`{events, policy, missing?}`) | `npx flow-check --explain < input.json` | `--format json` is the default; `policy` lives inside the JSON, so do not pass `--preset` or `--policy`. |
+| Large or multi-stream JSONL (`.jsonl`, > 1 MiB) | `npx flow-check-stream --preset release-review --complete --input file.jsonl` | Streams chunk-by-chunk (no 1 MiB cap). Add `--scope NAME` for one stream, `--only-review` to suppress clean summaries. To find the line of a reset/event id (e.g. `"e6"`), run `grep -n '"id":"e6"' file.jsonl`. |
+
+**Spreadsheets (Excel, Google Sheets, Numbers, LibreOffice):** export as **CSV UTF-8** (`.xlsx` workbooks are ZIP files and cannot be read directly), format long numeric case IDs as **Text** before saving so spreadsheets do not round them into scientific notation like `1.23457E+14`, and use **ISO 8601** timestamps (`2026-03-02T09:00:00Z` or `2026-03-02 09:00:00`). Non-UTF-8 files such as Windows-1252 / Latin-1 fail with `Invalid CSV input.` (no line number); convert first with `iconv -f WINDOWS-1252 -t UTF-8 file.csv > file-utf8.csv`.
+
+**Writing your own rule (`--policy FILE`):** save a JSON file (up to 1 MiB) with `{rules, complete?, version?}` — **omit `scope`** for CSV/XES/OCEL because each case in the log is its own stream (`--complete` on the CLI overrides `complete` in the file; `--preset` rules run before `--policy` rules):
+
+~~~json
+{
+  "version": "1.0",
+  "complete": true,
+  "rules": [
+    { "id": "release-review", "before": "publish", "require": ["review", "test"], "reset": ["edit", "hotfix"] }
+  ]
+}
+~~~
+
+~~~sh
+npx flow-check --format csv --policy policy.json --explain < file.csv
+~~~
+
+**Filtering long `--explain` output:** `flow-check` writes the complete JSON report to stdout (hundreds of cases can be tens of thousands of lines). Pipe stdout to a one-line Node filter to print totals, warnings, and only cases that are not `observed`:
+
+~~~sh
+npx flow-check --format csv --preset release-review --complete --explain < big.csv \
+  | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); console.log("totals:", d.report.totals); if (d.report.warnings) console.log("warnings:", d.explanation.warnings); for (const c of d.explanation.cases) { for (const k of c.checks) if (k.status!=="observed") console.log(c.stream, k.sentence); for (const r of c.rules) console.log(c.stream, r.sentence); }'
+~~~
+
+### What you see → what it means → what to do
+
+| What you see | What it means | What to do |
+| --- | --- | --- |
+| **Exit `0`** (empty stderr) | At least one case; every rule triggered after its latest reset; zero `gap`, zero `unknown`, zero `warnings`, complete coverage. | Nothing to investigate in the recorded checks. |
+| **Exit `1`** (`Review needed (exit code 1)...` on stderr, valid JSON on stdout) | **Not a parse error.** At least one check is `gap` or `unknown`, a rule is `untriggered`/`undetermined`, coverage is incomplete (`--complete` omitted), or `report.warnings` is present. | Read stdout JSON (use the filter above on large files). Check `totals`, `unseenSteps`, `warnings`, and each non-`observed` sentence. |
+| **Exit `2`** (empty stdout, fixed message on stderr) | Missing/invalid flag, malformed or unsupported file, or exceeded limit (never echoes raw input or flag values). | Check whether a **flag** is missing (e.g. `--delimiter ";"` for semicolon CSV, `--object-type` for multi-type OCEL, `--lifecycle` for XES) vs a **bad file** (stderr names the 1-based line when known; for the exact `FlowError.code`, call `parseCsv`/`parseXes`/`parseOcel` in Node). |
+| `status: "unknown"` with `completeness: "unknown"` | `--complete` was not passed, so `totals.gap` stays `0` even if rows show a gap. | Check `explanation.cases[].checks[].recorded` (with `--explain`), or pass `--complete` if you attest the export has no missing rows. |
+| `status: "unknown"` with `order.reason: "ambiguous-order"` | Two events in the same case have overlapping timestamp precision intervals (for example, same-day date-only rows `2026-03-02`), so order cannot be proven. | Export higher-precision timestamps (with time and offset), or pass `--order document` only if you attest file row order is true order. |
+| `untriggered` (and `0` checks with exit `1`) | The rule's `before` step never appeared after the latest reset. **This means "rule did not apply", NOT "passed".** | Check `report.unseenSteps` and your activity names (or in OCEL, check another `--object-type`). |
+| `report.unseenSteps` | Rule step names (`before`, `require`, `reset`) that never appeared anywhere in the parsed log (exact string match). | Check for typos, capitalization, or trailing spaces (e.g. `"Edit "` vs `"edit"`). In OCEL, a step linked only to another object type also lands here. |
+| `skipped.unrelated` (OCEL) | Events with no relationship to the chosen `--object-type` (either unlinked to any object, or linked only to a *different* object type). | Inspect other object types from `"objectTypes"` in the file if a rule step belongs to another type; check `warnings` (`unplaced-event`) for rule steps linked to no object at all. |
+| `skipped.lifecycle` (XES) | Events dropped by your `--lifecycle` filter. | Verify you want `--lifecycle complete` (finished work) rather than `--lifecycle all`, and check `warnings` (`unfinished-step`) for started/unfinished resets. |
+| `totals.tied > 0` with `totals.unknown: 0` | `totals.tied` counts all overlapping timestamps anywhere in the log, including steps unrelated to your rules. | Safe to ignore for these rules if `totals.unknown` is `0`: only ties that can change a rule's outcome turn a check `unknown`. |
+| `report.warnings` / `explanation.warnings` (when present) | Optional list of input-quality doubts (absent when empty): `similar-step`, `similar-case`, `rounded-case`, `repeated-event-id`, `unplaced-event`, `unfinished-step`. Forces exit `1` without mutating checks or guessing fixes. | Inspect the named line numbers and fix the export or rule before trusting any `observed` check. |
+
+**Output JSON shapes at a glance:**
+- **`parseCsv` / `parseXes` / `parseOcel`:** `{ format, order, cases: [{ stream, events: [{ id, stream, step, seq, line }] }], skipped: { replayed, lifecycle, unrelated } }` (note: each case is under `.stream`, even when the CSV column is `case`).
+- **`inspectLog` / `report`:** `{ format, order, complete, completeness, cases: [{ stream, report: { complete, checks, untriggered, undetermined, coverage } }], totals: { cases, events, tied, observed, gap, unknown }, skipped: { replayed, lifecycle, unrelated }, unseenSteps, warnings? }`.
+- **`explainLog` / `explanation`:** `{ cases: [{ stream, summary: { observed, gap, unknown, untriggered, undetermined }, checks: [{ ..., status, recorded, sentence, causes, resolve, exhaustive }], rules: [{ rule, status, sentence, causes, resolve, exhaustive }], coverage }], warnings? }` (`checks` holds triggered checks; `rules` holds pending `untriggered` / `undetermined` rules).
+
+## Compare two exports or two policies
+
+### Compare two log exports (e.g. `release-v1.csv` vs `release-v2.csv`)
+
+`flow-check` checks one file at a time (`createFlowHistory` and `backfillInspect` are for late-event backfill on a single stream, not diffing two files). To see which cases changed between an older and a newer export, inspect both files with the same policy and compare their `explanation` sentences per case:
+
+~~~ts
+import {readFileSync} from 'node:fs'
+import {explainLog, inspectLog, parseCsv, presetRule} from 'open-flow-discovery'
+
+const policy = {complete: true, rules: [presetRule('release-review')]}
+const run = (path, opts) => {
+  const log = parseCsv(readFileSync(path, 'utf8'), opts)
+  const exp = explainLog(inspectLog(log, policy), log, policy)
+  return new Map(exp.cases.map(c => [c.stream, c.checks.map(k => ({status: k.status, line: k.trigger.line, sentence: k.sentence}))]))
+}
+
+const v1 = run('release-v1.csv')
+const v2 = run('release-v2.csv', {delimiter: ';'}) // pass file-specific options when needed
+for (const id of new Set([...v1.keys(), ...v2.keys()])) {
+  const a = v1.get(id) ?? [], b = v2.get(id) ?? []
+  if (JSON.stringify(a.map(x => x.status)) !== JSON.stringify(b.map(x => x.status))) {
+    console.log(id, '\n  before:', a, '\n  after: ', b)
+  }
+}
+~~~
+
+### Compare two policies on one log (`comparePolicies`)
+
+**Important `scope` rule:**
+- Multi-case log functions (`inspectLog`, `inspectCsv`, CLI `--policy FILE`) **forbid** `policy.scope` (each case in the log is its own stream).
+- Single-stream functions (`inspect`, `inspectWindow`, `comparePolicies`, `createFlowHistory`) **require** `policy.scope` and take **one case's `events` array** (`c.events`), not the whole `parseCsv()` log. Passing a parsed log or a policy without `scope` fails with `FlowError: invalid stream` (`ERR_INVALID_STREAM`).
+
+Loop over `log.cases` and attach `{...policy, scope: c.stream}`:
+
+~~~ts
+import {readFileSync} from 'node:fs'
+import {comparePolicies, parseCsv} from 'open-flow-discovery'
+
+const log = parseCsv(readFileSync('release-v1.csv', 'utf8'))
+const before = JSON.parse(readFileSync('policy-v1.json', 'utf8'))
+const after = JSON.parse(readFileSync('policy-v2.json', 'utf8'))
+
+for (const c of log.cases) {
+  const diff = comparePolicies(c.events, {...before, scope: c.stream}, {...after, scope: c.stream})
+  for (const item of diff.checks.changed) {
+    console.log(c.stream, item.rule, item.before.status, '->', item.after.status, {statusChanged: item.statusChanged})
+  }
+}
+~~~
+
+**Watch `statusChanged`:** `diff.checks.changed` lists every check whose output changed in *any* field — including an `observed` check that gained an extra `evidence` step (`item.statusChanged === false`). Filter on `item.statusChanged` when you only want verdict flips (`observed` ↔ `gap` ↔ `unknown`).
+
+## JavaScript quick start: 3-column CSV to explained report
+
+Save the snippet below as `first.mjs` in an empty directory after installing `open-flow-discovery-0.6.1.tgz`, and run `node first.mjs`. (From a repository checkout, `npm test`, `node example.mjs`, `npm pack`, and `node scripts/consumer-check.mjs --tsc <path to tsc>` verify this snippet's stdout verbatim in a temporary empty directory, then run the longer example, the CLI, and a strict TypeScript check.)
 
 ~~~js
 import {explainLog, inspectLog, parseCsv, presetRule} from 'open-flow-discovery'
@@ -62,13 +192,13 @@ console.log(JSON.stringify({
 node node_modules/open-flow-discovery/cli.js --format csv --preset release-review --explain < node_modules/open-flow-discovery/examples/release-log.csv
 ~~~
 
-### Common log formats, presets and timestamp ties
+## Log formats, presets, timestamps and what software cannot see
 
-All three parsers are zero-dependency, browser-safe, and fail closed with a 1-based `FlowError.line` (never echoing raw input text into `message`):
+All three parsers are zero-dependency, browser-safe, and reject syntax or schema errors with a 1-based `FlowError.line` (never echoing raw input text into `message`). Input-quality issues that are syntactically valid (near-miss step spellings, rounded spreadsheet IDs, repeated unmapped event IDs, unlinked events, non-complete lifecycles) are flagged rather than silently corrected; see the limits below for cases no file parser can detect alone.
 
-- **CSV** (`parseCsv(text, options?)` / `inspectCsv(text, policy, options?)`): RFC 4180 (BOM stripped; CRLF, LF or CR; empty lines skipped; cell values preserved untrimmed except timestamps). Default delimiter is `,`; pass `delimiter: ';'` / `'\t'` / `'|'` (never guessed). Default headers match case-insensitive aliases (`case`/`case_id`/`case id`/`caseid`/`case:concept:name`, `activity`/`step`/`event`/`concept:name`, `timestamp`/`time`/`time:timestamp`), or pass explicit `columns: {case, activity, timestamp, id?}` (matched exactly against trimmed headers). Missing/ambiguous headers fail with `ERR_UNKNOWN_COLUMN` at the header line; ragged rows, stray quotes, and unclosed quotes fail with `ERR_MALFORMED_LOG`. Without an `id` column, ids are `L<line>`.
-- **XES** (`parseXes(xml, options?)` / `inspectXes(xml, policy, options?)`): Small IEEE 1849 reader with limited XML support. It is not a full XML validator (5 standard entities, numeric refs, CDATA, comments, processing instructions; `DOCTYPE` rejected with `ERR_MALFORMED_LOG`). Reads direct children of `<trace>` and `<event>`, ignores `<global>`, keeps empty traces, and assigns `E<n>` ids. If any `lifecycle:transition` is not `complete`, you must pass `lifecycle: 'all'` or an explicit list of values to keep (`ERR_LIFECYCLE`); dropped events are counted in `skipped.lifecycle`.
-- **OCEL 2.0** (`parseOcel(json, options?)` / `inspectOcel(json, policy, options?)`): strict RFC 8259 JSON parser with 1-based line numbers, duplicate-key rejection (`ERR_MALFORMED_LOG`), and depth limit 64 (`order: 'document'` is rejected). Pass `objectType` when the file declares more than one type (`ERR_OBJECT_TYPE`). Each object of that type becomes a case; events linked to several objects appear in each; unlinked events are counted in `skipped.unrelated`.
+- **CSV** (`parseCsv(text, options?)` / `inspectCsv(text, policy, options?)`): RFC 4180 (UTF-8 BOM stripped; CRLF, LF or CR; empty lines and all-blank rows skipped; cell values preserved untrimmed except timestamps). Default delimiter is `,`; pass `delimiter: ';'` / `'\t'` / `'|'` (never guessed). Default headers match case-insensitive aliases (`case`/`case_id`/`case id`/`caseid`/`case:concept:name`, `activity`/`step`/`event`/`concept:name`, `timestamp`/`time`/`time:timestamp`), or pass explicit `columns: {case, activity, timestamp, id?}` (matched exactly against trimmed headers). Missing/ambiguous headers fail with `ERR_UNKNOWN_COLUMN` at the header line; ragged rows, stray quotes, and unclosed quotes fail with `ERR_MALFORMED_LOG`. Without an `id` column, ids are `L<line>`.
+- **XES** (`parseXes(xml, options?)` / `inspectXes(xml, policy, options?)`): Small IEEE 1849 reader with limited XML support. It is not a full XML validator (5 standard entities, numeric refs, CDATA, comments, processing instructions; `DOCTYPE` rejected with `ERR_MALFORMED_LOG`). Reads direct children of `<trace>` and `<event>`, ignores `<global>`, keeps empty traces, and assigns `E<n>` ids — **`E<n>` is the 1-based ordinal `<event>` element in the file**, which lets you pinpoint an event in minified single-line XES files where every witness reports `(line 1)`. If any `lifecycle:transition` is not `complete`, pass `lifecycle: ['complete']` (normal choice for finished work; `--lifecycle complete` on the CLI), `lifecycle: 'all'`, or an explicit list of values (`ERR_LIFECYCLE`); dropped events are counted in `skipped.lifecycle`.
+- **OCEL 2.0** (`parseOcel(json, options?)` / `inspectOcel(json, policy, options?)`): strict RFC 8259 JSON parser with 1-based line numbers, duplicate-key rejection (`ERR_MALFORMED_LOG`), and depth limit 64 (`order: 'document'` is rejected; OCEL 1.0 is not supported). Pass `objectType` when the file declares more than one type (`ERR_OBJECT_TYPE`). Each object of that type becomes a case; events linked to several objects appear in each; events not linked to the chosen type (including events linked only to *other* object types) are counted in `skipped.unrelated`.
 
 **Built-in presets** (`PRESETS` and `presetRule(name, overrides?)`, pass `reset: null` to drop the reset):
 
@@ -78,7 +208,55 @@ All three parsers are zero-dependency, browser-safe, and fail closed with a 1-ba
 | `shipment-scan` | `ship` | `['scan']` | `'repack'` | Scan before ship, again after repack. |
 | `payment-approval` | `pay` | `['approve']` | `'amend'` | One approval covers subsequent payments until an `amend` resets it. |
 
-**Order and equal timestamps:** `order: 'time'` (default) accepts strict ISO 8601 (up to 9 fractional digits, date-only counts as without offset; leap second `:60` rejected) or plain integers; mixing offset, no-offset and integer timestamps fails with `ERR_INVALID_TIMESTAMP`. Each timestamp covers its stated precision (for example `11:00` covers `11:00:00` up to `11:01:00`). Overlapping events share a `seq` group and are **never silently ordered**: checks affected by a tie become `unknown` with `order: {reason: 'ambiguous-order', tied}` (and passing them directly to `inspectWindow` fails with `ERR_AMBIGUOUS_SEQUENCE`). Pass `order: 'document'` (CSV and XES only) to attest file order is true order; a timestamp ending at or before the previous event starts fails with `ERR_CONFLICTING_ORDER`.
+**Accepted timestamp forms and ties (`order: 'time'`, default):**
+- **Accepted ISO 8601:** `T`, `t`, or a **space** separator (`2026-03-02T09:00:00Z`, `2026-03-02 09:00:00`, `2026-03-02T09:00:00.123456+08:00`, `2026-03-02 09:00:00+00` two-digit offsets when minutes are present, `2026-03-02T09:00`, or date-only `2026-03-02`), with up to 9 fractional digits. Date-only values count as no-offset.
+- **Accepted integers:** plain safe integers (e.g. `1709370000`), all using the same unit.
+- **Rejected (`ERR_INVALID_TIMESTAMP`):** locale dates (`03/02/2026`, `2/3/26`), named zones (`UTC`, `EST`), leap seconds (`:60`), or mixing offset, no-offset, and integer timestamps in one file.
+- **Precision intervals & ties:** each timestamp covers its stated precision (`11:00` covers `11:00:00` up to `11:01:00`; `2026-03-02` covers the whole day). Overlapping events in a case share a `seq` group and are **never silently ordered**: checks affected by a tie become `unknown` with `order: {reason: 'ambiguous-order', tied}` (and passing tied events directly to `inspectWindow` fails with `ERR_AMBIGUOUS_SEQUENCE`). Pass `order: 'document'` (CSV and XES only) to attest file order is true order; a timestamp ending at or before the previous event starts fails with `ERR_CONFLICTING_ORDER`.
+
+### What the tool cannot verify from the file alone
+
+Software cannot see facts absent from the bytes. Keep these six limits in mind before treating an `observed` report as final:
+
+1. **Midnight-padded dates:** `2026-03-02` ties all events on that day as `unknown`, but `2026-03-02 00:00:00` is read as exact midnight — if an upstream export padded a date-only field with `00:00:00`, the parser cannot tell.
+2. **Local times across daylight-saving (autumn) clock changes:** timestamps without a UTC offset (such as `2026-11-01T01:30:00`) cannot distinguish the first and second pass of a repeated hour and can sort out of real order. Always export UTC offsets (`Z` or `±HH:MM`) across DST boundaries.
+3. **Mixed integer timestamp units:** seconds (`1700000000`) and milliseconds (`1700000000000`) in the same column are both valid integers and will misorder events silently.
+4. **`--order document` on reversed exports:** when you attest file order, a newest-first file with no timestamps (or non-conflicting timestamps) is read backwards.
+5. **Sequence holes in JSON and JSONL:** `seq: 0` followed by `seq: 2` is **not** flagged as a missing event (`seq` defines order only, so `10, 20, 30` is valid). Declare lost sequence numbers explicitly in `missing` (e.g. `[[1, 1]]`).
+6. **Clean line-boundary truncation & intentional warning scope:** a file cut off mid-line fails to parse, but a file cut off cleanly at a newline looks syntactically valid (`--complete` is your attestation). Also note that `similar-step` warnings do not run on JSON or JSONL streaming inputs (whose checkpoint format is fixed), and case IDs differing only in letter case (`r1` vs `R1`) stay distinct on purpose because many ID schemes are case-sensitive.
+
+## CLI reference
+
+Run `node node_modules/open-flow-discovery/cli.js < node_modules/open-flow-discovery/example.json`. The sample deliberately exits 1 for review.
+
+~~~sh
+flow-check [--format json|csv|xes|ocel] [--preset NAME] [--policy FILE] [--complete] \
+  [--column key=name] [--delimiter ,|;|tab||] [--object-type NAME] [--lifecycle VALUE|all] \
+  [--order time|document] [--explain] [--max-output-bytes N] [--max-checks N] < input
+~~~
+
+- **JSON (default, or `--format json`):** one strict UTF-8 JSON object up to 1 MiB with `events`, `policy` and optionally `missing`. Other keys are invalid. Only `--explain`, `--max-output-bytes` and `--max-checks` are allowed with JSON. With `missing`, the CLI runs `inspectWindow`; without it, `inspect` (the 0.3 fields plus `historyFingerprint`).
+- **Log formats (`--format csv|xes|ocel`):** strict UTF-8 up to 1 MiB on stdin (the parser API accepts up to 64 MiB). Require at least one `--preset` (repeatable) or `--policy FILE` (JSON up to 1 MiB with `{rules, complete?, version?}`, no `scope`). Preset rules come before file rules; `--complete` overrides the file. Use `--column key=name` (repeatable; keys: `case`, `activity`, `timestamp`, `id`) and `--delimiter` (quote `";"` and `"|"`) for CSV, `--lifecycle` (repeatable or `all`) for XES, `--object-type` for OCEL, and `--order time|document` for CSV/XES.
+- **`--explain`:** wraps the JSON report on stdout as `{report, explanation}` (using `explainReport` for JSON and `explainLog` for logs).
+- **Exit codes:** Exit `0` requires at least one case and means all configured rules triggered after their latest resets, with no historical gaps, no unknown checks, no undetermined rules, no input warnings, and complete coverage (no missing ranges); stderr stays empty. Exit `1` means review: stdout is unchanged JSON and stderr prints one fixed hint line pointing to the report. Exit `2` means invalid arguments or input, or an exceeded limit; stdout stays empty and stderr names the fixed reason (including line number when known, never echoing input values, flag values or paths).
+- **Budgets:** `--max-output-bytes` (default 16 MiB, at most 256 MiB) bounds every byte written to stdout, including the final newline. `--max-checks` (default and maximum 100,000) bounds checks across the whole input. Both apply before any report text exists.
+
+### Large JSONL streaming (`open-flow-discovery/stream`)
+
+For streams larger than the 1 MiB JSON CLI limit, the separate Node-only subpath `open-flow-discovery/stream` (`streamInspect`) and `flow-check-stream` CLI process JSON Lines chunk-by-chunk with atomic checkpoint/resume (never imported by `index.js` or `browser.js`):
+
+~~~sh
+flow-check-stream --policy FILE | --preset NAME [--scope NAME] [--complete] \
+  [--input FILE] [--output FILE] [--checkpoint FILE] [--checkpoint-every N] \
+  [--max-streams N] [--max-identity-entries N] [--only-review]
+~~~
+
+- **Paths & staging:** output and checkpoint paths must be distinct from each other and every input. File output is staged beside the target and renamed on completion; keep the `.partial` file alongside an unfinished checkpoint for resume. Put missing ranges on their own JSONL lines.
+- **Streams & limits:** with `policy.scope` (or `--scope`), only that stream is accepted; without it, up to `maxStreams` (1 to `LIMITS.maxStreams`, default 10,000) streams are tracked within `LIMITS.maxStreamStateBytes` (64 MiB), and each chunk stages at most 16 MiB of check output (`ERR_OUTPUT_LIMIT`).
+- **Locating a finding line:** `flow-check-stream` has no `--explain` flag; a gap reports the trigger/reset event `id` (for example `"e6"`). Locate its line in the JSONL file with `grep -n '"id":"e6"' file.jsonl`.
+- **Exit codes & crash recovery:** exits `0` on clean complete coverage, `1` with `MESSAGES.review` on stderr, `2` on error. Checkpoints fsync output and verify byte offsets and 64 KiB tail hashes on resume; see [architecture](docs/ARCHITECTURE.md) for full storage and recovery details.
+
+## JavaScript API
 
 ### Windows, snapshots and output budgets
 
@@ -117,15 +295,15 @@ console.log(history.revision(1).report.checks[0].status, '->', rev2.report.check
 
 When a rule changes between triggered, untriggered and undetermined, `rev2.summary.pendingChanges` gives the previous state, new state and reason. `summary.changed` counts historical check corrections only.
 
-discover(events, options) compares a linear path. inspect(events, policy) sorts one stream, deduplicates exact replays, and indexes rules by trigger. A forward scan tracks the most recent prerequisite and reset. Checks describe history. untriggered lists each rule with no checkpoint since its own latest reset. Unknown coverage cannot yield a passing CLI status.
+`discover(events, options)` compares a linear path. `inspect(events, policy)` sorts one stream, deduplicates exact replays, and indexes rules by trigger. A forward scan tracks the most recent prerequisite and reset. Checks describe history. `untriggered` lists each rule with no checkpoint since its own latest reset. Unknown coverage cannot yield a passing CLI status.
 
-## API
+### Exported functions
 
 | Function | Purpose | Ticket |
 | --- | --- | --- |
 | `discover(events, options)` | Compare a linear path with an expected order. Unchanged. | FL-04 |
 | `inspect(events, policy)` | Check every trigger against earlier evidence in its cycle. A rule's `reset` may be one step or a non-empty list of unique steps (order-independent; a single-element list equals that string). Unchanged output. | FL-01 to FL-04 |
-| `inspectWindow(events, policy, {missing, maxChecks})` | inspect with closed ranges `[start, end]` of lost sequence numbers. A check that a lost event could change is `unknown` and names the range in `hidden`. Pending rules split into `untriggered` and `undetermined`. `maxChecks` is 1 to 100,000, as `--max-checks`. | FL-05 |
+| `inspectWindow(events, policy, {missing, maxChecks})` | `inspect` with closed ranges `[start, end]` of lost sequence numbers. A check that a lost event could change is `unknown` and names the range in `hidden`. Pending rules split into `untriggered` and `undetermined`. `maxChecks` is 1 to 100,000, as `--max-checks`. | FL-05 |
 | `normalizeRanges(ranges)` | Validate, sort and merge adjacent or overlapping ranges. | FL-05 |
 | `encodeReport(value, {maxOutputBytes, space})`, `encodedLength(value, {space})` | Exact UTF-8 size of `JSON.stringify(value, null, space)`, measured without building the text. Encode only when it fits. | FL-06 |
 | `createSnapshot(policy, {maxIdentityEntries, maxRanges})`, `resumeInspect(snapshot, events, policy, options)`, `policyDigest(policy)` | Versioned JSON snapshot (`snapshotVersion: 2`, reads 1) and a pure resume function. Concatenated checks equal the batch result. | FL-07 |
@@ -133,10 +311,10 @@ discover(events, options) compares a linear path. inspect(events, policy) sorts 
 | `openFlow({store, policy})`, `createMemoryStore()` | Durable use: a journal and checkpoints in a store you provide. After a crash, state and reports equal an uninterrupted run. `open-flow-discovery/file-store` has a single-writer store for local files (no lock or compare-and-set). | FL-09 |
 | `openFlow({store, policy, asyncIdentityIndex, indexTimeoutMs, signal})`, `createMemoryAsyncIdentityIndex()` | Batched asynchronous exact identity index (`getMany` once, journal, `commit`, checkpoint) with deterministic conflict checks, timeout/abort handling and multi-writer CAS concurrency safety when paired with a compare-and-set store (`createMemoryStore` or a host CAS store; `createFileStore` is single-writer). | FL-13 |
 | `analyzeFlow(events, options)` | Repeated handoffs, skipped steps, rework, active and waiting time, with counts and witnesses. Says when timestamps cannot answer. | FL-10 |
-| `comparePolicies(events, before, after, options)`, `rollbackTo(policy, snapshots)` | What another version of the rules would have said about the same history, and the saved state to continue from after a return. | FL-12 |
+| `comparePolicies(events, before, after, options)`, `rollbackTo(policy, snapshots)` | What another version of the rules would have said about the same single-stream history (pass `scope: c.stream` per case for CSV/XES/OCEL logs), and the saved state to continue from after a return. | FL-12 |
 | `PRESETS`, `presetRule(name, overrides?)` | Frozen rule templates (`release-review`, `shipment-scan`, `payment-approval`); pass `reset: null` to remove the reset. | logs |
 | `parseCsv`, `parseXes`, `parseOcel`, `inspectLog`, `inspectCsv`, `inspectXes`, `inspectOcel` | Zero-dependency log parsers and multi-case inspection (`complete` defaults to `false`; `scope` forbidden; overlapping timestamps reported honestly in `order`). | logs |
-| `explainCheck`, `explainReport`, `explainDiscover`, `explainLog` | Additive human- and machine-readable explanations (`sentence`, ordered `causes`, matching `resolve`, `recorded`, `exhaustive`). Reports may carry a JSON `historyFingerprint` with the count and hash of ordered event ids, steps and sequence numbers. Stored snapshots and checkpoints are unchanged. When the report and supplied events or fully retained snapshot can be compared, a mismatch raises `ERR_INVALID_REPORT`. Make a new report after any change. Otherwise explanations use the available evidence. Snapshot gaps always yield non-exhaustive explanations. | explain |
+| `explainCheck`, `explainReport`, `explainDiscover`, `explainLog` | Additive human- and machine-readable explanations (`sentence`, ordered `causes`, matching `resolve`, `recorded`, `exhaustive`). Reports may carry a JSON `historyFingerprint`. When a report and supplied events or fully retained snapshot disagree, raises `ERR_INVALID_REPORT`. Snapshot gaps always yield non-exhaustive explanations. | explain |
 | `createFlowHistory(policy, {checkpointEvery?})`, `backfillInspect({events, missing}, late, policy, options?)` | Late-event backfill with checkpoint rewind, exact range splitting/resolution, atomic failure rollback and immutable queryable revisions matching `inspectWindow`. | backfill |
 | `FlowError`, `LIMITS`, `SNAPSHOT_VERSION` | Errors with a fixed message, stable `code` and optional 1-based `line`. Resource limits. | all |
 
@@ -146,42 +324,7 @@ An event id is a non-blank string or an integer from 1. A sequence number is an 
 
 Types are in [index.d.ts](index.d.ts). The snapshot JSON Schemas are exported as `open-flow-discovery/schema/snapshot-v2.schema.json` and `snapshot-v1.schema.json`. Outputs of the new functions are deeply frozen. The [architecture](docs/ARCHITECTURE.md) gives the exact semantics and the snapshot invariants. Upgrading: [migration](docs/MIGRATION.md).
 
-### Ids across calls
-
-By default, a snapshot holds the latest 1,024 event ids and the highest forgotten id of each type. This proves that strictly increasing ids are new. A proven exact retry is a no-op. A new id at a sequence number the snapshot still holds raises `ERR_AMBIGUOUS_SEQUENCE` before the stale check. At or below `lastSeq`, a known new event at any other sequence number raises `ERR_STALE_EVENT`. An unverifiable retry in forgotten history raises `ERR_EXPIRED_EVENT`. To verify older retries or random ids on longer streams, pass a host index:
-
-~~~ts
-const index = {
-  get: (stream, id) => db.find(stream, id),              // {seq, step} or undefined
-  set: (stream, id, record) => db.insert(stream, id, record),
-}
-resumeInspect(snapshot, events, policy, {identityIndex: index})
-~~~
-
-Without it, a check whose approval has an id that could be an old one is `unknown`, never `observed`. Its `identity` field names the event.
-
-### Survive a crash
-
-~~~ts
-import {openFlow} from 'open-flow-discovery'
-import {createFileStore} from 'open-flow-discovery/file-store'
-
-const flow = await openFlow({policy, store: createFileStore('./flows')})
-if (flow.last) save(flow.last)                       // the last report, in case it was lost
-const {batch, report} = await flow.append(events)    // returns once the batch is on disk
-~~~
-
-Await each `append`, repeat a batch until it returns, and store reports under their `batch` number. The same batch again gives the same report. The same batch means the same events, the same `missing` ranges and the same `maxChecks`: with another limit it is a new batch, and its events, already known, give no checks. After `ERR_STORAGE` or `ERR_CONCURRENT_WRITE`, call `openFlow` again first.
-
-**Transactional stores and rollbacks.** If your `FlowStore` writes inside an outer database transaction and that transaction rolls back after `append` resolved, discard the `DurableFlow` instance: its in-memory state holds the rolled-back batch, and reusing it against a store that ignores state digests can lose a reset and report a false `observed`. Call `openFlow` again against the committed store and repeat the batch. `openFlow` also rebuilds and verifies the committed state digest (`[snapshot, contentDigest, report, identity]`) from `store.load` up to `last.batch` before answering `replayed: true` (refusing any history whose state or answer differs with `ERR_CONCURRENT_WRITE`), and passes `{batch, expectedBatch, digest, expectedDigest}` to every `append` and `checkpoint` call:
-- In `store.append`: store `context.digest` alongside the journal row (in a nullable `digest` column), and compare-and-set on both `context.expectedBatch` and `context.expectedDigest` (the previous batch's digest, or `null` at batch 0), returning `{conflict: true}` or throwing `ERR_CONCURRENT_WRITE` on mismatch. For pre-0.6.1 rows or checkpoints whose stored digest is `NULL` (`lastBatch > 0`), compare by `context.expectedBatch` only for that write and store `context.digest` on the new row (never keep a `DurableFlow` across transactions while 0.6.0 writers or `NULL` tips remain; a stale write on a `NULL` tip can lock the stream or overwrite the checkpoint).
-- In `store.checkpoint`: `context.expectedBatch` and `context.expectedDigest` are the flow's previous checkpoint batch and digest, not the last batch. Never regress below the stored checkpoint; refuse when `context.batch` is below the stored checkpoint or above the last stored batch, when `context.batch > storedCheckpointBatch` has no journal row, OR when the stored digest at `context.batch` (from the journal row for `context.batch`, or the stored checkpoint when `context.batch` equals the stored checkpoint batch) is non-`NULL` and differs from `context.digest`. When the stored digest at `context.batch` is `NULL` (written before 0.6.1), accept by batch number and store `context.digest` on the new checkpoint, keeping journal records above `context.batch`. See [migration](docs/MIGRATION.md#from-060-to-061) for rolling upgrades with 0.6.0 writers, rollbacks to 0.6.0, `NULL`-tip consequences, and repairing a locked stream.
-
-**Opening per user action (small batches).** A host that calls `openFlow` for each action with batches of 1 to 3 events replays every uncheckpointed journal record on open. Pass an identity index with `maxIdentityEntries: 0` and a low `checkpointEvery` (such as `1`) to keep open time flat ([benchmarks](docs/BENCHMARKS.md#open-per-action-with-small-batches-1-to-3-events)).
-
-**Late-arriving events after a gap.** In strict `resumeInspect` and `openFlow`, sequence numbers already declared in `missing` cannot be filled retroactively (`ERR_EVENT_IN_MISSING_RANGE` / `ERR_STALE_EVENT`). When you need true retroactive backfill of late events (and hold the original events without compaction), use `createFlowHistory` (stateful, immutable `revision(0..N)`) or `backfillInspect` (stateless) instead — every revision matches `inspectWindow` over the full merged history byte-for-byte, splits/resolves ranges explicitly, marks events outside prior declared ranges `undeclared: true`, and rolls back atomically on conflicts or limits. In `openFlow`, append late-arriving feed events at new sequence numbers above `lastSeq`, with one rule: **never append a late event of a rule's `require` or `before` step under that step name after an explicit reset**, or it will count as a fresh confirmation of the new cycle and can produce a false `observed`. Record late events from an earlier cycle under a step name outside the rules (for example `'late-signoff'` or `'late-approve'`), or follow them immediately with another explicit reset and fresh confirmations. After a gap between a reset and a trigger, only an explicit reset and fresh confirmations restore `observed` for the new cycle. To pre-check a proposed action before writing, call `inspectWindow` on your stored event list plus the proposed event and declared missing ranges.
-
-### Where the time goes
+### Where the time goes (`analyzeFlow`)
 
 ~~~ts
 import {analyzeFlow} from 'open-flow-discovery'
@@ -201,35 +344,32 @@ With one timestamp per event, `time.status` is `abstained` and the durations are
 
 `import {inspectWindow} from 'open-flow-discovery/browser'` has the same functions. No module behind it uses Node.js.
 
-## CLI
+### Durable streams, replay identity and crash recovery
 
-Run `node node_modules/open-flow-discovery/cli.js < node_modules/open-flow-discovery/example.json`. The sample deliberately exits 1 for review.
+**Ids across calls.** By default, a snapshot holds the latest 1,024 event ids and the highest forgotten id of each type, proving strictly increasing ids are new. For older retries or random ids on longer streams, pass a host `identityIndex` (or `asyncIdentityIndex` with `openFlow`); without one, checks relying on an id that could have been forgotten return `unknown` with `identity` naming the event:
 
-~~~sh
-flow-check [--format json|csv|xes|ocel] [--preset NAME] [--policy FILE] [--complete] \
-  [--column key=name] [--delimiter ,|;|tab||] [--object-type NAME] [--lifecycle VALUE|all] \
-  [--order time|document] [--explain] [--max-output-bytes N] [--max-checks N] < input
+~~~ts
+const index = {
+  get: (stream, id) => db.find(stream, id),              // {seq, step} or undefined
+  set: (stream, id, record) => db.insert(stream, id, record),
+}
+resumeInspect(snapshot, events, policy, {identityIndex: index})
 ~~~
 
-- **JSON (default, or `--format json`):** one JSON object up to 1 MiB with `events`, `policy` and optionally `missing`. Other keys are invalid. Only `--explain`, `--max-output-bytes` and `--max-checks` are allowed with JSON. With `missing`, the CLI runs `inspectWindow`; without it, `inspect` (the 0.3 fields plus `historyFingerprint`).
-- **Log formats (`--format csv|xes|ocel`):** strict UTF-8 up to 1 MiB on stdin. The parser API accepts up to 64 MiB. Require at least one `--preset` (repeatable) or `--policy FILE` (JSON up to 1 MiB with `{rules, complete?, version?}`). Preset rules come before file rules; `--complete` overrides the file. Use `--column key=name` (repeatable; overrides specific columns while keeping default aliases for others; keys: `case`, `activity`, `timestamp`, `id`) and `--delimiter` for CSV, `--lifecycle` (repeatable or `all`) for XES, `--object-type` for OCEL, and `--order time|document` for CSV/XES.
-- **`--explain`:** wraps the JSON report on stdout as `{report, explanation}` (using `explainReport` for JSON and `explainLog` for logs).
-- **Exit codes:** Exit 0 requires at least one case and means all configured rules triggered after their latest resets, with no historical gaps, no unknown checks, no undetermined rules and complete coverage (no missing ranges); stderr stays empty. Exit 1 means review: stdout is unchanged JSON and stderr prints one fixed hint line pointing to the report. Exit 2 means invalid arguments or input, or an exceeded limit; stdout stays empty and stderr names the fixed reason (including line number when known, never echoing input values, flag values or paths).
-- **Budgets:** `--max-output-bytes` (default 16 MiB, at most 256 MiB) bounds every byte written to stdout, including the final newline. `--max-checks` (default and maximum 100,000) bounds checks across the whole input. Both apply before any report text exists.
+**Survive a crash (`openFlow`).** Await each `append`, repeat a batch until it returns, and store reports under their `batch` number. After `ERR_STORAGE` or `ERR_CONCURRENT_WRITE`, or if an outer database transaction rolls back after `append` resolved, discard the `DurableFlow` instance and call `openFlow` again:
 
-### Large JSONL streaming (`open-flow-discovery/stream`)
+~~~ts
+import {openFlow} from 'open-flow-discovery'
+import {createFileStore} from 'open-flow-discovery/file-store'
 
-For streams larger than the 1 MiB JSON CLI limit, the separate Node-only subpath `open-flow-discovery/stream` (`streamInspect`) and `flow-check-stream` CLI process JSON Lines chunk-by-chunk with atomic checkpoint/resume (never imported by `index.js` or `browser.js`):
-
-~~~sh
-flow-check-stream --policy FILE | --preset NAME [--scope NAME] [--complete] \
-  [--input FILE] [--output FILE] [--checkpoint FILE] [--checkpoint-every N] \
-  [--max-streams N] [--max-identity-entries N] [--only-review]
+const flow = await openFlow({policy, store: createFileStore('./flows')})
+if (flow.last) save(flow.last)                       // the last report, in case it was lost
+const {batch, report} = await flow.append(events)    // returns once the batch is on disk
 ~~~
 
-Output and checkpoint paths must be distinct from each other and every input, including policy files, redirected input and file streams with a path or descriptor. File output is staged beside the target and renamed on completion. Keep the `.partial` file alongside unfinished checkpointed output for resume. Put missing ranges on their own lines. Each chunk stages at most 16 MiB of check output before writing. Exceeding that limit fails with `ERR_OUTPUT_LIMIT`.
-
-With `policy.scope` (or `--scope`), only that stream is accepted; without it, up to `maxStreams` (1 to `LIMITS.maxStreams`, default 10,000) streams are tracked with an incremental size check before snapshot serialization (`LIMITS.maxStreamStateBytes`, 64 MiB). Checkpoints fsync output and record `inputBytes`/`outputBytes` with 64 KiB tail hashes. Completed output must match the recorded size and tail hash. For a longer unfinished partial, resume verifies the tail at the checkpoint boundary and continues from a copy of that prefix. The original partial and checkpoint remain in place until publication, so another interruption repeats that recovery. A successful fresh run removes any orphaned partial file (exits 0 on clean complete coverage, 1 with `MESSAGES.review` on stderr, 2 on error).
+- **Compare-and-set stores & rolling upgrades:** `openFlow` verifies committed state digests and passes `{batch, expectedBatch, digest, expectedDigest}` to `store.append` and `store.checkpoint`. See [architecture (FL-09 & FL-13)](docs/ARCHITECTURE.md#fl-09-durable-recovery) and [migration (0.6.0 to 0.6.1)](docs/MIGRATION.md#from-060-to-061) for exact CAS rules, `NULL`-digest tips during rolling upgrades, and repairing a locked stream.
+- **Opening per user action (small batches):** pass an identity index with `maxIdentityEntries: 0` and a low `checkpointEvery` (such as `1`) to keep open time flat ([benchmarks](docs/BENCHMARKS.md#open-per-action-with-small-batches-1-to-3-events)).
+- **Late-arriving events after a gap:** `resumeInspect` and `openFlow` reject filling already-declared `missing` ranges (`ERR_EVENT_IN_MISSING_RANGE` / `ERR_STALE_EVENT`). Use `createFlowHistory` or `backfillInspect` when you need retroactive backfill, or append late events above `lastSeq` under a non-rule step name (never under a rule's `require` or `before` step after an explicit reset).
 
 ## Limits
 

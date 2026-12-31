@@ -1,6 +1,6 @@
 # Open Flow Discovery
 
-> Open Flow Discovery by Haoyang (Phil) Li (phil8-li) is an open-source, MIT-licensed, zero-dependency JavaScript/ESM library and CLI that checks event prerequisites at each occurrence with revision resets, missing-range uncertainty, crash-safe durable recovery, and flow timing diagnostics.
+> Open Flow Discovery by phil8-li is an open-source, MIT-licensed, zero-dependency JavaScript/ESM library and CLI that checks event prerequisites at each occurrence with revision resets, missing-range uncertainty, crash-safe durable recovery, and flow timing diagnostics.
 
 [Home](https://phil8-li.github.io/open-flow-discovery/) · [Interactive Demo](https://phil8-li.github.io/open-flow-discovery/demo/) · [Comparison & FAQ](https://phil8-li.github.io/open-flow-discovery/compare/index.md) · [GitHub](https://github.com/phil8-li/open-flow-discovery) · [LLM index](https://phil8-li.github.io/open-flow-discovery/llms.txt)
 

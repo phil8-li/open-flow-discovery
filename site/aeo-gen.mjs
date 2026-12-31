@@ -101,7 +101,8 @@ function homeHTML() {
   return html.slice(0, a) + metadata(false) + html.slice(b + end.length)
 }
 
-const summary = `${name} by ${owner.name} (${owner.alternateName}) is an open-source, MIT-licensed, zero-dependency JavaScript/ESM library and CLI that checks event prerequisites at each occurrence with revision resets, missing-range uncertainty, crash-safe durable recovery, and flow timing diagnostics.`
+const byline = owner.alternateName && owner.alternateName !== owner.name ? `${owner.name} (${owner.alternateName})` : owner.name
+const summary = `${name} by ${byline} is an open-source, MIT-licensed, zero-dependency JavaScript/ESM library and CLI that checks event prerequisites at each occurrence with revision resets, missing-range uncertainty, crash-safe durable recovery, and flow timing diagnostics.`
 const tableRow = (cells) => `| ${cells.map((cell) => cell.replaceAll('|', '\\|')).join(' | ')} |`
 const docsList = `- [README and quick start](${repo}#readme)
 - [About](${source}docs/ABOUT.md)
