@@ -6,6 +6,7 @@ import {codeList, isCode, isRecord, onlyKeys, own} from './input.js'
 import {inspectLimited} from './inspect.js'
 import {inspectWindow} from './window.js'
 import {encodeReport} from './encode.js'
+import {parseStrictJson} from './json-lines.js'
 import {LIMITS} from './limits.js'
 import {PRESETS, presetRule} from './presets.js'
 import {parseCsv} from './csv.js'
@@ -17,12 +18,30 @@ import {explainLog, explainReport} from './explain.js'
 const USAGE =
   'Usage: flow-check [--format json|csv|xes|ocel] [--preset NAME] [--policy FILE] [--complete] ' +
   '[--column key=name] [--delimiter ,|;|tab||] [--object-type NAME] [--lifecycle VALUE|all] ' +
-  '[--order time|document] [--explain] [--max-output-bytes N] [--max-checks N] < input'
+  '[--order time|document] [--explain] [--max-output-bytes N] [--max-checks N] < input\n' + `
+Reads one file from standard input, so put < before the file name. A log format needs --preset or --policy.
+Example: flow-check --format csv --preset release-review --complete --explain < releases.csv
+
+  --format      json (default), csv, xes or ocel
+  --preset      ${Object.keys(PRESETS).join(', ')}
+  --policy      a JSON file with your own rules
+  --complete    you state that the file holds every event; without it every check is unknown
+  --column      the name of a CSV column: case, activity, timestamp or id, such as --column case=order_no
+  --delimiter   the CSV separator, such as --delimiter ";" (or ",", "|" or tab); keep the quotes for the shell
+  --lifecycle   the XES lifecycle value to count, such as complete, or all
+  --explain     add one sentence with line numbers for each result
+
+Exit codes:
+  0  every rule is met and nothing is in doubt
+  1  the report needs a review: a gap, an unknown, a rule that did not apply, or a warning
+  2  no report: the arguments or the input are not valid, or a limit was reached`
 
 export const MESSAGES = Object.freeze({
   usage: USAGE,
   arguments: `Invalid arguments.\n${USAGE}`,
   review: 'Review needed (exit code 1). The report is on stdout: look at checks, untriggered, undetermined and coverage.',
+  // On its own line after `review`, whose text is fixed.
+  warnings: 'The report has warnings: something in the input can make these results wrong. Read "warnings" in the report.',
   invalid: 'Invalid input. Provide a single JSON object up to 1 MiB with events and policy.',
   output: 'Output limit exceeded. No report was written. Raise --max-output-bytes or narrow the input.',
   checks: 'Check limit exceeded. No report was written. Raise --max-checks or narrow the input.',
@@ -30,7 +49,41 @@ export const MESSAGES = Object.freeze({
   unknownColumn: 'A column was not found or is ambiguous. Set it with --column, for example --column case=NAME.',
   objectType: 'This OCEL file has several object types. Choose one with --object-type.',
   lifecycle: 'This XES file has lifecycle values other than complete. Choose with --lifecycle.',
+  noObjectType: 'The object type was not found in this file. Check --object-type. Letter case counts.',
+  size: 'The input is larger than the 1 MiB limit of this command. The parser API accepts up to 64 MiB.',
+  evaluations: 'Evaluation limit exceeded. No report was written. Narrow the input or the rules.',
 })
+
+// What a line error means, by FlowError reason or code. Fixed text: it never repeats the input.
+const QUOTE_HINT = 'A quote mark is in the wrong place. Put the whole cell in quotes, and write each quote mark inside it twice.'
+const delimiterHint = value => `The columns are separated by another character. Set it with --delimiter ${value}.`
+const HINTS = {
+  'stray-quote': QUOTE_HINT,
+  'open-quote': 'A quoted cell starts here and never ends.',
+  'delimiter-comma': delimiterHint('","'),
+  'delimiter-semicolon': delimiterHint('";"'),
+  'delimiter-tab': delimiterHint('tab'),
+  'delimiter-pipe': delimiterHint('"|"'),
+  doctype: 'A DOCTYPE is not supported. Remove it. No other file is ever read.',
+  'trace-name': 'This trace has no concept:name, so the case is unknown.',
+  'duplicate-key': 'A JSON key is repeated in one object.',
+  'ocel-1': 'This is OCEL 1.0. This command reads OCEL 2.0.',
+  ERR_UNKNOWN_COLUMN: MESSAGES.unknownColumn,
+  ERR_LIFECYCLE: MESSAGES.lifecycle,
+  ERR_INVALID_TIMESTAMP: 'The time is missing or not supported. Use a form such as 2026-03-02T09:00:00Z, and one kind of time in the whole file.',
+  ERR_CONFLICTING_REPLAY: 'This id was used before in the same case, with another step or time.',
+  ERR_CONFLICTING_ORDER: 'The time runs backwards here. Leave out --order document, or sort the rows.',
+}
+
+// Files that are not text at all, by their first bytes.
+const FILE_KINDS = [
+  [[0x50, 0x4b, 0x03, 0x04], 'This is a workbook or ZIP file. Export it as CSV.'],
+  [[0x1f, 0x8b], 'This is a gzip file. Unpack it first.'],
+  [[0xff, 0xfe], 'This is UTF-16 text. Save it as UTF-8.'],
+  [[0xfe, 0xff], 'This is UTF-16 text. Save it as UTF-8.'],
+]
+const fileKind = input => input instanceof Uint8Array
+  ? FILE_KINDS.find(([bytes]) => bytes.every((byte, i) => input[i] === byte))?.[1] : undefined
 
 const INPUT_KEYS = new Set(['events', 'policy', 'missing'])
 const POLICY_FILE_KEYS = new Set(['rules', 'complete', 'version'])
@@ -163,12 +216,12 @@ const needsReview = report =>
   (report.coverage !== undefined && report.coverage.missing.length > 0) ||
   report.checks.some(c => c.status !== 'observed')
 
-const logNeedsReview = report => !report.complete || !report.cases.length || report.cases.some(c => needsReview(c.report))
+const logNeedsReview = report => !report.complete || report.warnings !== undefined || !report.cases.length || report.cases.some(c => needsReview(c.report))
 
 const UTF8_DECODER = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true})
 
 function decodeStrictUtf8(input, maxBytes, limitError, utf8Error) {
-  if (input === null || input === undefined) throw new FlowError(limitError)
+  if (input === null) throw new FlowError(limitError)
   if (typeof input === 'string') {
     if (Buffer.byteLength(input, 'utf8') > maxBytes) throw new FlowError(limitError)
     return input
@@ -195,7 +248,7 @@ function buildLogPolicy(flags, policyText) {
     }
     let parsed
     try {
-      parsed = JSON.parse(raw)
+      parsed = parseStrictJson(raw)
     } catch {
       throw new FlowError('invalid policy')
     }
@@ -217,22 +270,28 @@ function buildLogPolicy(flags, policyText) {
   return policy
 }
 
-function logErrorMessage(format, error) {
+function logErrorMessage(format, error, input) {
   const code = error instanceof FlowError ? error.code : undefined
   if (code === 'ERR_OUTPUT_LIMIT') return MESSAGES.output
   if (code === 'ERR_CHECK_LIMIT') return MESSAGES.checks
-  const location = error?.line ? `Invalid ${FORMAT_LABELS[format]} input at line ${error.line}. ` : ''
-  if (code === 'ERR_UNKNOWN_COLUMN') return location + MESSAGES.unknownColumn
+  if (code === 'ERR_EVALUATION_LIMIT') return MESSAGES.evaluations
+  if (code === 'ERR_LOG_LIMIT' && error.line === undefined) return MESSAGES.size
   if (code === 'ERR_OBJECT_TYPE') return MESSAGES.objectType
-  if (code === 'ERR_LIFECYCLE') return location + MESSAGES.lifecycle
+  // The flags are checked before, so this is an --object-type that the file does not declare.
+  if (code === 'ERR_INVALID_OPTIONS' && format === 'ocel') return MESSAGES.noObjectType
   if (code === 'ERR_INVALID_POLICY' || code === 'ERR_INVALID_RULE' || code === 'ERR_UNKNOWN_RULE_FIELD')
     return MESSAGES.policy
   const label = FORMAT_LABELS[format]
-  if (error instanceof FlowError && error.line !== undefined) return `Invalid ${label} input at line ${error.line}.`
-  return `Invalid ${label} input.`
+  const kind = fileKind(input)
+  if (kind) return `Invalid ${label} input. ${kind}`
+  if (code === undefined || error.line === undefined) return `Invalid ${label} input.`
+  const hint = HINTS[error.reason] ?? HINTS[code] ??
+    (format === 'csv' && code === 'ERR_INVALID_RECORD' ? 'A case, activity or id is empty.' : undefined)
+  return `Invalid ${label} input at line ${error.line}.${hint ? ' ' + hint : ''}`
 }
 
-// input: a Buffer/Uint8Array or string with the whole stdin, or null when stdin exceeded the ceiling.
+// input: a Buffer/Uint8Array or string with the whole stdin, null when stdin exceeded the
+// ceiling, or undefined when it could not be read.
 // policyText (optional): UTF-8 string or Buffer of the --policy file, or null if reading failed.
 export function runCli(argv, input, policyText) {
   const flags = parseFlags(argv)
@@ -270,10 +329,10 @@ export function runCli(argv, input, policyText) {
       }
       const out = encodeReport(payload, {maxOutputBytes: flags.maxOutputBytes - 1, space: 2})
       return logNeedsReview(report)
-        ? {exitCode: 1, stdout: out + '\n', stderr: MESSAGES.review + '\n'}
+        ? {exitCode: 1, stdout: out + '\n', stderr: MESSAGES.review + '\n' + (report.warnings ? MESSAGES.warnings + '\n' : '')}
         : {exitCode: 0, stdout: out + '\n', stderr: ''}
     } catch (error) {
-      return {exitCode: 2, stdout: '', stderr: logErrorMessage(flags.format, error) + '\n'}
+      return {exitCode: 2, stdout: '', stderr: logErrorMessage(flags.format, error, input) + '\n'}
     }
   }
 
@@ -281,7 +340,7 @@ export function runCli(argv, input, policyText) {
     if (input === null) throw new FlowError('invalid input')
     const bytes = typeof input === 'string' ? Buffer.from(input, 'utf8') : input
     if (bytes.length > LIMITS.maxInputBytes) throw new FlowError('invalid input')
-    const data = JSON.parse(bytes.toString('utf8'))
+    const data = parseStrictJson(UTF8_DECODER.decode(bytes))
     if (!isRecord(data) || !onlyKeys(data, INPUT_KEYS)) throw new FlowError('invalid input')
     const events = own(data, 'events')
     const policy = own(data, 'policy')

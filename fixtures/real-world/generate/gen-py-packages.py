@@ -5,7 +5,9 @@ Usage: <venv-python> gen-py-packages.py <output-dir>
 """
 
 import datetime as dt
+import re
 import sys
+import zipfile
 from pathlib import Path
 
 import openpyxl
@@ -37,7 +39,23 @@ for row in [
     ["rel-104", "publish", "2026-03-02T10:00:00Z"],
 ]:
     ws.append(row)
-wb.save(out / "19-workbook.xlsx")
+workbook = out / "19-workbook.xlsx"
+wb.save(workbook)
+
+# openpyxl writes the current time in docProps/core.xml and in each ZIP entry. Together they show the
+# time zone of the computer, so both are set to one fixed time.
+with zipfile.ZipFile(workbook) as archive:
+    parts = [(entry.filename, archive.read(entry)) for entry in archive.infolist()]
+with zipfile.ZipFile(workbook, "w", zipfile.ZIP_DEFLATED) as archive:
+    for name, data in parts:
+        if name == "docProps/core.xml":
+            data = re.sub(
+                rb"(<dcterms:modified[^>]*>)[^<]*",
+                lambda match: match.group(1) + b"2026-03-02T10:00:00Z",
+                data,
+            )
+        entry = zipfile.ZipInfo(name, (2026, 3, 2, 10, 0, 0))
+        archive.writestr(entry, data, zipfile.ZIP_DEFLATED)
 
 # 22-pm4py-lifecycle.xes: False-clear trap (W6 & W7) written by pm4py.write_xes
 utc = dt.timezone.utc

@@ -241,3 +241,5 @@ td .status { margin: 0; }
 #csv-result { margin-top: 16px; }
 #csv-result li { padding-block: 10px; border-top: 1px solid var(--border); }
 #csv-result ul { margin-top: 12px; }
+#csv-result .warning { margin-top: 12px; }
+#csv-result .warning strong { color: var(--warning-text); }

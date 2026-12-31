@@ -696,12 +696,56 @@ export type LogOrder = 'time' | 'document'
 export type LogEvent = Readonly<{id: Key; stream: string; step: string; seq: number; line: number}>
 export type LogSkipped = Readonly<{replayed: number; lifecycle: number; unrelated: number}>
 
+/** A fact that a parser saw and that can matter once the rules are known. Pass it on to inspectLog. */
+export type LogNote =
+  /** An unmapped event id column has the same value on two rows of one case. */
+  | Readonly<{note: 'repeated-event-id'; step: string; line: number; stream: string; eventId: string; firstLine: number}>
+  /** `unplaced-event`: the event belongs to no case. `other-object-event`: only to other object types. */
+  | Readonly<{note: 'unplaced-event' | 'other-object-event'; step: string; line: number}>
+  /** The event was counted although its lifecycle value is not `complete`. */
+  | Readonly<{note: 'counted-lifecycle'; step: string; line: number; stream: string; lifecycle: string; id: Key}>
+  /** The chosen lifecycle left the event out. `seq` is the first counted position that it can precede. */
+  | Readonly<{note: 'dropped-lifecycle'; step: string; line: number; stream: string; lifecycle: string; seq: number}>
+
 export type EventLog = Readonly<{
   format: LogFormat
   order: LogOrder
   cases: readonly Readonly<{stream: string; events: readonly LogEvent[]}>[]
   skipped: LogSkipped
+  /** Present only when the parser has something to say. */
+  notes?: readonly LogNote[]
 }>
+
+/**
+ * A reason in the file to doubt the results. A warning never changes a check.
+ * - `similar-step`: a step equals a rule step except for spaces, letter case or invisible characters.
+ * - `similar-case`: the same for two case ids. Letter case is not compared: `r1` and `R1` stay silent.
+ * - `rounded-case`: a CSV case id such as `1.23457E+14`, which a spreadsheet rounded.
+ * - `repeated-event-id`: an unmapped `event_id` or `id` column repeats a value in one case.
+ * - `unplaced-event`: a rule step on an event that belongs to no case (XES, OCEL).
+ * - `other-object-event`: a rule step on an event that is linked only to other object types (OCEL).
+ * - `unfinished-step`: a lifecycle value other than `complete` decides a check, or was left out of it.
+ */
+export type LogWarningCode = 'similar-step' | 'similar-case' | 'rounded-case' | 'repeated-event-id'
+  | 'unplaced-event' | 'other-object-event' | 'unfinished-step'
+
+export type LogWarningExample = Readonly<{
+  /** The case, or null when the event belongs to none. */
+  stream: string | null
+  line?: number
+  step?: string
+  /** The rule step or the earlier case id that this one looks like. */
+  similarTo?: string
+  eventId?: string
+  /** The line that had the event id first. */
+  firstLine?: number
+  lifecycle?: string
+  /** Whether the event with this lifecycle value was counted. */
+  counted?: boolean
+}>
+
+/** `count` is exact. `examples` has at most 10 entries. */
+export type LogWarning = Readonly<{code: LogWarningCode; count: number; examples: readonly LogWarningExample[]}>
 
 /** Policy for multi-case log inspection. `complete` defaults to false; `scope` is forbidden. */
 export type LogPolicy = {
@@ -722,7 +766,10 @@ export type LogReport = Readonly<{
   cases: readonly Readonly<{stream: string; report: WindowReport}>[]
   totals: Readonly<{cases: number; events: number; tied: number; observed: number; gap: number; unknown: number}>
   skipped: LogSkipped
+  /** Rule steps that no counted event has. */
   unseenSteps: readonly string[]
+  /** Present only when the file gives a reason to doubt the results. The CLI then exits 1. */
+  warnings?: readonly LogWarning[]
 }>
 
 export type CsvColumns = {
@@ -835,6 +882,8 @@ export type DiscoverExplanation = Readonly<{
 
 export type LogExplanation = Readonly<{
   cases: readonly (Readonly<{stream: string}> & ReportExplanation)[]
+  /** One sentence for each warning of the log. Present only when there is one. */
+  warnings?: readonly Readonly<{code: LogWarningCode; count: number; sentence: string}>[]
 }>
 
 export function explainCheck(check: Check | WindowCheck, policy: Policy, context?: ExplainContext): CheckExplanation
@@ -860,6 +909,10 @@ export type FlowErrorCode =
   | 'ERR_OBJECT_TYPE' | 'ERR_LIFECYCLE' | 'ERR_CONFLICTING_ORDER' | 'ERR_UNKNOWN_PRESET' | 'ERR_LOG_LIMIT'
   | 'ERR_HISTORY_LIMIT' | 'ERR_LINE_LIMIT' | 'ERR_CHECKPOINT_MISMATCH'
 
+/** The cause of an input error whose code covers several causes. A `delimiter-` reason names the separator to set. */
+export type FlowErrorReason = 'stray-quote' | 'open-quote' | 'delimiter-comma' | 'delimiter-semicolon' | 'delimiter-tab'
+  | 'delimiter-pipe' | 'doctype' | 'trace-name' | 'duplicate-key' | 'ocel-1' | 'cut-off'
+
 /** Every failure. The message is a fixed phrase and never contains caller input. */
 export class FlowError extends Error {
   private constructor()
@@ -867,6 +920,8 @@ export class FlowError extends Error {
   readonly code: FlowErrorCode
   /** The 1-based input line of the problem. Present only when a line is known. */
   readonly line?: number
+  /** A fixed name for the cause. Present only when it is known. */
+  readonly reason?: FlowErrorReason
 }
 
 export const LIMITS: Readonly<{

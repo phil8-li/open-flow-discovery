@@ -813,10 +813,46 @@
   for (const [value, rule] of Object.entries(flow.PRESETS))
     $('csv-preset').append(h('option', {value}, `${capital(rule.require[0])} before ${rule.before}`))
 
+  const SEPARATORS = {comma: ',', semicolon: ';', tab: '\t', pipe: '|'}
+  const HINTS = {
+    ERR_INVALID_TIMESTAMP: 'The time is missing or not supported. Use a form such as 2026-03-02T09:00:00Z, and one kind of time in the whole file.',
+    ERR_INVALID_RECORD: 'A case or activity is empty.',
+    'stray-quote': 'A quote mark is in the wrong place. Put the whole cell in quotes, and write each quote mark inside it twice.',
+    'open-quote': 'A quoted cell starts here and never ends.',
+  }
+
+  const startOf = bytes => String.fromCharCode(...bytes.slice(0, 200)).replace(/^\u00ef\u00bb\u00bf/, '').trimStart()
+
+  // Files that are not text or not a list of rows, by their first bytes.
+  function otherKind(bytes) {
+    const starts = (...values) => values.every((value, i) => bytes[i] === value)
+    if (starts(0x50, 0x4b, 3, 4)) return 'It is a workbook or ZIP file. Export it as CSV, then open the CSV.'
+    if (starts(0x1f, 0x8b)) return 'It is a gzip file. Unpack it first.'
+    if (starts(0xff, 0xfe) || starts(0xfe, 0xff)) return 'It is UTF-16 text. Save it as UTF-8.'
+    if (startOf(bytes).startsWith('<')) return 'It is an XML file. This page does not read XES logs. Use flow-check --format xes.'
+    return null
+  }
+
   function csvError(error) {
     const where = error.line ? `Line ${error.line}. ` : ''
-    results.textContent = where + (error.code ? error.message : 'Choose a UTF-8 CSV file.')
+    results.textContent = where + (error.code ? HINTS[error.reason] ?? HINTS[error.code] ?? error.message : 'Choose a UTF-8 CSV file.')
     results.focus()
+  }
+
+  // Fill the column choices from the header. False when the header cannot be used.
+  function readColumns(separator) {
+    const {headers, columns, delimiter, line} = globalThis.csvMapping(csvText, separator)
+    $('csv-delimiter').value = Object.keys(SEPARATORS).find(name => SEPARATORS[name] === delimiter)
+    const usable = headers.length >= 3 && headers.length <= 1000 && !headers.includes('') && new Set(headers).size === headers.length
+    for (const field of fields) {
+      const select = $('csv-' + field)
+      select.replaceChildren(...(usable ? headers : []).map(name => h('option', {value: name}, name)))
+      select.value = usable ? columns[field] ?? '' : ''
+    }
+    form.hidden = false
+    results.textContent = usable ? 'Confirm the separator, columns and preset, then check the rows.'
+      : `Line ${line}. Use 3 to 1,000 distinct, named columns, or choose another separator.`
+    return usable
   }
 
   async function openCsv(file, id) {
@@ -825,28 +861,27 @@
     form.hidden = true
     results.textContent = 'Reading the file…'
     try {
-      const text = new TextDecoder('utf-8', {fatal: true}).decode(await file.arrayBuffer())
+      const bytes = new Uint8Array(await file.arrayBuffer())
       if (id !== loadId) return
-      const {headers, columns, line} = globalThis.csvMapping(text)
-      if (headers.length < 3 || headers.length > 1000 || headers.includes('') || new Set(headers).size !== headers.length) {
-        results.textContent = `Line ${line}. Use 3 to 1,000 distinct, named columns.`
+      const kind = otherKind(bytes)
+      if (kind) {
+        results.textContent = kind
         results.focus()
         return
       }
+      const text = new TextDecoder('utf-8', {fatal: true}).decode(bytes)
       csvText = text
-      for (const field of fields) {
-        const select = $('csv-' + field)
-        select.replaceChildren(...headers.map(name => h('option', {value: name}, name)))
-        select.value = columns[field] ?? ''
-      }
-      form.hidden = false
-      results.textContent = 'Confirm the columns and preset, then check the rows.'
-      $('csv-case').focus()
+      if (readColumns()) $('csv-case').focus()
+      else results.focus()
     } catch (error) {
       if (id === loadId) csvError(error)
     }
   }
 
+  $('csv-delimiter').addEventListener('change', changeEvent => {
+    changeEvent.stopPropagation() // the message below stays
+    readColumns(SEPARATORS[$('csv-delimiter').value])
+  })
   form.addEventListener('change', () => { results.textContent = 'Check the rows again to update the results.' })
   form.addEventListener('submit', event => {
     event.preventDefault()
@@ -857,7 +892,8 @@
       return
     }
     try {
-      const log = flow.parseCsv(csvText, {columns})
+      const delimiter = {semicolon: ';', tab: '\t', pipe: '|'}[$('csv-delimiter').value]
+      const log = flow.parseCsv(csvText, {columns, delimiter})
       const policy = {rules: [flow.presetRule($('csv-preset').value)]}
       const report = flow.inspectLog(log, policy)
       const explained = flow.explainLog(report, log, policy)
@@ -879,6 +915,7 @@
         }
       }
       results.replaceChildren(h('h2', {}, total ? `${plural(report.totals.cases, 'case')} · Completeness unknown` : 'No events to check'),
+        ...(explained.warnings ?? []).map(warning => h('p', {class: 'warning'}, h('strong', {}, 'Check the file: '), warning.sentence)),
         ...(total > rows.length ? [h('p', {}, `Showing ${rows.length} of ${total} results, including all pending findings.`)] : []), h('ul', {}, rows))
       results.focus()
     } catch (error) { csvError(error) }
@@ -907,10 +944,21 @@
     }
     try {
       if (file.size > flow.LIMITS.maxInputBytes) return refuse('It is larger than 1 MB. Take a shorter part of the history.')
-      if (/\.csv$/i.test(file.name) || file.type === 'text/csv') return openCsv(file, id)
-      const [text] = await Promise.all([file.text(), new Promise(done => setTimeout(done, 250))])
+      if (/\.(?:csv|tsv)$/i.test(file.name) || /^text\/(?:csv|tab-separated-values)$/.test(file.type)) return openCsv(file, id)
+      const bytes = new Uint8Array(await file.arrayBuffer())
       if (id !== loadId) return
-      const data = JSON.parse(text)
+      const kind = otherKind(bytes)
+      if (kind) return refuse(kind)
+      if (/\.txt$/i.test(file.name) && !startOf(bytes).startsWith('{')) return openCsv(file, id)
+      let text
+      try {
+        text = new TextDecoder('utf-8', {fatal: true}).decode(bytes)
+      } catch {
+        return refuse('It is not UTF-8 text.')
+      }
+      await new Promise(done => setTimeout(done, 250))
+      if (id !== loadId) return
+      const data = globalThis.parseStrictJson(text)
       if (!Array.isArray(data?.events) || data.policy === null || typeof data.policy !== 'object') return refuse('It has no list of “events” or no “policy”.')
       flow.policyDigest(data.policy)
       const missing = flow.normalizeRanges(data.missing ?? [])
@@ -918,7 +966,7 @@
       evaluate()
       if (result.error && !state.events.every(e => typeof e.step === 'string' && Number.isSafeInteger(e.seq))) refuse('Some events have no step or no position in the order.')
     } catch (error) {
-      refuse(error instanceof SyntaxError ? 'It is not valid JSON.' : (error?.code === 'ERR_INVALID_RANGE' || error?.code === 'ERR_RANGE_LIMIT') ? 'The list of missing ranges is not valid.' : 'Its rules are not valid.')
+      refuse(error instanceof SyntaxError ? 'It is not valid JSON.' : error?.reason === 'duplicate-key' ? 'It repeats a key in one JSON object.' : (error?.code === 'ERR_INVALID_RANGE' || error?.code === 'ERR_RANGE_LIMIT') ? 'The list of missing ranges is not valid.' : 'Its rules are not valid.')
     } finally {
       if (id !== loadId || !$('csv').hidden) return
       render()

@@ -10,8 +10,9 @@ import {
 import type {
   ActivityEvent, AppendOptions, AppendResult, AsyncIdentityAnswer, AsyncIdentityIndex, BackfillHistory, BackfillResult,
   BackfillRevision, CancelSignal, Check, CheckExplanation, CsvOptions, DiscoverExplanation, DurableFlow, Event,
-  EventLog, ExplainContext, FlowAnalysis, FlowErrorCode, FlowHistory, FlowStore, FlowStoreWriteContext, IdentityEntry,
-  IdentityIndex, IdentityRecord, Key, LogExplanation, LogPolicy, LogReport, OcelOptions, OrderDoubt, PolicyComparison,
+  EventLog, ExplainContext, FlowAnalysis, FlowErrorCode, FlowErrorReason, FlowHistory, FlowStore, FlowStoreWriteContext, IdentityEntry,
+  IdentityIndex, IdentityRecord, Key, LogExplanation, LogNote, LogPolicy, LogReport,
+  LogWarning, LogWarningCode, OcelOptions, OrderDoubt, PolicyComparison,
   PresetName, Report, ReportExplanation, Resumed, Rollback, RuleState, SeqRange,
   Snapshot, SnapshotV1, WindowCheck, WindowPolicy, WindowReport, XesOptions,
 } from 'open-flow-discovery'
@@ -185,6 +186,14 @@ const expPlain: ReportExplanation = explainReport(legacy, policy)
 const expCheck: CheckExplanation | undefined = check ? explainCheck(check, policy, expCtx) : undefined
 const expDiscover: DiscoverExplanation = explainDiscover(found, {expected: ['review', 'test', 'deploy']})
 const expLog: LogExplanation = explainLog(logRep1, parsedCsv, logPolicy)
+const doubtful: EventLog = parseCsv('case,activity,timestamp\nc1,Review,1\nc1,publish,2\n')
+const logWarnings: readonly LogWarning[] = inspectLog(doubtful, logPolicy).warnings ?? []
+const warningCodes: LogWarningCode[] = logWarnings.map(w => w.code)
+const warningLines: (number | undefined)[] = logWarnings.flatMap(w => w.examples.map(e => e.line))
+const logNotes: readonly LogNote[] = doubtful.notes ?? []
+const warningSentences: string[] = (explainLog(inspectLog(doubtful, logPolicy), doubtful, logPolicy).warnings ?? []).map(w => w.sentence)
+if (warningCodes[0] !== 'similar-step' || warningLines[0] !== 2 || logNotes.length !== 0 || warningSentences.length !== 1)
+  throw new Error('log warnings')
 
 // Stream subpath entry (Node.js only)
 const streamPolicy: StreamPolicy = {rules: [presetTemplate], complete: true}
@@ -211,6 +220,8 @@ try {
 } catch (error) {
   if (error instanceof FlowError) {
     const code: FlowErrorCode = error.code
+    const reason: FlowErrorReason | undefined = error.reason
+    if (reason !== undefined) throw new Error('unexpected reason')
     const line: number | undefined = error.line
     const newCodes: FlowErrorCode[] = [
       'ERR_MALFORMED_LOG', 'ERR_INVALID_RECORD', 'ERR_INVALID_TIMESTAMP', 'ERR_UNKNOWN_COLUMN',

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "generated_on": "2026-12-31",
   "total_files": 30,
-  "total_bytes": 668335,
+  "total_bytes": 668324,
   "files": [
     {
       "id": "01",
@@ -113,9 +113,10 @@
       "retrieved": "2026-12-31",
       "upstream_sha256": "ca90056ec71330f6394b15209c28a243b85d822fb2be887ed74b7897f59331ec",
       "changes": "None (verbatim copy)",
-      "program": "Upstream published CSV (Zenodo 22641523)",
-      "program_version": "2025-11",
-      "version": "2025-11",
+      "program": "not stated by the publisher",
+      "program_version": "not stated by the publisher",
+      "version": "not stated by the publisher",
+      "preparation": "fixtures/real-world/generate/prep-public.py (Python 3)",
       "command": "fixtures/real-world/generate/prep-public.py (verbatim copy of pizza-log.csv)",
       "scenario": "1,278 fictitious pizza cases, 10,404 events, header case,activity,time. Rule: add cheese before bake in oven.",
       "expected_kind": "answer",
@@ -1450,7 +1451,7 @@
       "program": "openpyxl",
       "program_version": "3.1.5",
       "version": "3.1.5",
-      "command": "fixtures/real-world/generate/gen-py-packages.py (openpyxl.Workbook().save())",
+      "command": "fixtures/real-world/generate/gen-py-packages.py (openpyxl.Workbook().save(), then fixed times in the ZIP and in docProps/core.xml)",
       "scenario": "Scenario S saved as a binary OOXML .xlsx workbook (PK\\x03\\x04 header) handed to the CSV reader.",
       "expected_kind": "error",
       "ground_truth": {
@@ -1475,8 +1476,8 @@
           "line": null
         }
       ],
-      "bytes": 5084,
-      "sha256": "abf46608098847f7af8ee26ccb91e948250c25be6c5aa1dfc458b364d2dc1739"
+      "bytes": 5073,
+      "sha256": "fb33e79c273f5de0c51d36ca6847823310007ec4166f5c4897bd75487a8277e9"
     },
     {
       "id": "20",
@@ -1490,9 +1491,10 @@
       "retrieved": "2026-12-31",
       "upstream_sha256": "eab81c09db3101407aba500b27cec5f57d42c8d1b17122f324d83d081806b067",
       "changes": "Kept XML header, <log> metadata, and the first 150 <trace> elements byte-for-byte, followed by </log>.",
-      "program": "Upstream published XES (Zenodo 22641523), shortened by Python",
-      "program_version": "2025-11",
-      "version": "2025-11",
+      "program": "not stated by the publisher",
+      "program_version": "not stated by the publisher",
+      "version": "not stated by the publisher",
+      "preparation": "fixtures/real-world/generate/prep-public.py (Python 3)",
       "command": "fixtures/real-world/generate/prep-public.py (first 150 </trace> bytes + </log>)",
       "scenario": "First 150 traces (1,230 events) of pizza-log.xes with extensions, globals, two classifiers, and complete transitions. Rule: add cheese before bake in oven.",
       "expected_kind": "answer",
@@ -1556,9 +1558,10 @@
       "retrieved": "2026-12-31",
       "upstream_sha256": "aae4425751916d8e17cd3caa2af4f3078e790169cc8dd94e691460d6ca3ce7cb",
       "changes": "None (verbatim copy)",
-      "program": "Upstream published XES (Zenodo 3625600)",
-      "program_version": "2020-01",
-      "version": "2020-01",
+      "program": "not stated by the publisher",
+      "program_version": "not stated by the publisher",
+      "version": "not stated by the publisher",
+      "preparation": "fixtures/real-world/generate/prep-public.py (Python 3)",
       "command": "fixtures/real-world/generate/prep-public.py (verbatim copy of Experiment1_Synthetic.xes)",
       "scenario": "Public synthetic XES log whose <trace> elements lack concept:name (first <trace> starts on line 3).",
       "expected_kind": "error",
@@ -1611,7 +1614,7 @@
       "ground_truth": {
         "no_flag": {
           "error": true,
-          "code": "ERR_AMBIGUOUS_LIFECYCLE",
+          "code": "ERR_LIFECYCLE",
           "exit": 2
         },
         "lifecycle_complete": {
@@ -1665,7 +1668,7 @@
           "exit": 2,
           "truth": {
             "error": true,
-            "code": "ERR_AMBIGUOUS_LIFECYCLE"
+            "code": "ERR_LIFECYCLE"
           },
           "line": null
         },
@@ -1786,16 +1789,17 @@
       "retrieved": "2026-12-31",
       "upstream_sha256": "a52ea6f1914feed5003ab5f0801570ac3adb2602d41c4c9624174214b85bbe61",
       "changes": "Replaced four invented first names in event attributes: Mike->clerk-1, Tania->clerk-2, Luke->clerk-3, Mario->clerk-4.",
-      "program": "Upstream published OCEL 2.0 JSON (pm4js-core), anonymized by Python",
-      "program_version": "commit 3eb7378d",
-      "version": "3eb7378d",
+      "program": "not stated by the publisher",
+      "program_version": "not stated by the publisher",
+      "version": "not stated by the publisher",
+      "preparation": "fixtures/real-world/generate/prep-public.py (Python 3)",
       "command": "fixtures/real-world/generate/prep-public.py (replace Mike/Tania/Luke/Mario with clerk-1..clerk-4)",
       "scenario": "OCEL 2.0 log with 4 object types and 13 events. Rule: Insert Invoice before Insert Payment.",
       "expected_kind": "answer",
       "ground_truth": {
         "no_flag": {
           "error": true,
-          "code": "ERR_AMBIGUOUS_OBJECT_TYPE",
+          "code": "ERR_OBJECT_TYPE",
           "exit": 2
         },
         "Invoice": {
@@ -1852,7 +1856,7 @@
           "exit": 2,
           "truth": {
             "error": true,
-            "code": "ERR_AMBIGUOUS_OBJECT_TYPE"
+            "code": "ERR_OBJECT_TYPE"
           },
           "line": null
         },
@@ -1938,9 +1942,10 @@
       "retrieved": "2026-12-31",
       "upstream_sha256": "0cc54517f2c6ed5cec6d0f45caec322473d0f4247b07fab1fb1cb0710f3a670d",
       "changes": "None (verbatim copy)",
-      "program": "Upstream published OCEL 1.0 JSON (pm4js-core)",
-      "program_version": "commit 3eb7378d",
-      "version": "3eb7378d",
+      "program": "not stated by the publisher",
+      "program_version": "not stated by the publisher",
+      "version": "not stated by the publisher",
+      "preparation": "fixtures/real-world/generate/prep-public.py (Python 3)",
       "command": "fixtures/real-world/generate/prep-public.py (verbatim copy of example_log.jsonocel)",
       "scenario": "OCEL 1.0 JSON log (ocel:* top-level keys) passed to the OCEL 2.0 reader.",
       "expected_kind": "error",

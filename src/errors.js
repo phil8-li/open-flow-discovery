@@ -47,21 +47,29 @@ const CODES = new Map([
   ['checkpoint mismatch', 'ERR_CHECKPOINT_MISMATCH'],
 ])
 
+// Fixed names for the cause of an input error whose code covers several causes.
+const REASONS = new Set(['stray-quote', 'open-quote', 'delimiter-comma', 'delimiter-semicolon', 'delimiter-tab',
+  'delimiter-pipe', 'doctype', 'trace-name', 'duplicate-key', 'ocel-1', 'cut-off'])
+
 // `line` (optional) is the 1-based input line of the problem. It is a separate number, never part of
-// the message, and the property exists only when the line is known.
+// the message, and the property exists only when the line is known. The same holds for `reason`.
 export class FlowError extends Error {
-  constructor(message, line) {
+  constructor(message, line, reason) {
     const code = CODES.get(message)
     if (code === undefined) throw new TypeError('unregistered error message')
     super(message)
     Object.defineProperty(this, 'code', {value: code, enumerable: true})
     if (Number.isSafeInteger(line) && line >= 1) Object.defineProperty(this, 'line', {value: line, enumerable: true})
+    if (reason !== undefined) {
+      if (!REASONS.has(reason)) throw new TypeError('unregistered error reason')
+      Object.defineProperty(this, 'reason', {value: reason, enumerable: true})
+    }
   }
 }
 Object.defineProperty(FlowError.prototype, 'name', {value: 'FlowError'})
 
-export function fail(message, line) {
-  throw new FlowError(message, line)
+export function fail(message, line, reason) {
+  throw new FlowError(message, line, reason)
 }
 
 // Run a public entry point. Known failures pass through unchanged; anything else (a throwing getter,

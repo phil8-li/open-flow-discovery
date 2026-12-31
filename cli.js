@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // flow-check: read one JSON object or event log (CSV, XES, OCEL 2.0) from stdin, write one JSON
 // report or nothing.
-// Exit 0: every rule triggered after its latest reset, all checks observed, full coverage.
+// Exit 0: every rule triggered after its latest reset, all checks observed, full coverage, no warnings.
 // Exit 1: review needed. Exit 2: invalid arguments or input, or a check or output limit exceeded.
 import {open} from 'node:fs/promises'
 import {parseFlags, runCli} from './src/cli-core.js'
@@ -37,6 +37,7 @@ if (flags !== null && !flags.help) {
   const chunks = []
   let bytes = 0
   let overflow = false
+  let unreadable = false
   try {
     for await (const chunk of process.stdin) {
       bytes += chunk.length
@@ -47,9 +48,9 @@ if (flags !== null && !flags.help) {
       chunks.push(chunk)
     }
   } catch {
-    overflow = true
+    unreadable = true
   }
-  input = overflow ? null : Buffer.concat(chunks)
+  input = unreadable ? undefined : overflow ? null : Buffer.concat(chunks)
   if (flags.policy !== undefined) {
     policyText = await readBoundedFile(flags.policy, LIMITS.maxInputBytes)
   }

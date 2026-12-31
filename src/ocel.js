@@ -36,6 +36,9 @@ export function parseOcelInternal(text, parsedOptions) {
   const objectsNode = fieldOf(root, 'objects')
   const eventsNode = fieldOf(root, 'events')
 
+  // OCEL 1.0 is valid in its own standard and has other keys.
+  if (!(objectTypesNode && eventTypesNode && objectsNode && eventsNode) &&
+      [...root.entries.keys()].some(key => key.startsWith('ocel:'))) fail('invalid record', root.line, 'ocel-1')
   if (objectTypesNode?.type !== 'array') fail('invalid record', objectTypesNode?.line ?? root.line)
   if (eventTypesNode?.type !== 'array') fail('invalid record', eventTypesNode?.line ?? root.line)
   if (objectsNode?.type !== 'array') fail('invalid record', objectsNode?.line ?? root.line)
@@ -83,6 +86,7 @@ export function parseOcelInternal(text, parsedOptions) {
 
   const tracker = createTimeTracker()
   const seenEventIds = new Set()
+  const notes = []
   let unrelated = 0
   let totalEvents = 0
   let fileIndex = 0
@@ -105,18 +109,21 @@ export function parseOcelInternal(text, parsedOptions) {
     const parsedTime = tracker.read(timeNode.value, timeNode.line)
 
     const linkedTargets = new Set()
+    let linked = false
     if (relNode !== undefined) {
       if (relNode.type !== 'array') fail('invalid record', relNode.line)
       for (const rel of relNode.items) {
         if (rel.type !== 'object') fail('invalid record', rel.line)
         const objIdNode = fieldOf(rel, 'objectId')
         if (objIdNode?.type !== 'string' || !objectsById.has(objIdNode.value)) fail('invalid record', rel.line)
+        linked = true
         if (objectsById.get(objIdNode.value) === targetType) linkedTargets.add(objIdNode.value)
       }
     }
 
     if (linkedTargets.size === 0) {
       unrelated++
+      notes.push({note: linked ? 'other-object-event' : 'unplaced-event', step: typeNode.value, line: item.line})
       continue
     }
     const idx = fileIndex++
@@ -138,12 +145,14 @@ export function parseOcelInternal(text, parsedOptions) {
   for (const [stream, items] of targetCases) {
     cases.push({stream, events: groupByTime(items)})
   }
-  return {
+  const log = {
     format: 'ocel',
     order: 'time',
     cases,
     skipped: {replayed: 0, lifecycle: 0, unrelated},
   }
+  if (notes.length) log.notes = notes
+  return log
 }
 
 export function parseOcel(text, options) {

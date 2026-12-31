@@ -16,6 +16,30 @@ const ALIASES = {
   timestamp: new Set(['timestamp', 'time', 'time:timestamp']),
 }
 
+// Read as an event id only to notice a repeated one, and only when no id column is set.
+const isEventIdName = name => name.toLowerCase().replace(/[ ._-]/g, '') === 'eventid'
+// A lifecycle column. The short name can also mean the stage of a product, so its values must be
+// transitions of the XES standard or the same words in another form.
+const LIFECYCLE_NAMES = new Set(['lifecycle:transition', 'lifecycle_transition', 'lifecycle transition'])
+const TRANSITION = /^(?:schedule|assign|reassign|withdraw|start|suspend|resume|abort|pi_abort|ate_abort|autoskip|manualskip|cancel)(?:e?d|n|led)?$/
+
+const DELIMITER_REASONS = [[',', 'delimiter-comma'], [';', 'delimiter-semicolon'], ['\t', 'delimiter-tab'], ['|', 'delimiter-pipe']]
+
+// When the whole header is one cell, the separator that it holds most often. Otherwise undefined.
+export function otherDelimiter(fields, delimiter) {
+  if (fields.length !== 1) return undefined
+  let best
+  let most = 1
+  for (const entry of DELIMITER_REASONS) {
+    const parts = entry[0] === delimiter ? 0 : fields[0].split(entry[0]).length
+    if (parts > most) {
+      best = entry
+      most = parts
+    }
+  }
+  return best && {delimiter: best[0], reason: best[1]}
+}
+
 function checkLogBytes(text) {
   if (typeof text !== 'string') fail('invalid input')
   if (text.length > LIMITS.maxLogBytes) fail('log limit')
@@ -100,7 +124,7 @@ export function readRecord(text, pos, line, delimCode) {
           pos++
         }
       }
-      if (!closed) fail('malformed log', openLine)
+      if (!closed) fail('malformed log', openLine, 'open-quote')
       fields.push(value)
       if (pos >= len) return {fields, startLine, pos, line}
       const next = text.charCodeAt(pos)
@@ -119,12 +143,12 @@ export function readRecord(text, pos, line, delimCode) {
         line++
         return {fields, startLine, pos, line}
       }
-      fail('malformed log', line)
+      fail('malformed log', line, 'stray-quote')
     } else { // unquoted field
       const start = pos
       while (pos < len) {
         const c = text.charCodeAt(pos)
-        if (c === 0x22) fail('malformed log', line)
+        if (c === 0x22) fail('malformed log', line, 'stray-quote')
         if (c === delimCode || c === 0x0a || c === 0x0d) break
         pos++
       }
@@ -150,26 +174,26 @@ export function readRecord(text, pos, line, delimCode) {
   }
 }
 
-function resolveColumn(trimmedHeaders, explicitName, aliasSet, required, headerLine) {
+function resolveColumn(trimmedHeaders, explicitName, aliasSet, required, headerLine, reason) {
   let found = -1
   if (explicitName !== undefined) {
     for (let i = 0; i < trimmedHeaders.length; i++) {
       if (trimmedHeaders[i] === explicitName) {
-        if (found !== -1) fail('unknown column', headerLine)
+        if (found !== -1) fail('unknown column', headerLine, reason)
         found = i
       }
     }
-    if (found === -1) fail('unknown column', headerLine)
+    if (found === -1) fail('unknown column', headerLine, reason)
     return found
   }
   if (aliasSet === null) return -1
   for (let i = 0; i < trimmedHeaders.length; i++) {
     if (aliasSet.has(trimmedHeaders[i].toLowerCase())) {
-      if (found !== -1) fail('unknown column', headerLine)
+      if (found !== -1) fail('unknown column', headerLine, reason)
       found = i
     }
   }
-  if (found === -1 && required) fail('unknown column', headerLine)
+  if (found === -1 && required) fail('unknown column', headerLine, reason)
   return found
 }
 
@@ -187,10 +211,24 @@ export function parseCsvInternal(text, parsedOptions) {
   const width = header.fields.length
   const trimmedHeaders = header.fields.map(h => h.trim())
 
-  const caseIdx = resolveColumn(trimmedHeaders, columns?.case, ALIASES.case, true, header.startLine)
-  const activityIdx = resolveColumn(trimmedHeaders, columns?.activity, ALIASES.activity, true, header.startLine)
-  const timeIdx = resolveColumn(trimmedHeaders, columns?.timestamp, ALIASES.timestamp, order === 'time', header.startLine)
-  const idIdx = resolveColumn(trimmedHeaders, columns?.id, null, false, header.startLine)
+  // Every column is missing for one reason when the separator is another one.
+  const reason = otherDelimiter(trimmedHeaders, delimiter)?.reason
+  const caseIdx = resolveColumn(trimmedHeaders, columns?.case, ALIASES.case, true, header.startLine, reason)
+  const activityIdx = resolveColumn(trimmedHeaders, columns?.activity, ALIASES.activity, true, header.startLine, reason)
+  const timeIdx = resolveColumn(trimmedHeaders, columns?.timestamp, ALIASES.timestamp, order === 'time', header.startLine, reason)
+  const idIdx = resolveColumn(trimmedHeaders, columns?.id, null, false, header.startLine, reason)
+
+  const spare = trimmedHeaders.map((name, i) => [name.toLowerCase(), i])
+    .filter(([, i]) => i !== caseIdx && i !== activityIdx && i !== timeIdx && i !== idIdx)
+  // `id` is a weaker name for an event id: it must also change inside the case.
+  const eventIdColumn = idIdx >= 0 ? undefined
+    : spare.find(([name]) => isEventIdName(name)) ?? spare.find(([name]) => name === 'id')
+  const eventIdIdx = eventIdColumn?.[1] ?? -1
+  const strongEventId = eventIdColumn?.[0] !== 'id'
+  const lifecycleColumn = spare.find(([name]) => LIFECYCLE_NAMES.has(name)) ?? spare.find(([name]) => name === 'lifecycle')
+  const lifecycleIdx = lifecycleColumn?.[1] ?? -1
+  const strongLifecycle = lifecycleColumn?.[0] !== 'lifecycle'
+  const notes = []
 
   const tracker = createTimeTracker()
   const casesMap = new Map() // stream -> {items, byId, maxStart}
@@ -204,6 +242,7 @@ export function parseCsvInternal(text, parsedOptions) {
     pos = record.pos
     line = record.line
     const recLine = record.startLine
+    if (record.fields.every(cell => cell.trim() === '')) continue // an empty spreadsheet row
     if (record.fields.length !== width) fail('malformed log', recLine)
 
     const stream = record.fields[caseIdx]
@@ -229,7 +268,7 @@ export function parseCsvInternal(text, parsedOptions) {
 
     let entry = casesMap.get(stream)
     if (entry === undefined) {
-      entry = {items: [], byId: new Map(), maxStart: null}
+      entry = {items: [], byId: new Map(), maxStart: null, eventIds: new Map(), repeats: []}
       casesMap.set(stream, entry)
     }
 
@@ -256,19 +295,33 @@ export function parseCsvInternal(text, parsedOptions) {
     totalEvents++
     if (totalEvents > LIMITS.maxLogEvents) fail('log limit', recLine)
     entry.items.push({id, stream, step, line: recLine, fileIndex: fileIndex++, time: parsedTime})
+
+    const eventId = eventIdIdx >= 0 ? record.fields[eventIdIdx].trim() : ''
+    if (eventId !== '') {
+      const firstLine = entry.eventIds.get(eventId)
+      if (firstLine === undefined) entry.eventIds.set(eventId, recLine)
+      else entry.repeats.push({note: 'repeated-event-id', step, line: recLine, stream, eventId, firstLine})
+    }
+    const lifecycle = lifecycleIdx >= 0 ? record.fields[lifecycleIdx].trim() : ''
+    const lower = lifecycle.toLowerCase()
+    if (lower !== '' && lower !== 'complete' && (strongLifecycle || TRANSITION.test(lower)))
+      notes.push({note: 'counted-lifecycle', step, line: recLine, stream, lifecycle, id})
   }
 
   const cases = []
   for (const [stream, entry] of casesMap) {
     const events = order === 'time' ? groupByTime(entry.items) : orderByDocument(entry.items)
     cases.push({stream, events})
+    if (strongEventId || entry.eventIds.size > 1) for (const note of entry.repeats) notes.push(note)
   }
-  return {
+  const log = {
     format: 'csv',
     order,
     cases,
     skipped: {replayed, lifecycle: 0, unrelated: 0},
   }
+  if (notes.length) log.notes = notes.sort((a, b) => a.line - b.line)
+  return log
 }
 
 export function parseCsv(text, options) {

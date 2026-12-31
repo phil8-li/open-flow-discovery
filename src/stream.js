@@ -7,6 +7,7 @@ import {basename, dirname, join} from 'node:path'
 import {FlowError, fail, guardAsync} from './errors.js'
 import {compilePolicy, deepFreeze, exactKeys, isCode, isKey, isObject, isRecord, isSeq, onlyKeys, own} from './input.js'
 import {encodeReport} from './encode.js'
+import {repeatsOwnKey} from './json-lines.js'
 import {LIMITS, SNAPSHOT_VERSION} from './limits.js'
 import {contains, covers, parseRanges, union} from './ranges.js'
 import {compact} from './compact.js'
@@ -503,6 +504,7 @@ function parseInputLine(text, lineNo, scope, stepIntern) {
     fail('malformed log', lineNo)
   }
   if (!isRecord(obj)) fail('invalid record', lineNo)
+  if (repeatsOwnKey(text, obj)) fail('malformed log', lineNo, 'duplicate-key')
 
   const hasMissing = Object.hasOwn(obj, 'missing')
   const hasEventKey = Object.hasOwn(obj, 'id') || Object.hasOwn(obj, 'step') || Object.hasOwn(obj, 'seq')
@@ -1760,6 +1762,9 @@ export function inspectStreamFiles(options, inputs) {
       const handleLine = async (contentBuf, rawLineBytes) => {
         const nextLineNo = chunkLineEnd + 1
         if (contentBuf.byteLength > LIMITS.maxLineBytes) fail('line limit', nextLineNo)
+        // One byte order mark at the start of the input. rawLineBytes still counts it for a resume.
+        if (nextLineNo === 1 && contentBuf[0] === 0xef && contentBuf[1] === 0xbb && contentBuf[2] === 0xbf)
+          contentBuf = contentBuf.subarray(3)
         if (chunkLines > 0 && chunkBytes + rawLineBytes > CHUNK_MAX_BYTES) {
           await flushChunk()
         }
@@ -1862,7 +1867,14 @@ export function inspectStreamFiles(options, inputs) {
       if (carryLen > 0) {
         const finalLen = carryLen
         carryLen = 0
-        await handleLine(lineScratch.subarray(0, finalLen), finalLen)
+        try {
+          await handleLine(lineScratch.subarray(0, finalLen), finalLen)
+        } catch (error) {
+          // The last line has no line end, so it was probably cut off while it was written.
+          if (error instanceof FlowError && error.code === 'ERR_MALFORMED_LOG' && error.reason === undefined)
+            fail(error.message, error.line, 'cut-off')
+          throw error
+        }
       }
 
       await flushChunk()

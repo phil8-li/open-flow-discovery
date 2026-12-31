@@ -56,7 +56,7 @@
       <label for="sample">History</label>
       <select id="sample"></select>
       <button id="open-file" class="button quiet" type="button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-folder-open"/></svg>Open a file</button>
-      <input id="file" type="file" accept="application/json,.json,text/csv,.csv" hidden>
+      <input id="file" type="file" accept="application/json,.json,text/csv,.csv,.tsv,.txt" hidden>
     </div>
   </header>
 
@@ -64,6 +64,12 @@
     <section id="csv" class="panel" aria-labelledby="csv-title" hidden>
       <h2 id="csv-title">Check a CSV</h2>
       <form id="csv-form">
+        <label>Separator<select id="csv-delimiter">
+          <option value="comma">Comma</option>
+          <option value="semicolon">Semicolon</option>
+          <option value="tab">Tab</option>
+          <option value="pipe">Vertical bar</option>
+        </select></label>
         <label>Case<select id="csv-case" required></select></label>
         <label>Activity<select id="csv-activity" required></select></label>
         <label>Timestamp<select id="csv-timestamp" required></select></label>

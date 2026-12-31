@@ -9,6 +9,7 @@ import {isCode, isRecord, onlyKeys, own} from './src/input.js'
 import {LIMITS} from './src/limits.js'
 import {PRESETS, presetRule} from './src/presets.js'
 import {MESSAGES} from './src/cli-core.js'
+import {parseStrictJson} from './src/json-lines.js'
 import {inspectStreamFiles} from './src/stream.js'
 
 const USAGE = [
@@ -141,6 +142,12 @@ const isClear = summary =>
   summary.undetermined === 0 &&
   summary.incomplete === 0
 
+// On a second line, because the text of the first line is fixed.
+const HINTS = {
+  'cut-off': 'The last line is not complete. The file was cut off, or it is still being written.',
+  'duplicate-key': 'A JSON key is repeated in one object.',
+}
+
 function formatError(error) {
   const code = error instanceof FlowError ? error.code : undefined
   if (code === 'ERR_INVALID_POLICY' || code === 'ERR_INVALID_RULE' || code === 'ERR_UNKNOWN_RULE_FIELD')
@@ -149,7 +156,10 @@ function formatError(error) {
   if (code === 'ERR_CORRUPT_STORAGE') return 'Corrupt storage.'
   if (code === 'ERR_STORAGE') return 'Storage error.'
   if (code === 'ERR_INVALID_OPTIONS') return `Invalid arguments.\n${USAGE}`
-  if (error instanceof FlowError && error.line !== undefined) return `Invalid stream input at line ${error.line}.`
+  if (error instanceof FlowError && error.line !== undefined) {
+    const hint = HINTS[error.reason]
+    return `Invalid stream input at line ${error.line}.${hint ? '\n' + hint : ''}`
+  }
   return 'Invalid stream input.'
 }
 
@@ -179,7 +189,7 @@ async function main() {
       }
       let parsed
       try {
-        parsed = JSON.parse(text)
+        parsed = parseStrictJson(text)
       } catch {
         throw new FlowError('invalid policy')
       }

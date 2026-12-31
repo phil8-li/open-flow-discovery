@@ -9,10 +9,12 @@ import {LIMITS} from './limits.js'
 import {parseCsvInternal, parseCsvOptions} from './csv.js'
 import {parseXesInternal, parseXesOptions} from './xes.js'
 import {parseOcelInternal, parseOcelOptions} from './ocel.js'
+import {findWarnings, readNotes} from './warnings.js'
 
 const LOG_POLICY_KEYS = new Set(['rules', 'complete', 'version'])
 const LOG_OPTION_KEYS = new Set(['maxChecks'])
 const LOG_KEYS = new Set(['format', 'order', 'cases', 'skipped'])
+const NOTED_LOG_KEYS = new Set([...LOG_KEYS, 'notes'])
 const CASE_KEYS = new Set(['stream', 'events'])
 const EVENT_KEYS = new Set(['id', 'stream', 'step', 'seq', 'line'])
 const SKIPPED_KEYS = new Set(['replayed', 'lifecycle', 'unrelated'])
@@ -60,7 +62,7 @@ function splitInspectOptions(options, allowedParserKeys) {
 }
 
 export function validateLog(log) {
-  if (!isRecord(log) || !exactKeys(log, LOG_KEYS)) fail('invalid stream')
+  if (!isRecord(log) || !exactKeys(log, Object.hasOwn(log, 'notes') ? NOTED_LOG_KEYS : LOG_KEYS)) fail('invalid stream')
   const format = own(log, 'format')
   const order = own(log, 'order')
   const rawCases = own(log, 'cases')
@@ -107,11 +109,13 @@ export function validateLog(log) {
     }
     cases.push({stream, events})
   }
+  const notes = Object.hasOwn(log, 'notes') ? readNotes(own(log, 'notes'), seenStreams) : undefined
   return {
     format,
     order,
     cases,
     skipped: {replayed: replayed + 0, lifecycle: lifecycle + 0, unrelated: unrelated + 0},
+    ...(notes && {notes}),
   }
 }
 
@@ -328,6 +332,7 @@ export function runInspectLog(validatedLog, compiled, maxChecks = LIMITS.maxChec
     for (const step of rule.resets) recordIfUnseen(step)
   }
 
+  const warnings = findWarnings(validatedLog, compiled, cases)
   return deepFreeze({
     format: validatedLog.format,
     order: validatedLog.order,
@@ -344,6 +349,7 @@ export function runInspectLog(validatedLog, compiled, maxChecks = LIMITS.maxChec
     },
     skipped: validatedLog.skipped,
     unseenSteps,
+    ...(warnings && {warnings}),
   })
 }
 

@@ -4,6 +4,48 @@ import {fail} from './errors.js'
 
 const HEX = /^[0-9a-fA-F]{4}$/
 
+// The number of object keys in valid JSON text, down to maxDepth nested objects and arrays.
+function countKeys(text, maxDepth) {
+  let keys = 0
+  let depth = 0
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    if (c === 0x22) { // skip a string
+      for (i++; text.charCodeAt(i) !== 0x22; i++) if (text.charCodeAt(i) === 0x5c) i++
+    } else if (c === 0x3a) {
+      if (depth <= maxDepth) keys++
+    } else if (c === 0x7b || c === 0x5b) depth++
+    else if (c === 0x7d || c === 0x5d) depth--
+  }
+  return keys
+}
+
+// JSON.parse keeps only the last of two equal keys, so the text then has more keys than the value.
+// `text` must be the text that gave `value`. repeatsOwnKey looks only at the keys of `value` itself.
+export const repeatsOwnKey = (text, value) => countKeys(text, 1) !== Object.keys(value).length
+
+function repeatsAnyKey(text, value) {
+  let kept = 0
+  const stack = [value]
+  while (stack.length) {
+    const item = stack.pop()
+    if (item === null || typeof item !== 'object') continue
+    const array = Array.isArray(item)
+    const values = Object.values(item)
+    if (!array) kept += values.length
+    for (const child of values) if (child !== null && typeof child === 'object') stack.push(child)
+  }
+  return countKeys(text, Infinity) !== kept
+}
+
+// JSON.parse for one whole document: accepts one byte order mark and refuses a repeated key.
+export function parseStrictJson(text) {
+  const body = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+  const value = JSON.parse(body)
+  if (repeatsAnyKey(body, value)) fail('malformed log', undefined, 'duplicate-key')
+  return value
+}
+
 export function parseJsonWithLines(text, maxDepth = 64) {
   if (typeof text !== 'string') fail('malformed log', 1)
   let pos = text.charCodeAt(0) === 0xfeff ? 1 : 0
@@ -142,7 +184,7 @@ export function parseJsonWithLines(text, maxDepth = 64) {
         skipWs()
         if (pos >= len || text.charCodeAt(pos) !== 0x22) fail('malformed log', line)
         const keyNode = readString()
-        if (entries.has(keyNode.value)) fail('malformed log', keyNode.line)
+        if (entries.has(keyNode.value)) fail('malformed log', keyNode.line, 'duplicate-key')
         skipWs()
         if (pos >= len || text.charCodeAt(pos) !== 0x3a) fail('malformed log', line)
         pos++

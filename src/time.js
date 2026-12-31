@@ -11,7 +11,7 @@ const NS_DAY = 86400n * NS_SEC
 
 const INT_RE = /^(?:0|-?[1-9][0-9]{0,29})$/
 const DATE_RE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/
-const DATETIME_RE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})[Tt ]([0-9]{2})(?::([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,9}))?)?)?(?:([Zz])|([+-])([0-9]{2}):?([0-9]{2}))?$/
+const DATETIME_RE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})[Tt ]([0-9]{2})(?::([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,9}))?)?)?(?:([Zz])|([+-])([0-9]{2})(?::?([0-9]{2}))?)?$/
 
 const MONTH_DAYS = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 
@@ -87,7 +87,9 @@ export function parseTimestamp(raw, line) {
     kind = 'offset'
   } else if (sign !== undefined) {
     const oh = Number(match[10])
-    const om = Number(match[11])
+    // +HH alone needs minutes in the time: 2026-03-02 09-05 is not clearly an offset.
+    if (match[11] === undefined && !hasMin) fail('invalid timestamp', line)
+    const om = Number(match[11] ?? 0)
     if (oh > 23 || om > 59) fail('invalid timestamp', line)
     kind = 'offset'
     const delta = BigInt(oh * 3600 + om * 60) * NS_SEC
@@ -160,6 +162,28 @@ export function groupByTime(items) {
   }
   flush()
   return out
+}
+
+// Where an event that was left out belongs in the result of groupByTime: a function from its time to
+// the first seq that it can precede. A time that cannot be read or compared can precede every event.
+export function seqsAtTime(items, events) {
+  const seqs = new Map(events.map(event => [event.id, event.seq]))
+  const ends = [] // the latest end of each group, ascending
+  for (const {id, time} of items) {
+    const seq = seqs.get(id)
+    if (ends[seq] === undefined || time.end > ends[seq]) ends[seq] = time.end
+  }
+  return time => {
+    if (time === null || !items.length || time.kind !== items[0].time.kind) return 0
+    let lo = 0
+    let hi = ends.length
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2)
+      if (ends[mid] <= time.start) lo = mid + 1
+      else hi = mid
+    }
+    return lo
+  }
 }
 
 // Check that a case's events in document order have no timestamp ending at or before an earlier

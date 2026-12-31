@@ -5,7 +5,7 @@ import {fail, guard} from './errors.js'
 import {codeList, deepFreeze, isCode, isRecord, onlyKeys, own} from './input.js'
 import {LIMITS} from './limits.js'
 import {utf8Length} from './encode.js'
-import {createTimeTracker, groupByTime, orderByDocument} from './time.js'
+import {createTimeTracker, groupByTime, orderByDocument, parseTimestamp, seqsAtTime} from './time.js'
 
 const OPTION_KEYS = new Set(['order', 'lifecycle'])
 const MAX_XML_DEPTH = 256
@@ -192,7 +192,7 @@ function parseXml(text, handlers) {
           continue
         }
         // DOCTYPE and any other <! declaration are rejected.
-        fail('malformed log', openLine)
+        fail('malformed log', openLine, text.startsWith('<!DOCTYPE', pos) ? 'doctype' : undefined)
       }
       if (next === 0x2f) { // </ closing tag
         pos += 2
@@ -295,6 +295,8 @@ function parseXml(text, handlers) {
   if (!rootSeen) fail('malformed log', 1)
 }
 
+const localName = name => name.slice(name.indexOf(':') + 1)
+
 export function parseXesInternal(text, parsedOptions) {
   checkLogBytes(text)
   // XML character restrictions apply even inside comments and CDATA.
@@ -316,6 +318,21 @@ export function parseXesInternal(text, parsedOptions) {
 
   let currentTrace = null
   let currentEvent = null
+  // An event outside every trace, or one that this reader does not recognize because of a wrapper or a
+  // namespace prefix. It is not counted, so it is noted.
+  let stray = null
+  const notes = []
+  const isStrayAttribute = (node, parent) =>
+    stray !== null && parent === stray.node && ATTR_TAGS.has(localName(node.name)) && node.attrs.get('key') === 'concept:name'
+
+  // A left-out event never failed on its time, and it still does not.
+  const readTime = event => {
+    try {
+      return parseTimestamp(event.rawTime, event.line)
+    } catch {
+      return null
+    }
+  }
 
   const isDirectChildOfTrace = stack =>
     stack.length === 2 && stack[0].name === 'log' && stack[1].name === 'trace'
@@ -329,7 +346,7 @@ export function parseXesInternal(text, parsedOptions) {
         return
       }
       if (stack.length === 1 && stack[0].name === 'log' && node.name === 'trace') {
-        currentTrace = {name: undefined, nameLine: 0, line: node.line, items: [], maxStart: null}
+        currentTrace = {name: undefined, nameLine: 0, line: node.line, items: [], maxStart: null, counted: [], dropped: []}
         return
       }
       if (isDirectChildOfTrace(stack) && node.name === 'event') {
@@ -342,10 +359,14 @@ export function parseXesInternal(text, parsedOptions) {
           timeLine: 0,
           transition: undefined,
         }
+        return
       }
+      if (stray === null && currentEvent === null && localName(node.name) === 'event')
+        stray = {node, step: undefined}
     },
     onText(stack, chunk) {
       const top = stack[stack.length - 1]
+      if (isStrayAttribute(top, stack[stack.length - 2])) top.text += chunk
       if (ATTR_TAGS.has(top.name)) {
         const parentDepth = stack.length - 1
         if ((parentDepth === 2 && stack[0].name === 'log' && stack[1].name === 'trace') ||
@@ -356,6 +377,14 @@ export function parseXesInternal(text, parsedOptions) {
     },
     onClose(node, stack) {
       // Note: `stack` is the ancestor stack AFTER popping `node`.
+      if (stray !== null) {
+        if (node === stray.node) {
+          if (isCode(stray.step)) notes.push({note: 'unplaced-event', step: stray.step, line: node.line})
+          stray = null
+        } else if (isStrayAttribute(node, stack[stack.length - 1]))
+          stray.step ??= node.attrs.has('value') ? node.attrs.get('value') : node.text
+        return
+      }
       if (isDirectChildOfTrace(stack)) {
         if (node.name === 'event') {
           const ev = currentEvent
@@ -368,6 +397,8 @@ export function parseXesInternal(text, parsedOptions) {
               if (lower !== 'complete') fail('lifecycle required', ev.transitionLine)
             } else if (lifecycle !== 'all' && !lifecycle.has(lower)) {
               skippedLifecycle++
+              currentTrace.dropped.push({step: ev.step, line: ev.line, lifecycle: ev.transition,
+                time: order === 'time' ? readTime(ev) : null, before: currentTrace.items.length})
               return
             }
           }
@@ -392,6 +423,8 @@ export function parseXesInternal(text, parsedOptions) {
             fileIndex: fileIndex++,
             time: parsedTime,
           })
+          if (ev.transition !== undefined && ev.transition.toLowerCase() !== 'complete')
+            currentTrace.counted.push({step: ev.step, line: ev.line, lifecycle: ev.transition, id: ev.id})
           return
         }
         if (ATTR_TAGS.has(node.name) && node.attrs.get('key') === 'concept:name') {
@@ -423,7 +456,7 @@ export function parseXesInternal(text, parsedOptions) {
       if (stack.length === 1 && stack[0].name === 'log' && node.name === 'trace') {
         const trace = currentTrace
         currentTrace = null
-        if (trace.name === undefined) fail('invalid record', trace.line)
+        if (trace.name === undefined) fail('invalid record', trace.line, 'trace-name')
         if (seenTraceNames.has(trace.name)) fail('invalid record', trace.nameLine)
         seenTraceNames.add(trace.name)
         for (const item of trace.items) item.stream = trace.name
@@ -432,16 +465,24 @@ export function parseXesInternal(text, parsedOptions) {
     },
   })
 
-  const cases = rawTraces.map(trace => ({
-    stream: trace.name,
-    events: order === 'time' ? groupByTime(trace.items) : orderByDocument(trace.items),
-  }))
-  return {
+  const cases = rawTraces.map(trace => {
+    const stream = trace.name
+    const events = order === 'time' ? groupByTime(trace.items) : orderByDocument(trace.items)
+    for (const {step, line, lifecycle, id} of trace.counted)
+      notes.push({note: 'counted-lifecycle', step, line, stream, lifecycle, id})
+    const seqOf = order === 'time' && trace.dropped.length ? seqsAtTime(trace.items, events) : null
+    for (const {step, line, lifecycle, time, before} of trace.dropped)
+      notes.push({note: 'dropped-lifecycle', step, line, stream, lifecycle, seq: seqOf ? seqOf(time) : before})
+    return {stream, events}
+  })
+  const log = {
     format: 'xes',
     order,
     cases,
     skipped: {replayed: 0, lifecycle: skippedLifecycle, unrelated: 0},
   }
+  if (notes.length) log.notes = notes.sort((a, b) => a.line - b.line)
+  return log
 }
 
 export function parseXes(text, options) {

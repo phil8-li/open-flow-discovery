@@ -6,6 +6,7 @@ import {codeList, compilePolicy, deepFreeze, isCode, isKey, isRecord, isSeq, onl
 import {parseRanges} from './ranges.js'
 import {compileLogPolicy, validateLog, runInspectLog, referenceBudget} from './log.js'
 import {checkPositions} from './engine.js'
+import {warningSentence} from './warnings.js'
 
 const CONTEXT_KEYS = new Set(['events', 'snapshot', 'missing'])
 const DISCOVER_OPTION_KEYS = new Set(['expected'])
@@ -459,11 +460,15 @@ function ruleSentence(ruleId, trigger, reset, status, causes) {
   return `${head}; ${detail}.`
 }
 
-function coverageSentence(complete, missing, compacted) {
-  if (complete && !missing.length && compacted === null) return 'Coverage is complete with no missing ranges.'
+// `doubts` (logs only): the events that a reader left out and the warnings of the whole log.
+function coverageSentence(complete, missing, compacted, doubts = {left: 0, warnings: 0}) {
+  const {left, warnings} = complete ? doubts : {left: 0, warnings: 0}
+  if (complete && !missing.length && compacted === null && !left && !warnings) return 'Coverage is complete with no missing ranges.'
   const parts = [complete ? 'Coverage is marked complete' : 'Coverage completeness is unknown']
   parts.push(missing.length ? `${missing.length} missing ${missing.length === 1 ? 'range' : 'ranges'}` : 'no missing ranges')
   if (compacted !== null) parts.push('older missing ranges are compacted')
+  if (left) parts.push(`${left} ${left === 1 ? 'event' : 'events'} left out (see skipped)`)
+  if (warnings) parts.push(`${warnings} ${warnings === 1 ? 'warning' : 'warnings'} (see warnings)`)
   return `${parts.join('; ')}.`
 }
 
@@ -899,7 +904,7 @@ function explainCaseReport(rawReport, compiled, ruleById, ctx) {
       complete,
       missing: missing.map(r => [r[0], r[1]]),
       compacted,
-      sentence: coverageSentence(complete, missing, compacted),
+      sentence: coverageSentence(complete, missing, compacted, ctx.doubts),
     },
   }
 }
@@ -1020,6 +1025,8 @@ export function explainLog(logReport, log, policy) {
 
     const reserve = referenceBudget()
     const replay = runInspectLog(validated, compiled, undefined, reserve)
+    const {warnings, skipped} = replay
+    const doubts = {left: skipped.lifecycle + skipped.unrelated, warnings: warnings?.length ?? 0}
     const cases = []
     for (let i = 0; i < validated.cases.length; i++) {
       const {stream, events: rows} = validated.cases[i]
@@ -1032,9 +1039,11 @@ export function explainLog(logReport, log, policy) {
       if (history) requireHistory(history, historyFingerprint)
       if (!matchesReport(report, history ? expected : legacy)) fail('invalid report')
       const events = indexEvents(rows, stream, true, true)
-      const ctx = {reserve, events, history, snap: null, missing: [], hasMissing: true, compacted: null}
+      const ctx = {reserve, events, history, snap: null, missing: [], hasMissing: true, compacted: null, doubts}
       cases.push({stream, ...explainCaseReport(expected, compiled, ruleById, ctx)})
     }
-    return deepFreeze({cases})
+    if (!warnings) return deepFreeze({cases})
+    return deepFreeze({cases, warnings: warnings.map(entry =>
+      ({code: entry.code, count: entry.count, sentence: warningSentence(entry, formatToken)}))})
   })
 }

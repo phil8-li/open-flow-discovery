@@ -49,18 +49,24 @@ const CODES = new Map([
   ['line limit', 'ERR_LINE_LIMIT'],
   ['checkpoint mismatch', 'ERR_CHECKPOINT_MISMATCH'],
 ])
+const REASONS = new Set(['stray-quote', 'open-quote', 'delimiter-comma', 'delimiter-semicolon', 'delimiter-tab',
+  'delimiter-pipe', 'doctype', 'trace-name', 'duplicate-key', 'ocel-1', 'cut-off'])
 class FlowError extends Error {
-  constructor(message, line) {
+  constructor(message, line, reason) {
     const code = CODES.get(message)
     if (code === undefined) throw new TypeError('unregistered error message')
     super(message)
     Object.defineProperty(this, 'code', {value: code, enumerable: true})
     if (Number.isSafeInteger(line) && line >= 1) Object.defineProperty(this, 'line', {value: line, enumerable: true})
+    if (reason !== undefined) {
+      if (!REASONS.has(reason)) throw new TypeError('unregistered error reason')
+      Object.defineProperty(this, 'reason', {value: reason, enumerable: true})
+    }
   }
 }
 Object.defineProperty(FlowError.prototype, 'name', {value: 'FlowError'})
-function fail(message, line) {
-  throw new FlowError(message, line)
+function fail(message, line, reason) {
+  throw new FlowError(message, line, reason)
 }
 function guard(run, fallback = 'invalid input') {
   try {
@@ -672,7 +678,7 @@ const NS_HOUR = 3600n * NS_SEC
 const NS_DAY = 86400n * NS_SEC
 const INT_RE = /^(?:0|-?[1-9][0-9]{0,29})$/
 const DATE_RE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/
-const DATETIME_RE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})[Tt ]([0-9]{2})(?::([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,9}))?)?)?(?:([Zz])|([+-])([0-9]{2}):?([0-9]{2}))?$/
+const DATETIME_RE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})[Tt ]([0-9]{2})(?::([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,9}))?)?)?(?:([Zz])|([+-])([0-9]{2})(?::?([0-9]{2}))?)?$/
 const MONTH_DAYS = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 function isLeap(y) {
   return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0
@@ -736,7 +742,8 @@ function parseTimestamp(raw, line) {
     kind = 'offset'
   } else if (sign !== undefined) {
     const oh = Number(match[10])
-    const om = Number(match[11])
+    if (match[11] === undefined && !hasMin) fail('invalid timestamp', line)
+    const om = Number(match[11] ?? 0)
     if (oh > 23 || om > 59) fail('invalid timestamp', line)
     kind = 'offset'
     const delta = BigInt(oh * 3600 + om * 60) * NS_SEC
@@ -800,6 +807,25 @@ function groupByTime(items) {
   flush()
   return out
 }
+function seqsAtTime(items, events) {
+  const seqs = new Map(events.map(event => [event.id, event.seq]))
+  const ends = [] // the latest end of each group, ascending
+  for (const {id, time} of items) {
+    const seq = seqs.get(id)
+    if (ends[seq] === undefined || time.end > ends[seq]) ends[seq] = time.end
+  }
+  return time => {
+    if (time === null || !items.length || time.kind !== items[0].time.kind) return 0
+    let lo = 0
+    let hi = ends.length
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2)
+      if (ends[mid] <= time.start) lo = mid + 1
+      else hi = mid
+    }
+    return lo
+  }
+}
 function orderByDocument(items) {
   let maxStart = null
   const out = []
@@ -813,7 +839,7 @@ function orderByDocument(items) {
   }
   return out
 }
-return {parseTimestamp, createTimeTracker, groupByTime, orderByDocument}
+return {parseTimestamp, createTimeTracker, groupByTime, seqsAtTime, orderByDocument}
 })()
 // src/csv.js
 const m11 = (() => {
@@ -829,6 +855,23 @@ const ALIASES = {
   case: new Set(['case', 'case_id', 'case id', 'caseid', 'case:concept:name']),
   activity: new Set(['activity', 'step', 'event', 'concept:name']),
   timestamp: new Set(['timestamp', 'time', 'time:timestamp']),
+}
+const isEventIdName = name => name.toLowerCase().replace(/[ ._-]/g, '') === 'eventid'
+const LIFECYCLE_NAMES = new Set(['lifecycle:transition', 'lifecycle_transition', 'lifecycle transition'])
+const TRANSITION = /^(?:schedule|assign|reassign|withdraw|start|suspend|resume|abort|pi_abort|ate_abort|autoskip|manualskip|cancel)(?:e?d|n|led)?$/
+const DELIMITER_REASONS = [[',', 'delimiter-comma'], [';', 'delimiter-semicolon'], ['\t', 'delimiter-tab'], ['|', 'delimiter-pipe']]
+function otherDelimiter(fields, delimiter) {
+  if (fields.length !== 1) return undefined
+  let best
+  let most = 1
+  for (const entry of DELIMITER_REASONS) {
+    const parts = entry[0] === delimiter ? 0 : fields[0].split(entry[0]).length
+    if (parts > most) {
+      best = entry
+      most = parts
+    }
+  }
+  return best && {delimiter: best[0], reason: best[1]}
 }
 function checkLogBytes(text) {
   if (typeof text !== 'string') fail('invalid input')
@@ -909,7 +952,7 @@ function readRecord(text, pos, line, delimCode) {
           pos++
         }
       }
-      if (!closed) fail('malformed log', openLine)
+      if (!closed) fail('malformed log', openLine, 'open-quote')
       fields.push(value)
       if (pos >= len) return {fields, startLine, pos, line}
       const next = text.charCodeAt(pos)
@@ -928,12 +971,12 @@ function readRecord(text, pos, line, delimCode) {
         line++
         return {fields, startLine, pos, line}
       }
-      fail('malformed log', line)
+      fail('malformed log', line, 'stray-quote')
     } else { // unquoted field
       const start = pos
       while (pos < len) {
         const c = text.charCodeAt(pos)
-        if (c === 0x22) fail('malformed log', line)
+        if (c === 0x22) fail('malformed log', line, 'stray-quote')
         if (c === delimCode || c === 0x0a || c === 0x0d) break
         pos++
       }
@@ -958,26 +1001,26 @@ function readRecord(text, pos, line, delimCode) {
     }
   }
 }
-function resolveColumn(trimmedHeaders, explicitName, aliasSet, required, headerLine) {
+function resolveColumn(trimmedHeaders, explicitName, aliasSet, required, headerLine, reason) {
   let found = -1
   if (explicitName !== undefined) {
     for (let i = 0; i < trimmedHeaders.length; i++) {
       if (trimmedHeaders[i] === explicitName) {
-        if (found !== -1) fail('unknown column', headerLine)
+        if (found !== -1) fail('unknown column', headerLine, reason)
         found = i
       }
     }
-    if (found === -1) fail('unknown column', headerLine)
+    if (found === -1) fail('unknown column', headerLine, reason)
     return found
   }
   if (aliasSet === null) return -1
   for (let i = 0; i < trimmedHeaders.length; i++) {
     if (aliasSet.has(trimmedHeaders[i].toLowerCase())) {
-      if (found !== -1) fail('unknown column', headerLine)
+      if (found !== -1) fail('unknown column', headerLine, reason)
       found = i
     }
   }
-  if (found === -1 && required) fail('unknown column', headerLine)
+  if (found === -1 && required) fail('unknown column', headerLine, reason)
   return found
 }
 function parseCsvInternal(text, parsedOptions) {
@@ -992,10 +1035,21 @@ function parseCsvInternal(text, parsedOptions) {
   line = header.line
   const width = header.fields.length
   const trimmedHeaders = header.fields.map(h => h.trim())
-  const caseIdx = resolveColumn(trimmedHeaders, columns?.case, ALIASES.case, true, header.startLine)
-  const activityIdx = resolveColumn(trimmedHeaders, columns?.activity, ALIASES.activity, true, header.startLine)
-  const timeIdx = resolveColumn(trimmedHeaders, columns?.timestamp, ALIASES.timestamp, order === 'time', header.startLine)
-  const idIdx = resolveColumn(trimmedHeaders, columns?.id, null, false, header.startLine)
+  const reason = otherDelimiter(trimmedHeaders, delimiter)?.reason
+  const caseIdx = resolveColumn(trimmedHeaders, columns?.case, ALIASES.case, true, header.startLine, reason)
+  const activityIdx = resolveColumn(trimmedHeaders, columns?.activity, ALIASES.activity, true, header.startLine, reason)
+  const timeIdx = resolveColumn(trimmedHeaders, columns?.timestamp, ALIASES.timestamp, order === 'time', header.startLine, reason)
+  const idIdx = resolveColumn(trimmedHeaders, columns?.id, null, false, header.startLine, reason)
+  const spare = trimmedHeaders.map((name, i) => [name.toLowerCase(), i])
+    .filter(([, i]) => i !== caseIdx && i !== activityIdx && i !== timeIdx && i !== idIdx)
+  const eventIdColumn = idIdx >= 0 ? undefined
+    : spare.find(([name]) => isEventIdName(name)) ?? spare.find(([name]) => name === 'id')
+  const eventIdIdx = eventIdColumn?.[1] ?? -1
+  const strongEventId = eventIdColumn?.[0] !== 'id'
+  const lifecycleColumn = spare.find(([name]) => LIFECYCLE_NAMES.has(name)) ?? spare.find(([name]) => name === 'lifecycle')
+  const lifecycleIdx = lifecycleColumn?.[1] ?? -1
+  const strongLifecycle = lifecycleColumn?.[0] !== 'lifecycle'
+  const notes = []
   const tracker = createTimeTracker()
   const casesMap = new Map() // stream -> {items, byId, maxStart}
   let replayed = 0
@@ -1007,6 +1061,7 @@ function parseCsvInternal(text, parsedOptions) {
     pos = record.pos
     line = record.line
     const recLine = record.startLine
+    if (record.fields.every(cell => cell.trim() === '')) continue // an empty spreadsheet row
     if (record.fields.length !== width) fail('malformed log', recLine)
     const stream = record.fields[caseIdx]
     const step = record.fields[activityIdx]
@@ -1028,7 +1083,7 @@ function parseCsvInternal(text, parsedOptions) {
     }
     let entry = casesMap.get(stream)
     if (entry === undefined) {
-      entry = {items: [], byId: new Map(), maxStart: null}
+      entry = {items: [], byId: new Map(), maxStart: null, eventIds: new Map(), repeats: []}
       casesMap.set(stream, entry)
     }
     if (idIdx >= 0) {
@@ -1052,23 +1107,36 @@ function parseCsvInternal(text, parsedOptions) {
     totalEvents++
     if (totalEvents > LIMITS.maxLogEvents) fail('log limit', recLine)
     entry.items.push({id, stream, step, line: recLine, fileIndex: fileIndex++, time: parsedTime})
+    const eventId = eventIdIdx >= 0 ? record.fields[eventIdIdx].trim() : ''
+    if (eventId !== '') {
+      const firstLine = entry.eventIds.get(eventId)
+      if (firstLine === undefined) entry.eventIds.set(eventId, recLine)
+      else entry.repeats.push({note: 'repeated-event-id', step, line: recLine, stream, eventId, firstLine})
+    }
+    const lifecycle = lifecycleIdx >= 0 ? record.fields[lifecycleIdx].trim() : ''
+    const lower = lifecycle.toLowerCase()
+    if (lower !== '' && lower !== 'complete' && (strongLifecycle || TRANSITION.test(lower)))
+      notes.push({note: 'counted-lifecycle', step, line: recLine, stream, lifecycle, id})
   }
   const cases = []
   for (const [stream, entry] of casesMap) {
     const events = order === 'time' ? groupByTime(entry.items) : orderByDocument(entry.items)
     cases.push({stream, events})
+    if (strongEventId || entry.eventIds.size > 1) for (const note of entry.repeats) notes.push(note)
   }
-  return {
+  const log = {
     format: 'csv',
     order,
     cases,
     skipped: {replayed, lifecycle: 0, unrelated: 0},
   }
+  if (notes.length) log.notes = notes.sort((a, b) => a.line - b.line)
+  return log
 }
 function parseCsv(text, options) {
   return guard(() => deepFreeze(parseCsvInternal(text, parseCsvOptions(options))))
 }
-return {parseCsvOptions, readRecord, parseCsvInternal, parseCsv}
+return {otherDelimiter, parseCsvOptions, readRecord, parseCsvInternal, parseCsv}
 })()
 // src/xes.js
 const m12 = (() => {
@@ -1076,7 +1144,7 @@ const {fail, guard} = m0
 const {codeList, deepFreeze, isCode, isRecord, onlyKeys, own} = m4
 const {LIMITS} = m1
 const {utf8Length} = m9
-const {createTimeTracker, groupByTime, orderByDocument} = m10
+const {createTimeTracker, groupByTime, orderByDocument, parseTimestamp, seqsAtTime} = m10
 const OPTION_KEYS = new Set(['order', 'lifecycle'])
 const MAX_XML_DEPTH = 256
 const ATTR_TAGS = new Set(['string', 'date', 'int', 'float', 'boolean', 'id'])
@@ -1249,7 +1317,7 @@ function parseXml(text, handlers) {
           handlers.onText(stack, body)
           continue
         }
-        fail('malformed log', openLine)
+        fail('malformed log', openLine, text.startsWith('<!DOCTYPE', pos) ? 'doctype' : undefined)
       }
       if (next === 0x2f) { // </ closing tag
         pos += 2
@@ -1347,6 +1415,7 @@ function parseXml(text, handlers) {
   if (stack.length > 0) fail('malformed log', stack[stack.length - 1].line)
   if (!rootSeen) fail('malformed log', 1)
 }
+const localName = name => name.slice(name.indexOf(':') + 1)
 function parseXesInternal(text, parsedOptions) {
   checkLogBytes(text)
   let line = 1
@@ -1366,6 +1435,17 @@ function parseXesInternal(text, parsedOptions) {
   let fileIndex = 0
   let currentTrace = null
   let currentEvent = null
+  let stray = null
+  const notes = []
+  const isStrayAttribute = (node, parent) =>
+    stray !== null && parent === stray.node && ATTR_TAGS.has(localName(node.name)) && node.attrs.get('key') === 'concept:name'
+  const readTime = event => {
+    try {
+      return parseTimestamp(event.rawTime, event.line)
+    } catch {
+      return null
+    }
+  }
   const isDirectChildOfTrace = stack =>
     stack.length === 2 && stack[0].name === 'log' && stack[1].name === 'trace'
   const isDirectChildOfEvent = stack =>
@@ -1377,7 +1457,7 @@ function parseXesInternal(text, parsedOptions) {
         return
       }
       if (stack.length === 1 && stack[0].name === 'log' && node.name === 'trace') {
-        currentTrace = {name: undefined, nameLine: 0, line: node.line, items: [], maxStart: null}
+        currentTrace = {name: undefined, nameLine: 0, line: node.line, items: [], maxStart: null, counted: [], dropped: []}
         return
       }
       if (isDirectChildOfTrace(stack) && node.name === 'event') {
@@ -1390,10 +1470,14 @@ function parseXesInternal(text, parsedOptions) {
           timeLine: 0,
           transition: undefined,
         }
+        return
       }
+      if (stray === null && currentEvent === null && localName(node.name) === 'event')
+        stray = {node, step: undefined}
     },
     onText(stack, chunk) {
       const top = stack[stack.length - 1]
+      if (isStrayAttribute(top, stack[stack.length - 2])) top.text += chunk
       if (ATTR_TAGS.has(top.name)) {
         const parentDepth = stack.length - 1
         if ((parentDepth === 2 && stack[0].name === 'log' && stack[1].name === 'trace') ||
@@ -1403,6 +1487,14 @@ function parseXesInternal(text, parsedOptions) {
       }
     },
     onClose(node, stack) {
+      if (stray !== null) {
+        if (node === stray.node) {
+          if (isCode(stray.step)) notes.push({note: 'unplaced-event', step: stray.step, line: node.line})
+          stray = null
+        } else if (isStrayAttribute(node, stack[stack.length - 1]))
+          stray.step ??= node.attrs.has('value') ? node.attrs.get('value') : node.text
+        return
+      }
       if (isDirectChildOfTrace(stack)) {
         if (node.name === 'event') {
           const ev = currentEvent
@@ -1415,6 +1507,8 @@ function parseXesInternal(text, parsedOptions) {
               if (lower !== 'complete') fail('lifecycle required', ev.transitionLine)
             } else if (lifecycle !== 'all' && !lifecycle.has(lower)) {
               skippedLifecycle++
+              currentTrace.dropped.push({step: ev.step, line: ev.line, lifecycle: ev.transition,
+                time: order === 'time' ? readTime(ev) : null, before: currentTrace.items.length})
               return
             }
           }
@@ -1439,6 +1533,8 @@ function parseXesInternal(text, parsedOptions) {
             fileIndex: fileIndex++,
             time: parsedTime,
           })
+          if (ev.transition !== undefined && ev.transition.toLowerCase() !== 'complete')
+            currentTrace.counted.push({step: ev.step, line: ev.line, lifecycle: ev.transition, id: ev.id})
           return
         }
         if (ATTR_TAGS.has(node.name) && node.attrs.get('key') === 'concept:name') {
@@ -1470,7 +1566,7 @@ function parseXesInternal(text, parsedOptions) {
       if (stack.length === 1 && stack[0].name === 'log' && node.name === 'trace') {
         const trace = currentTrace
         currentTrace = null
-        if (trace.name === undefined) fail('invalid record', trace.line)
+        if (trace.name === undefined) fail('invalid record', trace.line, 'trace-name')
         if (seenTraceNames.has(trace.name)) fail('invalid record', trace.nameLine)
         seenTraceNames.add(trace.name)
         for (const item of trace.items) item.stream = trace.name
@@ -1478,16 +1574,24 @@ function parseXesInternal(text, parsedOptions) {
       }
     },
   })
-  const cases = rawTraces.map(trace => ({
-    stream: trace.name,
-    events: order === 'time' ? groupByTime(trace.items) : orderByDocument(trace.items),
-  }))
-  return {
+  const cases = rawTraces.map(trace => {
+    const stream = trace.name
+    const events = order === 'time' ? groupByTime(trace.items) : orderByDocument(trace.items)
+    for (const {step, line, lifecycle, id} of trace.counted)
+      notes.push({note: 'counted-lifecycle', step, line, stream, lifecycle, id})
+    const seqOf = order === 'time' && trace.dropped.length ? seqsAtTime(trace.items, events) : null
+    for (const {step, line, lifecycle, time, before} of trace.dropped)
+      notes.push({note: 'dropped-lifecycle', step, line, stream, lifecycle, seq: seqOf ? seqOf(time) : before})
+    return {stream, events}
+  })
+  const log = {
     format: 'xes',
     order,
     cases,
     skipped: {replayed: 0, lifecycle: skippedLifecycle, unrelated: 0},
   }
+  if (notes.length) log.notes = notes.sort((a, b) => a.line - b.line)
+  return log
 }
 function parseXes(text, options) {
   return guard(() => deepFreeze(parseXesInternal(text, parseXesOptions(options))))
@@ -1498,6 +1602,40 @@ return {parseXesOptions, parseXesInternal, parseXes}
 const m13 = (() => {
 const {fail} = m0
 const HEX = /^[0-9a-fA-F]{4}$/
+function countKeys(text, maxDepth) {
+  let keys = 0
+  let depth = 0
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    if (c === 0x22) { // skip a string
+      for (i++; text.charCodeAt(i) !== 0x22; i++) if (text.charCodeAt(i) === 0x5c) i++
+    } else if (c === 0x3a) {
+      if (depth <= maxDepth) keys++
+    } else if (c === 0x7b || c === 0x5b) depth++
+    else if (c === 0x7d || c === 0x5d) depth--
+  }
+  return keys
+}
+const repeatsOwnKey = (text, value) => countKeys(text, 1) !== Object.keys(value).length
+function repeatsAnyKey(text, value) {
+  let kept = 0
+  const stack = [value]
+  while (stack.length) {
+    const item = stack.pop()
+    if (item === null || typeof item !== 'object') continue
+    const array = Array.isArray(item)
+    const values = Object.values(item)
+    if (!array) kept += values.length
+    for (const child of values) if (child !== null && typeof child === 'object') stack.push(child)
+  }
+  return countKeys(text, Infinity) !== kept
+}
+function parseStrictJson(text) {
+  const body = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+  const value = JSON.parse(body)
+  if (repeatsAnyKey(body, value)) fail('malformed log', undefined, 'duplicate-key')
+  return value
+}
 function parseJsonWithLines(text, maxDepth = 64) {
   if (typeof text !== 'string') fail('malformed log', 1)
   let pos = text.charCodeAt(0) === 0xfeff ? 1 : 0
@@ -1632,7 +1770,7 @@ function parseJsonWithLines(text, maxDepth = 64) {
         skipWs()
         if (pos >= len || text.charCodeAt(pos) !== 0x22) fail('malformed log', line)
         const keyNode = readString()
-        if (entries.has(keyNode.value)) fail('malformed log', keyNode.line)
+        if (entries.has(keyNode.value)) fail('malformed log', keyNode.line, 'duplicate-key')
         skipWs()
         if (pos >= len || text.charCodeAt(pos) !== 0x3a) fail('malformed log', line)
         pos++
@@ -1697,7 +1835,7 @@ function parseJsonWithLines(text, maxDepth = 64) {
   if (pos < len) fail('malformed log', line)
   return root
 }
-return {parseJsonWithLines}
+return {repeatsOwnKey, parseStrictJson, parseJsonWithLines}
 })()
 // src/ocel.js
 const m14 = (() => {
@@ -1730,6 +1868,8 @@ function parseOcelInternal(text, parsedOptions) {
   const eventTypesNode = fieldOf(root, 'eventTypes')
   const objectsNode = fieldOf(root, 'objects')
   const eventsNode = fieldOf(root, 'events')
+  if (!(objectTypesNode && eventTypesNode && objectsNode && eventsNode) &&
+      [...root.entries.keys()].some(key => key.startsWith('ocel:'))) fail('invalid record', root.line, 'ocel-1')
   if (objectTypesNode?.type !== 'array') fail('invalid record', objectTypesNode?.line ?? root.line)
   if (eventTypesNode?.type !== 'array') fail('invalid record', eventTypesNode?.line ?? root.line)
   if (objectsNode?.type !== 'array') fail('invalid record', objectsNode?.line ?? root.line)
@@ -1772,6 +1912,7 @@ function parseOcelInternal(text, parsedOptions) {
   }
   const tracker = createTimeTracker()
   const seenEventIds = new Set()
+  const notes = []
   let unrelated = 0
   let totalEvents = 0
   let fileIndex = 0
@@ -1790,17 +1931,20 @@ function parseOcelInternal(text, parsedOptions) {
       fail('invalid timestamp', timeNode?.line ?? item.line)
     const parsedTime = tracker.read(timeNode.value, timeNode.line)
     const linkedTargets = new Set()
+    let linked = false
     if (relNode !== undefined) {
       if (relNode.type !== 'array') fail('invalid record', relNode.line)
       for (const rel of relNode.items) {
         if (rel.type !== 'object') fail('invalid record', rel.line)
         const objIdNode = fieldOf(rel, 'objectId')
         if (objIdNode?.type !== 'string' || !objectsById.has(objIdNode.value)) fail('invalid record', rel.line)
+        linked = true
         if (objectsById.get(objIdNode.value) === targetType) linkedTargets.add(objIdNode.value)
       }
     }
     if (linkedTargets.size === 0) {
       unrelated++
+      notes.push({note: linked ? 'other-object-event' : 'unplaced-event', step: typeNode.value, line: item.line})
       continue
     }
     const idx = fileIndex++
@@ -1821,20 +1965,198 @@ function parseOcelInternal(text, parsedOptions) {
   for (const [stream, items] of targetCases) {
     cases.push({stream, events: groupByTime(items)})
   }
-  return {
+  const log = {
     format: 'ocel',
     order: 'time',
     cases,
     skipped: {replayed: 0, lifecycle: 0, unrelated},
   }
+  if (notes.length) log.notes = notes
+  return log
 }
 function parseOcel(text, options) {
   return guard(() => deepFreeze(parseOcelInternal(text, parseOcelOptions(options))))
 }
 return {parseOcelOptions, parseOcelInternal, parseOcel}
 })()
-// src/log.js
+// src/warnings.js
 const m15 = (() => {
+const {isCode, isKey, isRecord, isSeq, onlyKeys, own} = m4
+const {fail} = m0
+const MAX_EXAMPLES = 10
+const CODES = ['similar-step', 'similar-case', 'rounded-case', 'repeated-event-id', 'unplaced-event',
+  'other-object-event', 'unfinished-step']
+const NOTE_KEYS = {
+  'repeated-event-id': ['stream', 'eventId', 'firstLine'],
+  'unplaced-event': [],
+  'other-object-event': [],
+  'counted-lifecycle': ['stream', 'lifecycle', 'id'],
+  'dropped-lifecycle': ['stream', 'lifecycle', 'seq'],
+}
+const isLine = value => Number.isSafeInteger(value) && value >= 1
+const VALID = {stream: isCode, step: isCode, lifecycle: isCode, eventId: isCode, id: isKey, seq: isSeq,
+  line: isLine, firstLine: isLine}
+function readNotes(raw, streams) {
+  if (!Array.isArray(raw)) fail('invalid stream')
+  const notes = []
+  for (let i = 0; i < raw.length; i++) {
+    const item = own(raw, i)
+    if (!isRecord(item)) fail('invalid stream')
+    const kind = own(item, 'note')
+    if (typeof kind !== 'string' || !Object.hasOwn(NOTE_KEYS, kind)) fail('invalid stream')
+    const keys = ['step', 'line', ...NOTE_KEYS[kind]]
+    if (Object.keys(item).length !== keys.length + 1) fail('invalid stream')
+    const note = {note: kind}
+    for (const key of keys) {
+      const value = own(item, key)
+      if (!VALID[key](value) || (key === 'stream' && !streams.has(value))) fail('invalid stream')
+      note[key] = typeof value === 'number' ? value + 0 : value
+    }
+    notes.push(note)
+  }
+  return notes
+}
+function plainForm(text) {
+  if (/^[!-~]+$/.test(text)) return text
+  return text.replace(/\p{Cf}/gu, '').normalize('NFKC').trim().replace(/\s+/g, ' ')
+}
+const ROUNDED = /^-?[0-9](?:[.,][0-9]+)?E\+[0-9]{1,3}$/i
+function firstFrom(list, low, seqOf = value => value) {
+  let lo = 0
+  let hi = list.length
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2)
+    if (seqOf(list[mid]) < low) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+const hasBetween = (list, low, high) => {
+  const index = firstFrom(list, low)
+  return index < list.length && list[index] < high
+}
+const NONE = {all: [], done: [], open: []}
+function unfinishedNotes(compiled, ruleById, events, notes, checks, ruleStep) {
+  const counted = new Map()
+  for (const note of notes) if (note.note === 'counted-lifecycle') counted.set(note.id, note)
+  const seqOf = new Map()
+  const bySteps = new Map()
+  for (const {id, step, seq} of events) {
+    seqOf.set(id, seq)
+    let entry = bySteps.get(step)
+    if (entry === undefined) bySteps.set(step, entry = {all: [], done: [], open: []})
+    entry.all.push(seq)
+    const note = counted.get(id)
+    if (note === undefined) entry.done.push(seq)
+    else entry.open.push({note, seq})
+  }
+  const at = step => bySteps.get(step) ?? NONE
+  const flagged = new Set()
+  if (counted.size) for (const check of checks) {
+    if (check.order) continue
+    const trigger = seqOf.get(check.trigger)
+    const reset = check.reset === null ? -1 : seqOf.get(check.reset)
+    for (const {step, id} of check.evidence)
+      if (counted.has(id) && !hasBetween(at(step).done, reset + 1, trigger)) flagged.add(counted.get(id))
+    if (!check.missing.length) for (const step of ruleById.get(check.rule).resets) {
+      const {open, done} = at(step)
+      const last = open[firstFrom(open, trigger, item => item.seq) - 1]
+      if (last && !hasBetween(done, last.seq, trigger)) flagged.add(last.note)
+    }
+  }
+  for (const note of notes) {
+    if (note.note !== 'dropped-lifecycle') continue
+    const step = ruleStep(note.step)
+    if (step === null) continue
+    for (const rule of compiled.rules) {
+      if (!rule.resets.includes(step)) continue
+      const triggers = at(rule.before).all
+      if (!triggers.length) continue
+      const index = firstFrom(triggers, note.seq)
+      const next = triggers[index] ?? Infinity
+      const low = note.lifecycle.toLowerCase() === 'complete' ? (triggers[index - 1] ?? -1) + 1 : note.seq
+      if (hasBetween(at(step).all, low, next)) continue
+      flagged.add(note)
+      break
+    }
+  }
+  return [...flagged].sort((a, b) => a.line - b.line)
+}
+function findWarnings(log, compiled, cases) {
+  const found = new Map()
+  const add = (code, example) => {
+    let entry = found.get(code)
+    if (entry === undefined) found.set(code, entry = {code, count: 0, examples: []})
+    entry.count++
+    if (entry.examples.length < MAX_EXAMPLES) entry.examples.push(example)
+  }
+  const located = (stream, line, rest) => line === undefined ? {stream, ...rest} : {stream, line, ...rest}
+  const forms = new Map()
+  for (const step of compiled.steps) {
+    const form = plainForm(step).toLowerCase()
+    if (!forms.has(form)) forms.set(form, step)
+  }
+  const known = new Map()
+  const ruleStep = step => {
+    if (compiled.steps.has(step)) return step
+    let match = known.get(step)
+    if (match === undefined) known.set(step, match = forms.get(plainForm(step).toLowerCase()) ?? null)
+    return match
+  }
+  const lifecycles = new Map()
+  for (const note of log.notes ?? []) {
+    if (note.note === 'counted-lifecycle' || note.note === 'dropped-lifecycle') {
+      const list = lifecycles.get(note.stream)
+      if (list === undefined) lifecycles.set(note.stream, [note])
+      else list.push(note)
+    } else if (ruleStep(note.step) !== null) {
+      const {note: code, step, line, stream = null, ...rest} = note
+      add(code, {stream, line, step, ...rest})
+    }
+  }
+  const ruleById = new Map(compiled.rules.map(rule => [rule.id, rule]))
+  const streams = new Map()
+  for (let i = 0; i < log.cases.length; i++) {
+    const {stream, events} = log.cases[i]
+    const firstLine = () => events.reduce((min, e) => e.line !== undefined && !(e.line >= min) ? e.line : min, undefined)
+    const form = plainForm(stream)
+    if (streams.has(form)) add('similar-case', located(stream, firstLine(), {similarTo: streams.get(form)}))
+    else streams.set(form, stream)
+    if (log.format === 'csv' && ROUNDED.test(form)) add('rounded-case', located(stream, firstLine()))
+    for (const {step, line} of events) {
+      const similarTo = ruleStep(step)
+      if (similarTo !== null && similarTo !== step) add('similar-step', located(stream, line, {step, similarTo}))
+    }
+    const notes = lifecycles.get(stream)
+    if (notes !== undefined)
+      for (const {note, step, line, lifecycle} of unfinishedNotes(compiled, ruleById, events, notes, cases[i].report.checks, ruleStep))
+        add('unfinished-step', {stream, line, step, lifecycle, counted: note === 'counted-lifecycle'})
+  }
+  return found.size ? CODES.filter(code => found.has(code)).map(code => found.get(code)) : undefined
+}
+function warningSentence({code, count, examples}, quote) {
+  const [{stream, line, step, similarTo, eventId, firstLine, lifecycle, counted}] = examples
+  const place = line === undefined ? '' : ` (line ${line})`
+  const text = {
+    'similar-step': () => `${quote(step)}${place} looks like the rule step ${quote(similarTo)} but is spelled differently, so it was not counted.`,
+    'similar-case': () => `Case ${quote(stream)}${place} looks like case ${quote(similarTo)} but is spelled differently, so the two were checked apart.`,
+    'rounded-case': () => `Case ${quote(stream)}${place} looks like a number that a spreadsheet rounded, so one case can hold the events of several.`,
+    'repeated-event-id': () => `${quote(step)}${place} repeats the event id ${quote(eventId)} of line ${firstLine}, so an old event can count as a new one. Set the id column to check this.`,
+    'unplaced-event': () => `${quote(step)}${place} belongs to no case, so it was not counted.`,
+    'other-object-event': () => `${quote(step)}${place} is linked only to other object types, so it was not counted.`,
+    'unfinished-step': () => counted
+      ? `${quote(step)}${place} has the lifecycle value ${quote(lifecycle)}, not "complete", but it was counted as done.`
+      : `${quote(step)}${place} has the lifecycle value ${quote(lifecycle)}, so it was not counted, but it can change the result.`,
+  }[code]()
+  if (count === 1) return text
+  const lines = examples.slice(1).map(e => e.line).filter(value => value !== undefined)
+  const where = lines.length ? `: ${lines.length > 1 ? 'lines' : 'line'} ${lines.join(', ')}${count > examples.length ? ' and others' : ''}` : ''
+  return `${text} ${count - 1} more like this${where}.`
+}
+return {readNotes, findWarnings, warningSentence}
+})()
+// src/log.js
+const m16 = (() => {
 const {fingerprint, withHistory} = m3
 const {fail, guard} = m0
 const {compilePolicy, deepFreeze, exactKeys, isCode, isKey, isRecord, isSeq, onlyKeys, own} = m4
@@ -1842,9 +2164,11 @@ const {LIMITS} = m1
 const {parseCsvInternal, parseCsvOptions} = m11
 const {parseXesInternal, parseXesOptions} = m12
 const {parseOcelInternal, parseOcelOptions} = m14
+const {findWarnings, readNotes} = m15
 const LOG_POLICY_KEYS = new Set(['rules', 'complete', 'version'])
 const LOG_OPTION_KEYS = new Set(['maxChecks'])
 const LOG_KEYS = new Set(['format', 'order', 'cases', 'skipped'])
+const NOTED_LOG_KEYS = new Set([...LOG_KEYS, 'notes'])
 const CASE_KEYS = new Set(['stream', 'events'])
 const EVENT_KEYS = new Set(['id', 'stream', 'step', 'seq', 'line'])
 const SKIPPED_KEYS = new Set(['replayed', 'lifecycle', 'unrelated'])
@@ -1888,7 +2212,7 @@ function splitInspectOptions(options, allowedParserKeys) {
   return {parserOptions: hasParserOption ? parserOptions : undefined, maxChecks}
 }
 function validateLog(log) {
-  if (!isRecord(log) || !exactKeys(log, LOG_KEYS)) fail('invalid stream')
+  if (!isRecord(log) || !exactKeys(log, Object.hasOwn(log, 'notes') ? NOTED_LOG_KEYS : LOG_KEYS)) fail('invalid stream')
   const format = own(log, 'format')
   const order = own(log, 'order')
   const rawCases = own(log, 'cases')
@@ -1933,11 +2257,13 @@ function validateLog(log) {
     }
     cases.push({stream, events})
   }
+  const notes = Object.hasOwn(log, 'notes') ? readNotes(own(log, 'notes'), seenStreams) : undefined
   return {
     format,
     order,
     cases,
     skipped: {replayed: replayed + 0, lifecycle: lifecycle + 0, unrelated: unrelated + 0},
+    ...(notes && {notes}),
   }
 }
 function evaluateCase(compiled, events, seenSteps, counters, maxChecks) {
@@ -2126,6 +2452,7 @@ function runInspectLog(validatedLog, compiled, maxChecks = LIMITS.maxChecks, res
     for (const step of rule.require) recordIfUnseen(step)
     for (const step of rule.resets) recordIfUnseen(step)
   }
+  const warnings = findWarnings(validatedLog, compiled, cases)
   return deepFreeze({
     format: validatedLog.format,
     order: validatedLog.order,
@@ -2142,6 +2469,7 @@ function runInspectLog(validatedLog, compiled, maxChecks = LIMITS.maxChecks, res
     },
     skipped: validatedLog.skipped,
     unseenSteps,
+    ...(warnings && {warnings}),
   })
 }
 function inspectLog(log, policy, options) {
@@ -2182,13 +2510,14 @@ function inspectOcel(text, policy, options) {
 return {compileLogPolicy, validateLog, referenceBudget, runInspectLog, inspectLog, inspectCsv, inspectXes, inspectOcel}
 })()
 // src/explain.js
-const m16 = (() => {
+const m17 = (() => {
 const {fingerprint, requireHistory} = m3
 const {fail, guard} = m0
 const {codeList, compilePolicy, deepFreeze, isCode, isKey, isRecord, isSeq, onlyKeys, own} = m4
 const {parseRanges} = m5
-const {compileLogPolicy, validateLog, runInspectLog, referenceBudget} = m15
+const {compileLogPolicy, validateLog, runInspectLog, referenceBudget} = m16
 const {checkPositions} = m6
+const {warningSentence} = m15
 const CONTEXT_KEYS = new Set(['events', 'snapshot', 'missing'])
 const DISCOVER_OPTION_KEYS = new Set(['expected'])
 const STATUSES = new Set(['observed', 'gap', 'unknown'])
@@ -2613,11 +2942,14 @@ function ruleSentence(ruleId, trigger, reset, status, causes) {
   if (trigger !== null && status === 'undetermined') return `${head} at ${formatRef(trigger)}; ${detail}.`
   return `${head}; ${detail}.`
 }
-function coverageSentence(complete, missing, compacted) {
-  if (complete && !missing.length && compacted === null) return 'Coverage is complete with no missing ranges.'
+function coverageSentence(complete, missing, compacted, doubts = {left: 0, warnings: 0}) {
+  const {left, warnings} = complete ? doubts : {left: 0, warnings: 0}
+  if (complete && !missing.length && compacted === null && !left && !warnings) return 'Coverage is complete with no missing ranges.'
   const parts = [complete ? 'Coverage is marked complete' : 'Coverage completeness is unknown']
   parts.push(missing.length ? `${missing.length} missing ${missing.length === 1 ? 'range' : 'ranges'}` : 'no missing ranges')
   if (compacted !== null) parts.push('older missing ranges are compacted')
+  if (left) parts.push(`${left} ${left === 1 ? 'event' : 'events'} left out (see skipped)`)
+  if (warnings) parts.push(`${warnings} ${warnings === 1 ? 'warning' : 'warnings'} (see warnings)`)
   return `${parts.join('; ')}.`
 }
 function lookupRef(id, fallbackStep, {events, snap, legacy}) {
@@ -3030,7 +3362,7 @@ function explainCaseReport(rawReport, compiled, ruleById, ctx) {
       complete,
       missing: missing.map(r => [r[0], r[1]]),
       compacted,
-      sentence: coverageSentence(complete, missing, compacted),
+      sentence: coverageSentence(complete, missing, compacted, ctx.doubts),
     },
   }
 }
@@ -3141,6 +3473,8 @@ function explainLog(logReport, log, policy) {
     if (!Array.isArray(reports) || reports.length !== validated.cases.length) fail('invalid report')
     const reserve = referenceBudget()
     const replay = runInspectLog(validated, compiled, undefined, reserve)
+    const {warnings, skipped} = replay
+    const doubts = {left: skipped.lifecycle + skipped.unrelated, warnings: warnings?.length ?? 0}
     const cases = []
     for (let i = 0; i < validated.cases.length; i++) {
       const {stream, events: rows} = validated.cases[i]
@@ -3153,16 +3487,18 @@ function explainLog(logReport, log, policy) {
       if (history) requireHistory(history, historyFingerprint)
       if (!matchesReport(report, history ? expected : legacy)) fail('invalid report')
       const events = indexEvents(rows, stream, true, true)
-      const ctx = {reserve, events, history, snap: null, missing: [], hasMissing: true, compacted: null}
+      const ctx = {reserve, events, history, snap: null, missing: [], hasMissing: true, compacted: null, doubts}
       cases.push({stream, ...explainCaseReport(expected, compiled, ruleById, ctx)})
     }
-    return deepFreeze({cases})
+    if (!warnings) return deepFreeze({cases})
+    return deepFreeze({cases, warnings: warnings.map(entry =>
+      ({code: entry.code, count: entry.count, sentence: warningSentence(entry, formatToken)}))})
   })
 }
 return {explainCheck, explainReport, explainDiscover, explainLog}
 })()
 // src/compact.js
-const m17 = (() => {
+const m18 = (() => {
 const {fail} = m0
 const {exactKeys, isRecord, isSeq, own} = m4
 const {LIMITS} = m1
@@ -3220,7 +3556,7 @@ function readCompacted(value, ranges, lastSeq) {
 return {compact, readCompacted}
 })()
 // src/identity.js
-const m18 = (() => {
+const m19 = (() => {
 const {fail, FlowError} = m0
 const {exactKeys, isCode, isKey, isObject, isRecord, isSeq, own} = m4
 const {LIMITS} = m1
@@ -3498,13 +3834,13 @@ function createMemoryAsyncIdentityIndex() {
 return {validLimit, validTimeout, isSignal, emptyIdentity, unknownHistory, provablyNew, retire, dumpIdentity, readIdentity, openIndex, openAsyncIndex, createMemoryAsyncIdentityIndex}
 })()
 // src/snapshot.js
-const m19 = (() => {
+const m20 = (() => {
 const {fingerprint, withHistory} = m3
 const {fail, guard} = m0
 const {compilePolicy, deepFreeze, exactKeys, isCode, isKey, isRecord, isSeq, normalize, onlyKeys, own,} = m4
 const {contains, covers, union} = m5
-const {compact, readCompacted} = m17
-const {dumpIdentity, emptyIdentity, openIndex, provablyNew, readIdentity, retire, unknownHistory, validLimit,} = m18
+const {compact, readCompacted} = m18
+const {dumpIdentity, emptyIdentity, openIndex, provablyNew, readIdentity, retire, unknownHistory, validLimit,} = m19
 const {effectiveReset, evaluate} = m6
 const {buildReport, parseOptions} = m8
 const {LIMITS, SNAPSHOT_VERSION} = m1
@@ -3943,12 +4279,12 @@ function planAsyncBatch(snapshot, events, policy, options, asyncAnswers) {
 return {canonicalPolicy, digestOf, policyDigest, parseBounds, createSnapshotCompiled, validateSnapshotCompiled, snapshotPendingCompiled, createSnapshot, resumeInspectCompiled, resumeInspect, collectQueryIds, planAsyncBatch}
 })()
 // src/durable.js
-const m20 = (() => {
+const m21 = (() => {
 const {fail, FlowError, guardAsync} = m0
 const {compilePolicy, deepFreeze, exactKeys, isCode, isKey, isObject, isRecord, isSeq, onlyKeys, own} = m4
-const {collectQueryIds, createSnapshot, digestOf, parseBounds, planAsyncBatch, resumeInspect, resumeInspectCompiled} = m19
+const {collectQueryIds, createSnapshot, digestOf, parseBounds, planAsyncBatch, resumeInspect, resumeInspectCompiled} = m20
 const {parseOptions} = m8
-const {isSignal, openAsyncIndex, openIndex, validLimit, validTimeout} = m18
+const {isSignal, openAsyncIndex, openIndex, validLimit, validTimeout} = m19
 const {LIMITS} = m1
 const {sha256} = m2
 const OPEN_KEYS = new Set([
@@ -4598,7 +4934,7 @@ function createMemoryStore() {
 return {openFlow, createMemoryStore}
 })()
 // src/process.js
-const m21 = (() => {
+const m22 = (() => {
 const {fail, guard} = m0
 const {codeList, deepFreeze, isCode, isKey, isObject, isSeq, normalize, onlyKeys, own} = m4
 const {latestWithin, parseRanges} = m5
@@ -4895,7 +5231,7 @@ function correlate(moves, {returns, uncertain}, idle, some, pair, ranges) {
 return {REASONS, analyzeFlow}
 })()
 // src/backfill.js
-const m22 = (() => {
+const m23 = (() => {
 const {fingerprint, withHistory} = m3
 const {fail, guard} = m0
 const {compilePolicy, isCode, isKey, isObject, isRecord, isSeq, onlyKeys, own} = m4
@@ -5484,10 +5820,10 @@ function backfillInspect(history, late, policy, options) {
 return {createFlowHistory, backfillInspect}
 })()
 // src/policies.js
-const m23 = (() => {
+const m24 = (() => {
 const {fail, FlowError, guard} = m0
 const {compilePolicy, deepFreeze, isSeq, own} = m4
-const {digestOf, resumeInspect} = m19
+const {digestOf, resumeInspect} = m20
 const {inspectWindow} = m8
 const FIELDS = ['before', 'require', 'reset']
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
@@ -5570,7 +5906,7 @@ function rollbackTo(policy, snapshots) {
 return {comparePolicies, rollbackTo}
 })()
 // src/presets.js
-const m24 = (() => {
+const m25 = (() => {
 const {fail, guard} = m0
 const {codeList, compilePolicy, deepFreeze, isCode, isRecord, onlyKeys, own} = m4
 const PRESETS = deepFreeze({
@@ -5609,20 +5945,30 @@ function presetRule(name, overrides) {
 return {PRESETS, presetRule}
 })()
 // index.js
-const m25 = (() => {
-
-return {FlowError: m0.FlowError, LIMITS: m1.LIMITS, SNAPSHOT_VERSION: m1.SNAPSHOT_VERSION, discover: m7.discover, inspect: m7.inspect, inspectWindow: m8.inspectWindow, normalizeRanges: m8.normalizeRanges, encodeReport: m9.encodeReport, encodedLength: m9.encodedLength, explainCheck: m16.explainCheck, explainDiscover: m16.explainDiscover, explainLog: m16.explainLog, explainReport: m16.explainReport, createSnapshot: m19.createSnapshot, policyDigest: m19.policyDigest, resumeInspect: m19.resumeInspect, createMemoryAsyncIdentityIndex: m18.createMemoryAsyncIdentityIndex, createMemoryStore: m20.createMemoryStore, openFlow: m20.openFlow, analyzeFlow: m21.analyzeFlow, backfillInspect: m22.backfillInspect, createFlowHistory: m22.createFlowHistory, comparePolicies: m23.comparePolicies, rollbackTo: m23.rollbackTo, PRESETS: m24.PRESETS, presetRule: m24.presetRule, parseCsv: m11.parseCsv, parseXes: m12.parseXes, parseOcel: m14.parseOcel, inspectCsv: m15.inspectCsv, inspectLog: m15.inspectLog, inspectOcel: m15.inspectOcel, inspectXes: m15.inspectXes}
-})()
-// browser.js
 const m26 = (() => {
 
-return {...m25}
+return {FlowError: m0.FlowError, LIMITS: m1.LIMITS, SNAPSHOT_VERSION: m1.SNAPSHOT_VERSION, discover: m7.discover, inspect: m7.inspect, inspectWindow: m8.inspectWindow, normalizeRanges: m8.normalizeRanges, encodeReport: m9.encodeReport, encodedLength: m9.encodedLength, explainCheck: m17.explainCheck, explainDiscover: m17.explainDiscover, explainLog: m17.explainLog, explainReport: m17.explainReport, createSnapshot: m20.createSnapshot, policyDigest: m20.policyDigest, resumeInspect: m20.resumeInspect, createMemoryAsyncIdentityIndex: m19.createMemoryAsyncIdentityIndex, createMemoryStore: m21.createMemoryStore, openFlow: m21.openFlow, analyzeFlow: m22.analyzeFlow, backfillInspect: m23.backfillInspect, createFlowHistory: m23.createFlowHistory, comparePolicies: m24.comparePolicies, rollbackTo: m24.rollbackTo, PRESETS: m25.PRESETS, presetRule: m25.presetRule, parseCsv: m11.parseCsv, parseXes: m12.parseXes, parseOcel: m14.parseOcel, inspectCsv: m16.inspectCsv, inspectLog: m16.inspectLog, inspectOcel: m16.inspectOcel, inspectXes: m16.inspectXes}
+})()
+// browser.js
+const m27 = (() => {
+
+return {...m26}
 })()
 // demo/csv-mapping.js
-const m27 = (() => {
-const {readRecord} = m11
-function csvMapping(text) {
-  const header = readRecord(text, text.charCodeAt(0) === 0xfeff ? 1 : 0, 1, 44)
+const m28 = (() => {
+const {otherDelimiter, readRecord} = m11
+const NOT_A_CASE = new Set(['customer', 'client', 'user', 'actor', 'employee', 'resource', 'vendor', 'supplier', 'product',
+  'item', 'account', 'row', 'line', 'record', 'log', 'entry', 'message', 'activity', 'step'])
+const namesNoCase = name => {
+  const words = name.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[ .,_:-]+/).filter(Boolean)
+  return NOT_A_CASE.has(words.at(-2))
+}
+function csvMapping(text, separator) {
+  const read = delimiter => readRecord(text, text.charCodeAt(0) === 0xfeff ? 1 : 0, 1, delimiter.charCodeAt(0))
+  let delimiter = separator ?? ','
+  let header = read(delimiter)
+  const other = separator === undefined && header ? otherDelimiter(header.fields, delimiter) : undefined
+  if (other) header = read(delimiter = other.delimiter)
   const headers = header?.fields.map(name => name.trim()) ?? []
   const names = headers.map(name => name.toLowerCase().replace(/[ .,_:-]/g, ''))
   const columns = {}
@@ -5640,12 +5986,13 @@ function csvMapping(text) {
       ? headers.filter((name, i) => names[i] !== 'eventid' && (/[ .,_:-]id$/i.test(name) || /(?:Id|ID)$/.test(name)))
       : []
     const candidates = [exact, named, ids, known].find(list => list.length) ?? []
-    if (candidates.length === 1) columns[key] = candidates[0]
+    if (candidates.length === 1 && !(candidates === ids && namesNoCase(ids[0]))) columns[key] = candidates[0]
   }
-  return {headers, columns, line: header?.startLine ?? 1}
+  return {headers, columns, delimiter, line: header?.startLine ?? 1}
 }
-return {csvMapping}
+return {parseStrictJson: m13.parseStrictJson, csvMapping}
 })()
-globalThis.csvMapping = m27.csvMapping
-return Object.freeze({...m26})
+globalThis.csvMapping = m28.csvMapping
+globalThis.parseStrictJson = m28.parseStrictJson
+return Object.freeze({...m27})
 })()
