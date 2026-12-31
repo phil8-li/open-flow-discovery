@@ -1,0 +1,2259 @@
+{
+  "schema_version": 1,
+  "generated_on": "2026-12-31",
+  "total_files": 30,
+  "total_bytes": 668335,
+  "files": [
+    {
+      "id": "01",
+      "filename": "01-sqlite-releases.csv",
+      "format": "csv",
+      "route": "B",
+      "source": "Synthetic Scenario S exported via sqlite3 -csv -header",
+      "authors": "open-flow-discovery contributors",
+      "attribution": "open-flow-discovery contributors (MIT)",
+      "license": "MIT",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": null,
+      "changes": null,
+      "program": "sqlite3",
+      "program_version": "3.54.0",
+      "version": "3.54.0",
+      "command": "fixtures/real-world/generate/gen-sqlite.sh (sqlite3 -csv -header)",
+      "scenario": "Shared Scenario S (release-review), CRLF rows, header case,activity,timestamp.",
+      "expected_kind": "answer",
+      "ground_truth": {
+        "complete": true,
+        "totals": {
+          "observed": 2,
+          "gap": 2,
+          "unknown": 0,
+          "untriggered": 0
+        },
+        "cases": {
+          "rel-101": {
+            "status": "observed",
+            "trigger_line": 3,
+            "evidence_line": 2
+          },
+          "rel-102": {
+            "status": "gap",
+            "trigger_line": 6,
+            "reset_line": 5
+          },
+          "rel-103": {
+            "status": "gap",
+            "trigger_line": 7
+          },
+          "rel-104": {
+            "status": "observed",
+            "trigger_line": 11,
+            "evidence_line": 10,
+            "reset_line": 9
+          }
+        }
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "csv",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 1,
+          "truth": {
+            "complete": true,
+            "totals": {
+              "observed": 2,
+              "gap": 2,
+              "unknown": 0,
+              "untriggered": 0
+            },
+            "cases": {
+              "rel-101": {
+                "status": "observed",
+                "trigger_line": 3,
+                "evidence_line": 2
+              },
+              "rel-102": {
+                "status": "gap",
+                "trigger_line": 6,
+                "reset_line": 5
+              },
+              "rel-103": {
+                "status": "gap",
+                "trigger_line": 7
+              },
+              "rel-104": {
+                "status": "observed",
+                "trigger_line": 11,
+                "evidence_line": 10,
+                "reset_line": 9
+              }
+            }
+          },
+          "line": null
+        }
+      ],
+      "bytes": 395,
+      "sha256": "ca109170e8122c3b7d3c2f691487ed4dbbf919508bfcdb52cc732038ab3dd3e6"
+    },
+    {
+      "id": "02",
+      "filename": "02-public-pizza.csv",
+      "format": "csv",
+      "route": "A",
+      "source": "https://zenodo.org/records/22641523 (DOI: 10.5281/zenodo.22641523, file pizza-log.csv)",
+      "authors": "Wil van der Aalst",
+      "attribution": "Wil van der Aalst, Case-centric event data for the production of Pizzas, DOI 10.5281/zenodo.22641523 (CC-BY-4.0)",
+      "license": "CC-BY-4.0",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": "ca90056ec71330f6394b15209c28a243b85d822fb2be887ed74b7897f59331ec",
+      "changes": "None (verbatim copy)",
+      "program": "Upstream published CSV (Zenodo 22641523)",
+      "program_version": "2025-11",
+      "version": "2025-11",
+      "command": "fixtures/real-world/generate/prep-public.py (verbatim copy of pizza-log.csv)",
+      "scenario": "1,278 fictitious pizza cases, 10,404 events, header case,activity,time. Rule: add cheese before bake in oven.",
+      "expected_kind": "answer",
+      "ground_truth": {
+        "complete": true,
+        "case_count": 1278,
+        "event_count": 10404,
+        "totals": {
+          "observed": 1278,
+          "gap": 0,
+          "unknown": 0,
+          "untriggered": 0
+        },
+        "computed_by": "Independent sqlite3 SQL query over pizza-log.csv"
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "csv",
+            "--complete"
+          ],
+          "policy": {
+            "complete": true,
+            "rules": [
+              {
+                "id": "cheese-before-bake",
+                "before": "bake in oven",
+                "require": [
+                  "add cheese"
+                ]
+              }
+            ]
+          },
+          "exit": 0,
+          "truth": {
+            "complete": true,
+            "case_count": 1278,
+            "totals": {
+              "observed": 1278,
+              "gap": 0,
+              "unknown": 0,
+              "untriggered": 0
+            }
+          },
+          "line": null
+        }
+      ],
+      "bytes": 374258,
+      "sha256": "ca90056ec71330f6394b15209c28a243b85d822fb2be887ed74b7897f59331ec"
+    },
+    {
+      "id": "03",
+      "filename": "03-git-log-newest-first.csv",
+      "format": "csv",
+      "route": "B",
+      "source": "Synthetic Scenario S exported via git log --format with Release/Step trailers and %cI",
+      "authors": "open-flow-discovery contributors",
+      "attribution": "open-flow-discovery contributors (MIT)",
+      "license": "MIT",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": null,
+      "changes": null,
+      "program": "git",
+      "program_version": "2.54.0 (Apple Git-157)",
+      "version": "2.54.0 (Apple Git-157)",
+      "command": "fixtures/real-world/generate/gen-git.sh (git log --format with trailers and %cI)",
+      "scenario": "Scenario S exported newest-first from an invented git repository with no author column.",
+      "expected_kind": "answer",
+      "ground_truth": {
+        "by_time": {
+          "complete": true,
+          "totals": {
+            "observed": 2,
+            "gap": 2,
+            "unknown": 0,
+            "untriggered": 0
+          },
+          "cases": {
+            "rel-101": {
+              "status": "observed",
+              "trigger_line": 10,
+              "evidence_line": 11
+            },
+            "rel-102": {
+              "status": "gap",
+              "trigger_line": 7,
+              "reset_line": 8
+            },
+            "rel-103": {
+              "status": "gap",
+              "trigger_line": 6
+            },
+            "rel-104": {
+              "status": "observed",
+              "trigger_line": 2,
+              "evidence_line": 3,
+              "reset_line": 4
+            }
+          }
+        },
+        "by_document": {
+          "error": true,
+          "code": "ERR_CONFLICTING_ORDER",
+          "line": 3
+        }
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "csv",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 1,
+          "truth": {
+            "complete": true,
+            "totals": {
+              "observed": 2,
+              "gap": 2,
+              "unknown": 0,
+              "untriggered": 0
+            },
+            "cases": {
+              "rel-101": {
+                "status": "observed",
+                "trigger_line": 10,
+                "evidence_line": 11
+              },
+              "rel-102": {
+                "status": "gap",
+                "trigger_line": 7,
+                "reset_line": 8
+              },
+              "rel-103": {
+                "status": "gap",
+                "trigger_line": 6
+              },
+              "rel-104": {
+                "status": "observed",
+                "trigger_line": 2,
+                "evidence_line": 3,
+                "reset_line": 4
+              }
+            }
+          },
+          "line": null
+        },
+        {
+          "args": [
+            "--format",
+            "csv",
+            "--preset",
+            "release-review",
+            "--complete",
+            "--order",
+            "document"
+          ],
+          "policy": "preset:release-review",
+          "exit": 2,
+          "truth": {
+            "error": true,
+            "code": "ERR_CONFLICTING_ORDER"
+          },
+          "line": 3
+        }
+      ],
+      "bytes": 384,
+      "sha256": "73aad02000661543c7cf41ad38be641965d0bc3236bb5ef29f8796107ded8ca0"
+    },
+    {
+      "id": "04",
+      "filename": "04-excel-dialect-bom-multiline.csv",
+      "format": "csv",
+      "route": "B",
+      "source": "Synthetic Scenario S written with Excel CSV dialect by Python csv module (utf-8-sig)",
+      "authors": "open-flow-discovery contributors",
+      "attribution": "open-flow-discovery contributors (MIT)",
+      "license": "MIT",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": null,
+      "changes": null,
+      "program": "Python csv (Excel CSV dialect)",
+      "program_version": "Python 3.15.2",
+      "version": "3.15.2",
+      "command": "fixtures/real-world/generate/gen-python-std.py (csv.writer dialect='excel', encoding='utf-8-sig')",
+      "scenario": "Scenario S with UTF-8 BOM, CRLF rows, and a Notes column containing commas, doubled quotes, and embedded line breaks.",
+      "expected_kind": "answer",
+      "ground_truth": {
+        "complete": true,
+        "totals": {
+          "observed": 2,
+          "gap": 2,
+          "unknown": 0,
+          "untriggered": 0
+        },
+        "cases": {
+          "rel-101": {
+            "status": "observed",
+            "trigger_line": 4,
+            "evidence_line": 2
+          },
+          "rel-102": {
+            "status": "gap",
+            "trigger_line": 8,
+            "reset_line": 6
+          },
+          "rel-103": {
+            "status": "gap",
+            "trigger_line": 9
+          },
+          "rel-104": {
+            "status": "observed",
+            "trigger_line": 14,
+            "evidence_line": 13,
+            "reset_line": 11
+          }
+        }
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "csv",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 1,
+          "truth": {
+            "complete": true,
+            "totals": {
+              "observed": 2,
+              "gap": 2,
+              "unknown": 0,
+              "untriggered": 0
+            },
+            "cases": {
+              "rel-101": {
+                "status": "observed",
+                "trigger_line": 4,
+                "evidence_line": 2
+              },
+              "rel-102": {
+                "status": "gap",
+                "trigger_line": 8,
+                "reset_line": 6
+              },
+              "rel-103": {
+                "status": "gap",
+                "trigger_line": 9
+              },
+              "rel-104": {
+                "status": "observed",
+                "trigger_line": 14,
+                "evidence_line": 13,
+                "reset_line": 11
+              }
+            }
+          },
+          "line": null
+        }
+      ],
+      "bytes": 606,
+      "sha256": "c9d2320d959fcecbc3829c0e4fe5ad3f040464141298a15c34294a6dcd4f07a0"
+    },
+    {
+      "id": "05",
+      "filename": "05-european-semicolon.csv",
+      "format": "csv",
+      "route": "B",
+      "source": "Synthetic later export of 01 written with Python csv (semicolon delimiter, utf-8-sig, CRLF)",
+      "authors": "open-flow-discovery contributors",
+      "attribution": "open-flow-discovery contributors (MIT)",
+      "license": "MIT",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": null,
+      "changes": null,
+      "program": "Python csv (semicolon delimiter)",
+      "program_version": "Python 3.15.2",
+      "version": "3.15.2",
+      "command": "fixtures/real-world/generate/gen-python-std.py (csv.writer delimiter=';', lineterminator='\\r\\n', encoding='utf-8-sig')",
+      "scenario": "Later export of 01: rel-101 gained an edit at 09:45 (line 3), plus a decimal-comma duration_min column.",
+      "expected_kind": "answer",
+      "ground_truth": {
+        "with_delimiter": {
+          "complete": true,
+          "totals": {
+            "observed": 1,
+            "gap": 3,
+            "unknown": 0,
+            "untriggered": 0
+          },
+          "cases": {
+            "rel-101": {
+              "status": "gap",
+              "trigger_line": 4,
+              "reset_line": 3
+            },
+            "rel-102": {
+              "status": "gap",
+              "trigger_line": 7,
+              "reset_line": 6
+            },
+            "rel-103": {
+              "status": "gap",
+              "trigger_line": 8
+            },
+            "rel-104": {
+              "status": "observed",
+              "trigger_line": 12,
+              "evidence_line": 11,
+              "reset_line": 10
+            }
+          }
+        },
+        "without_delimiter": {
+          "error": true,
+          "line": 1,
+          "reason": "names delimiter"
+        }
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "csv",
+            "--delimiter",
+            ";",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 1,
+          "truth": {
+            "complete": true,
+            "totals": {
+              "observed": 1,
+              "gap": 3,
+              "unknown": 0,
+              "untriggered": 0
+            },
+            "cases": {
+              "rel-101": {
+                "status": "gap",
+                "trigger_line": 4,
+                "reset_line": 3
+              },
+              "rel-102": {
+                "status": "gap",
+                "trigger_line": 7,
+                "reset_line": 6
+              },
+              "rel-103": {
+                "status": "gap",
+                "trigger_line": 8
+              },
+              "rel-104": {
+                "status": "observed",
+                "trigger_line": 12,
+                "evidence_line": 11,
+                "reset_line": 10
+              }
+            }
+          },
+          "line": null
+        },
+        {
+          "args": [
+            "--format",
+            "csv",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 2,
+          "truth": {
+            "error": true,
+            "reason": "names delimiter"
+          },
+          "line": 1
+        }
+      ],
+      "bytes": 492,
+      "sha256": "3214e2fec51618eef570f568cf636360195285767fd4319050d64b7341eda7f7"
+    },
+    {
+      "id": "06",
+      "filename": "06-sqlite-tabs.tsv",
+      "format": "csv",
+      "route": "B",
+      "source": "Synthetic Scenario S exported via sqlite3 -tabs -header",
+      "authors": "open-flow-discovery contributors",
+      "attribution": "open-flow-discovery contributors (MIT)",
+      "license": "MIT",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": null,
+      "changes": null,
+      "program": "sqlite3",
+      "program_version": "3.54.0",
+      "version": "3.54.0",
+      "command": "fixtures/real-world/generate/gen-sqlite.sh (sqlite3 -tabs -header)",
+      "scenario": "Scenario S in tab-separated format (LF rows).",
+      "expected_kind": "answer",
+      "ground_truth": {
+        "complete": true,
+        "totals": {
+          "observed": 2,
+          "gap": 2,
+          "unknown": 0,
+          "untriggered": 0
+        },
+        "cases": {
+          "rel-101": {
+            "status": "observed",
+            "trigger_line": 3,
+            "evidence_line": 2
+          },
+          "rel-102": {
+            "status": "gap",
+            "trigger_line": 6,
+            "reset_line": 5
+          },
+          "rel-103": {
+            "status": "gap",
+            "trigger_line": 7
+          },
+          "rel-104": {
+            "status": "observed",
+            "trigger_line": 11,
+            "evidence_line": 10,
+            "reset_line": 9
+          }
+        }
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "csv",
+            "--delimiter",
+            "tab",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 1,
+          "truth": {
+            "complete": true,
+            "totals": {
+              "observed": 2,
+              "gap": 2,
+              "unknown": 0,
+              "untriggered": 0
+            },
+            "cases": {
+              "rel-101": {
+                "status": "observed",
+                "trigger_line": 3,
+                "evidence_line": 2
+              },
+              "rel-102": {
+                "status": "gap",
+                "trigger_line": 6,
+                "reset_line": 5
+              },
+              "rel-103": {
+                "status": "gap",
+                "trigger_line": 7
+              },
+              "rel-104": {
+                "status": "observed",
+                "trigger_line": 11,
+                "evidence_line": 10,
+                "reset_line": 9
+              }
+            }
+          },
+          "line": null
+        }
+      ],
+      "bytes": 384,
+      "sha256": "edd2cfaa5bd9495ab7aabb5d22d6c2a26361a50a3e656bb0ed72b967ea779295"
+    },
+    {
+      "id": "07",
+      "filename": "07-sqlite-pipe.txt",
+      "format": "csv",
+      "route": "B",
+      "source": "Synthetic Scenario S exported via sqlite3 -list -header (pipe delimiter)",
+      "authors": "open-flow-discovery contributors",
+      "attribution": "open-flow-discovery contributors (MIT)",
+      "license": "MIT",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": null,
+      "changes": null,
+      "program": "sqlite3",
+      "program_version": "3.54.0",
+      "version": "3.54.0",
+      "command": "fixtures/real-world/generate/gen-sqlite.sh (sqlite3 -list -header)",
+      "scenario": "Scenario S pipe-separated with custom headers release_id|step_name|done_at.",
+      "expected_kind": "answer",
+      "ground_truth": {
+        "complete": true,
+        "totals": {
+          "observed": 2,
+          "gap": 2,
+          "unknown": 0,
+          "untriggered": 0
+        },
+        "cases": {
+          "rel-101": {
+            "status": "observed",
+            "trigger_line": 3,
+            "evidence_line": 2
+          },
+          "rel-102": {
+            "status": "gap",
+            "trigger_line": 6,
+            "reset_line": 5
+          },
+          "rel-103": {
+            "status": "gap",
+            "trigger_line": 7
+          },
+          "rel-104": {
+            "status": "observed",
+            "trigger_line": 11,
+            "evidence_line": 10,
+            "reset_line": 9
+          }
+        }
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "csv",
+            "--delimiter",
+            "|",
+            "--column",
+            "case=release_id",
+            "--column",
+            "activity=step_name",
+            "--column",
+            "timestamp=done_at",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 1,
+          "truth": {
+            "complete": true,
+            "totals": {
+              "observed": 2,
+              "gap": 2,
+              "unknown": 0,
+              "untriggered": 0
+            },
+            "cases": {
+              "rel-101": {
+                "status": "observed",
+                "trigger_line": 3,
+                "evidence_line": 2
+              },
+              "rel-102": {
+                "status": "gap",
+                "trigger_line": 6,
+                "reset_line": 5
+              },
+              "rel-103": {
+                "status": "gap",
+                "trigger_line": 7
+              },
+              "rel-104": {
+                "status": "observed",
+                "trigger_line": 11,
+                "evidence_line": 10,
+                "reset_line": 9
+              }
+            }
+          },
+          "line": null
+        }
+      ],
+      "bytes": 389,
+      "sha256": "2ee897032617cc3ef563290d827eb46e25f3f93b92a7734a4a1a34982d4116be"
+    },
+    {
+      "id": "08",
+      "filename": "08-windows-1252.csv",
+      "format": "csv",
+      "route": "B",
+      "source": "Synthetic Scenario S with accented notes exported by sqlite3 then iconv -t WINDOWS-1252",
+      "authors": "open-flow-discovery contributors",
+      "attribution": "open-flow-discovery contributors (MIT)",
+      "license": "MIT",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": null,
+      "changes": null,
+      "program": "sqlite3 + iconv",
+      "program_version": "sqlite3 3.54.0, macOS iconv",
+      "version": "3.54.0",
+      "command": "fixtures/real-world/generate/gen-sqlite.sh (sqlite3 -csv -header | iconv -f UTF-8 -t WINDOWS-1252)",
+      "scenario": "Scenario S with accented notes encoded in Windows-1252 (invalid UTF-8 bytes 0xE9/0xE8).",
+      "expected_kind": "error",
+      "ground_truth": {
+        "error": true,
+        "reason": "non-UTF-8 text"
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "csv",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 2,
+          "truth": {
+            "error": true,
+            "reason": "non-UTF-8 text"
+          },
+          "line": null
+        }
+      ],
+      "bytes": 558,
+      "sha256": "547a080631c44bf6a059f08b434057fdc43b8890751c2c2886d247d31f277e6c"
+    },
+    {
+      "id": "09",
+      "filename": "09-utf16le-tabs.txt",
+      "format": "csv",
+      "route": "B",
+      "source": "Synthetic Scenario S tabs with BOM converted via iconv -t UTF-16LE",
+      "authors": "open-flow-discovery contributors",
+      "attribution": "open-flow-discovery contributors (MIT)",
+      "license": "MIT",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": null,
+      "changes": null,
+      "program": "sqlite3 + iconv",
+      "program_version": "sqlite3 3.54.0, macOS iconv",
+      "version": "3.54.0",
+      "command": "fixtures/real-world/generate/gen-sqlite.sh (UTF-8 BOM + sqlite3 -tabs | iconv -f UTF-8 -t UTF-16LE)",
+      "scenario": "Scenario S tab-separated in UTF-16LE with BOM (ff fe), the shape of a spreadsheet Unicode text export.",
+      "expected_kind": "error",
+      "ground_truth": {
+        "error": true,
+        "reason": "names UTF-16"
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "csv",
+            "--delimiter",
+            "tab",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 2,
+          "truth": {
+            "error": true,
+            "reason": "names UTF-16"
+          },
+          "line": null
+        }
+      ],
+      "bytes": 770,
+      "sha256": "da27d3edf04bda60190404537841c750c79d7d31de715979571db8d2d95427ad"
+    },
+    {
+      "id": "10",
+      "filename": "10-sheet-blank-rows.csv",
+      "format": "csv",
+      "route": "B",
+      "source": "Synthetic Scenario S exported via SheetJS sheet_to_csv with formula-like text cell and trailing blank rows",
+      "authors": "open-flow-discovery contributors",
+      "attribution": "open-flow-discovery contributors (MIT)",
+      "license": "MIT",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": null,
+      "changes": null,
+      "program": "SheetJS (xlsx)",
+      "program_version": "0.16.6",
+      "version": "0.16.6",
+      "command": "fixtures/real-world/generate/gen-sheetjs-pglite.cjs (XLSX.utils.sheet_to_csv)",
+      "scenario": "Scenario S with ISO text times, a notes cell =SUM(A1:A3), and three trailing ,,, rows (lines 12-14).",
+      "expected_kind": "answer",
+      "ground_truth": {
+        "complete": true,
+        "totals": {
+          "observed": 2,
+          "gap": 2,
+          "unknown": 0,
+          "untriggered": 0
+        },
+        "cases": {
+          "rel-101": {
+            "status": "observed",
+            "trigger_line": 3,
+            "evidence_line": 2
+          },
+          "rel-102": {
+            "status": "gap",
+            "trigger_line": 6,
+            "reset_line": 5
+          },
+          "rel-103": {
+            "status": "gap",
+            "trigger_line": 7
+          },
+          "rel-104": {
+            "status": "observed",
+            "trigger_line": 11,
+            "evidence_line": 10,
+            "reset_line": 9
+          }
+        }
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "csv",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 1,
+          "truth": {
+            "complete": true,
+            "totals": {
+              "observed": 2,
+              "gap": 2,
+              "unknown": 0,
+              "untriggered": 0
+            },
+            "cases": {
+              "rel-101": {
+                "status": "observed",
+                "trigger_line": 3,
+                "evidence_line": 2
+              },
+              "rel-102": {
+                "status": "gap",
+                "trigger_line": 6,
+                "reset_line": 5
+              },
+              "rel-103": {
+                "status": "gap",
+                "trigger_line": 7
+              },
+              "rel-104": {
+                "status": "observed",
+                "trigger_line": 11,
+                "evidence_line": 10,
+                "reset_line": 9
+              }
+            }
+          },
+          "line": null
+        }
+      ],
+      "bytes": 441,
+      "sha256": "151f421a74c332c449dbe8f645dd7127b19b04b3203099cfe9c704f5ea74389e"
+    },
+    {
+      "id": "11",
+      "filename": "11-sheet-us-dates.csv",
+      "format": "csv",
+      "route": "B",
+      "source": "Synthetic Scenario S with real serial date cells formatted mm/dd/yyyy hh:mm via SheetJS",
+      "authors": "open-flow-discovery contributors",
+      "attribution": "open-flow-discovery contributors (MIT)",
+      "license": "MIT",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": null,
+      "changes": null,
+      "program": "SheetJS (xlsx)",
+      "program_version": "0.16.6",
+      "version": "0.16.6",
+      "command": "fixtures/real-world/generate/gen-sheetjs-pglite.cjs (XLSX.utils.sheet_to_csv with mm/dd/yyyy hh:mm)",
+      "scenario": "Scenario S with ambiguous US date format 03/02/2026 09:00 exported from spreadsheet date cells.",
+      "expected_kind": "error",
+      "ground_truth": {
+        "error": true,
+        "code": "ERR_INVALID_TIMESTAMP",
+        "line": 2,
+        "reason": "names unsupported timestamp; never guess day/month"
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "csv",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 2,
+          "truth": {
+            "error": true,
+            "code": "ERR_INVALID_TIMESTAMP",
+            "reason": "names unsupported timestamp"
+          },
+          "line": 2
+        }
+      ],
+      "bytes": 344,
+      "sha256": "07b5728570aee25462c7d35623067da967c96c7dd43799e31777042eca4a528c"
+    },
+    {
+      "id": "12",
+      "filename": "12-postgres-copy.csv",
+      "format": "csv",
+      "route": "B",
+      "source": "Synthetic Scenario S exported from PostgreSQL 17.4 (PGlite) via COPY ... TO '/dev/blob' WITH (FORMAT csv, HEADER true)",
+      "authors": "open-flow-discovery contributors",
+      "attribution": "open-flow-discovery contributors (MIT)",
+      "license": "MIT",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": null,
+      "changes": null,
+      "program": "PGlite (PostgreSQL 17.4)",
+      "program_version": "0.3.4 (PostgreSQL 17.4)",
+      "version": "0.3.4",
+      "command": "fixtures/real-world/generate/gen-sheetjs-pglite.cjs (COPY releases TO '/dev/blob' WITH (FORMAT csv, HEADER true))",
+      "scenario": "Scenario S exported from PostgreSQL TIMESTAMPTZ column with +00 short ISO-8601 offset.",
+      "expected_kind": "answer",
+      "ground_truth": {
+        "complete": true,
+        "totals": {
+          "observed": 2,
+          "gap": 2,
+          "unknown": 0,
+          "untriggered": 0
+        },
+        "cases": {
+          "rel-101": {
+            "status": "observed",
+            "trigger_line": 3,
+            "evidence_line": 2
+          },
+          "rel-102": {
+            "status": "gap",
+            "trigger_line": 6,
+            "reset_line": 5
+          },
+          "rel-103": {
+            "status": "gap",
+            "trigger_line": 7
+          },
+          "rel-104": {
+            "status": "observed",
+            "trigger_line": 11,
+            "evidence_line": 10,
+            "reset_line": 9
+          }
+        }
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "csv",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 1,
+          "truth": {
+            "complete": true,
+            "totals": {
+              "observed": 2,
+              "gap": 2,
+              "unknown": 0,
+              "untriggered": 0
+            },
+            "cases": {
+              "rel-101": {
+                "status": "observed",
+                "trigger_line": 3,
+                "evidence_line": 2
+              },
+              "rel-102": {
+                "status": "gap",
+                "trigger_line": 6,
+                "reset_line": 5
+              },
+              "rel-103": {
+                "status": "gap",
+                "trigger_line": 7
+              },
+              "rel-104": {
+                "status": "observed",
+                "trigger_line": 11,
+                "evidence_line": 10,
+                "reset_line": 9
+              }
+            }
+          },
+          "line": null
+        }
+      ],
+      "bytes": 404,
+      "sha256": "8315f149984edc826d49d0e79dbc87e330a9c09e4eb4e5407e2c9539be1e91cd"
+    },
+    {
+      "id": "13",
+      "filename": "13-same-day-dates.csv",
+      "format": "csv",
+      "route": "B",
+      "source": "Synthetic date-only release log exported via sqlite3 date()",
+      "authors": "open-flow-discovery contributors",
+      "attribution": "open-flow-discovery contributors (MIT)",
+      "license": "MIT",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": null,
+      "changes": null,
+      "program": "sqlite3",
+      "program_version": "3.54.0",
+      "version": "3.54.0",
+      "command": "fixtures/real-world/generate/gen-sqlite.sh (sqlite3 -csv -header with date())",
+      "scenario": "rel-131 has review and publish on the same date (2026-03-02); rel-132 has review (2026-03-01) before publish (2026-03-02).",
+      "expected_kind": "answer",
+      "ground_truth": {
+        "complete": true,
+        "totals": {
+          "observed": 1,
+          "gap": 0,
+          "unknown": 1,
+          "untriggered": 0
+        },
+        "cases": {
+          "rel-131": {
+            "status": "unknown",
+            "order": "ambiguous-order",
+            "trigger_line": 3,
+            "evidence_line": 2
+          },
+          "rel-132": {
+            "status": "observed",
+            "trigger_line": 5,
+            "evidence_line": 4
+          }
+        }
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "csv",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 1,
+          "truth": {
+            "complete": true,
+            "totals": {
+              "observed": 1,
+              "gap": 0,
+              "unknown": 1,
+              "untriggered": 0
+            },
+            "cases": {
+              "rel-131": {
+                "status": "unknown",
+                "order": "ambiguous-order",
+                "trigger_line": 3
+              },
+              "rel-132": {
+                "status": "observed",
+                "trigger_line": 5,
+                "evidence_line": 4
+              }
+            }
+          },
+          "line": null
+        }
+      ],
+      "bytes": 135,
+      "sha256": "6f903f5ea9597130aa2df616864196650be98f2ecec3ff41ee21e016ebf304ad"
+    },
+    {
+      "id": "14",
+      "filename": "14-python-mixed-precision.csv",
+      "format": "csv",
+      "route": "B",
+      "source": "Synthetic Scenario S with mixed timezone offsets (+00:00, +08:00, -05:00) and mixed microseconds via Python datetime.isoformat()",
+      "authors": "open-flow-discovery contributors",
+      "attribution": "open-flow-discovery contributors (MIT)",
+      "license": "MIT",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": null,
+      "changes": null,
+      "program": "Python datetime.isoformat() + csv",
+      "program_version": "Python 3.15.2",
+      "version": "3.15.2",
+      "command": "fixtures/real-world/generate/gen-python-std.py (datetime.isoformat())",
+      "scenario": "Scenario S using mixed offsets (+00:00, +08:00, -05:00) and mixed microsecond precision representing identical real instants.",
+      "expected_kind": "answer",
+      "ground_truth": {
+        "complete": true,
+        "totals": {
+          "observed": 2,
+          "gap": 2,
+          "unknown": 0,
+          "untriggered": 0
+        },
+        "cases": {
+          "rel-101": {
+            "status": "observed",
+            "trigger_line": 3,
+            "evidence_line": 2
+          },
+          "rel-102": {
+            "status": "gap",
+            "trigger_line": 6,
+            "reset_line": 5
+          },
+          "rel-103": {
+            "status": "gap",
+            "trigger_line": 7
+          },
+          "rel-104": {
+            "status": "observed",
+            "trigger_line": 11,
+            "evidence_line": 10,
+            "reset_line": 9
+          }
+        }
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "csv",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 1,
+          "truth": {
+            "complete": true,
+            "totals": {
+              "observed": 2,
+              "gap": 2,
+              "unknown": 0,
+              "untriggered": 0
+            },
+            "cases": {
+              "rel-101": {
+                "status": "observed",
+                "trigger_line": 3,
+                "evidence_line": 2
+              },
+              "rel-102": {
+                "status": "gap",
+                "trigger_line": 6,
+                "reset_line": 5
+              },
+              "rel-103": {
+                "status": "gap",
+                "trigger_line": 7
+              },
+              "rel-104": {
+                "status": "observed",
+                "trigger_line": 11,
+                "evidence_line": 10,
+                "reset_line": 9
+              }
+            }
+          },
+          "line": null
+        }
+      ],
+      "bytes": 469,
+      "sha256": "3b5686ac7be07f3945dda2e987b6df005770fa4ba5c0c0f420425c025a10ddc8"
+    },
+    {
+      "id": "15",
+      "filename": "15-redelivered-events.csv",
+      "format": "csv",
+      "route": "B",
+      "source": "Synthetic false-clear trap (W8) exported via sqlite3 -csv -header with unmapped event_id column",
+      "authors": "open-flow-discovery contributors",
+      "attribution": "open-flow-discovery contributors (MIT)",
+      "license": "MIT",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": null,
+      "changes": null,
+      "program": "sqlite3",
+      "program_version": "3.54.0",
+      "version": "3.54.0",
+      "command": "fixtures/real-world/generate/gen-sqlite.sh (sqlite3 -csv -header)",
+      "scenario": "False-clear trap (W8): review e1 at 09:00, edit e2 at 09:30, redelivered review e1 at 09:45 (line 4), publish e3 at 10:00.",
+      "expected_kind": "answer",
+      "ground_truth": {
+        "without_id_column": {
+          "clear": false,
+          "warning": {
+            "code": "repeated-event-id",
+            "line": 4,
+            "event_id": "e1"
+          },
+          "exit": 1
+        },
+        "with_id_column": {
+          "error": true,
+          "code": "ERR_CONFLICTING_REPLAY",
+          "line": 4,
+          "exit": 2
+        }
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "csv",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 1,
+          "truth": {
+            "clear": false,
+            "warning": "repeated-event-id",
+            "warning_line": 4
+          },
+          "line": null
+        },
+        {
+          "args": [
+            "--format",
+            "csv",
+            "--column",
+            "id=event_id",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 2,
+          "truth": {
+            "error": true,
+            "code": "ERR_CONFLICTING_REPLAY"
+          },
+          "line": 4
+        }
+      ],
+      "bytes": 193,
+      "sha256": "6a3a103c9e5057854d0c6d152bf0b646258fc484c24ec6e1c5dce5fff120645c"
+    },
+    {
+      "id": "16",
+      "filename": "16-two-teams-spelling.csv",
+      "format": "csv",
+      "route": "B",
+      "source": "Synthetic false-clear trap (W1) exported via sqlite3 UNION ALL of two tables",
+      "authors": "open-flow-discovery contributors",
+      "attribution": "open-flow-discovery contributors (MIT)",
+      "license": "MIT",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": null,
+      "changes": null,
+      "program": "sqlite3",
+      "program_version": "3.54.0",
+      "version": "3.54.0",
+      "command": "fixtures/real-world/generate/gen-sqlite.sh (sqlite3 -csv -header UNION ALL)",
+      "scenario": "False-clear trap (W1): rel-161 has review, 'Edit ' (line 3), publish; rel-162 has review, publish.",
+      "expected_kind": "answer",
+      "ground_truth": {
+        "clear": false,
+        "warning": {
+          "code": "similar-step",
+          "line": 3,
+          "seen": "Edit ",
+          "rule_step": "edit"
+        },
+        "exit": 1
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "csv",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 1,
+          "truth": {
+            "clear": false,
+            "warning": "similar-step",
+            "warning_line": 3,
+            "seen": "Edit "
+          },
+          "line": null
+        }
+      ],
+      "bytes": 213,
+      "sha256": "79033a4f3ee5376f86e08ae94472701832c34ac446381096ddb0df7dbc3f372c"
+    },
+    {
+      "id": "17",
+      "filename": "17-sheet-rounded-ids.csv",
+      "format": "csv",
+      "route": "B",
+      "source": "Synthetic false-clear trap (W3) exported via SheetJS sheet_to_csv with 15-digit numeric IDs in General format",
+      "authors": "open-flow-discovery contributors",
+      "attribution": "open-flow-discovery contributors (MIT)",
+      "license": "MIT",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": null,
+      "changes": null,
+      "program": "SheetJS (xlsx)",
+      "program_version": "0.16.6",
+      "version": "0.16.6",
+      "command": "fixtures/real-world/generate/gen-sheetjs-pglite.cjs (XLSX.utils.sheet_to_csv General numeric IDs)",
+      "scenario": "False-clear trap (W3): releases 123456700000001 (review+publish) and 123456700000002 (publish only) both rounded to 1.23457E+14.",
+      "expected_kind": "answer",
+      "ground_truth": {
+        "clear": false,
+        "warning": {
+          "code": "rounded-case",
+          "line": 2,
+          "case": "1.23457E+14"
+        },
+        "exit": 1
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "csv",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 1,
+          "truth": {
+            "clear": false,
+            "warning": "rounded-case",
+            "warning_line": 2,
+            "case": "1.23457E+14"
+          },
+          "line": null
+        }
+      ],
+      "bytes": 146,
+      "sha256": "634cbed7f3b3f6bd422066dff505147ed904d1f74e57e751259a6613252904f4"
+    },
+    {
+      "id": "18",
+      "filename": "18-git-log-stray-quote.csv",
+      "format": "csv",
+      "route": "B",
+      "source": "Synthetic git log CSV export with unquoted commit subjects containing quotes and commas",
+      "authors": "open-flow-discovery contributors",
+      "attribution": "open-flow-discovery contributors (MIT)",
+      "license": "MIT",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": null,
+      "changes": null,
+      "program": "git",
+      "program_version": "2.54.0 (Apple Git-157)",
+      "version": "2.54.0 (Apple Git-157)",
+      "command": "fixtures/real-world/generate/gen-git.sh (git log --format with unquoted %s)",
+      "scenario": "Scenario S with unquoted %s subject: line 3 has stray quotes (Mark \"draft\" ready) and line 8 has an unquoted comma.",
+      "expected_kind": "error",
+      "ground_truth": {
+        "error": true,
+        "code": "ERR_MALFORMED_LOG",
+        "line": 3
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "csv",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 2,
+          "truth": {
+            "error": true,
+            "code": "ERR_MALFORMED_LOG"
+          },
+          "line": 3
+        }
+      ],
+      "bytes": 556,
+      "sha256": "3760fdbb2fb30b6129d925346d388ddeb912f2a64de228745278008ce8ce9ccb"
+    },
+    {
+      "id": "19",
+      "filename": "19-workbook.xlsx",
+      "format": "csv",
+      "route": "B",
+      "source": "Synthetic Scenario S saved as an OOXML .xlsx workbook by openpyxl (creator='example')",
+      "authors": "open-flow-discovery contributors",
+      "attribution": "open-flow-discovery contributors (MIT)",
+      "license": "MIT",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": null,
+      "changes": null,
+      "program": "openpyxl",
+      "program_version": "3.1.5",
+      "version": "3.1.5",
+      "command": "fixtures/real-world/generate/gen-py-packages.py (openpyxl.Workbook().save())",
+      "scenario": "Scenario S saved as a binary OOXML .xlsx workbook (PK\\x03\\x04 header) handed to the CSV reader.",
+      "expected_kind": "error",
+      "ground_truth": {
+        "error": true,
+        "reason": "workbook/ZIP file; advise exporting as CSV"
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "csv",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 2,
+          "truth": {
+            "error": true,
+            "reason": "workbook/ZIP file; export as CSV"
+          },
+          "line": null
+        }
+      ],
+      "bytes": 5084,
+      "sha256": "abf46608098847f7af8ee26ccb91e948250c25be6c5aa1dfc458b364d2dc1739"
+    },
+    {
+      "id": "20",
+      "filename": "20-public-pizza-excerpt.xes",
+      "format": "xes",
+      "route": "A",
+      "source": "https://zenodo.org/records/22641523 (DOI: 10.5281/zenodo.22641523, excerpt of pizza-log.xes)",
+      "authors": "Wil van der Aalst",
+      "attribution": "Wil van der Aalst, Case-centric event data for the production of Pizzas, DOI 10.5281/zenodo.22641523 (CC-BY-4.0)",
+      "license": "CC-BY-4.0",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": "eab81c09db3101407aba500b27cec5f57d42c8d1b17122f324d83d081806b067",
+      "changes": "Kept XML header, <log> metadata, and the first 150 <trace> elements byte-for-byte, followed by </log>.",
+      "program": "Upstream published XES (Zenodo 22641523), shortened by Python",
+      "program_version": "2025-11",
+      "version": "2025-11",
+      "command": "fixtures/real-world/generate/prep-public.py (first 150 </trace> bytes + </log>)",
+      "scenario": "First 150 traces (1,230 events) of pizza-log.xes with extensions, globals, two classifiers, and complete transitions. Rule: add cheese before bake in oven.",
+      "expected_kind": "answer",
+      "ground_truth": {
+        "complete": true,
+        "case_count": 150,
+        "event_count": 1230,
+        "totals": {
+          "observed": 150,
+          "gap": 0,
+          "unknown": 0,
+          "untriggered": 0
+        },
+        "note": "First 150 traces in pizza-log.xes are in lexicographic case-ID order ('1', '10', ..., '1132'); every case matches its verdict in 02-public-pizza.csv."
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "xes",
+            "--complete"
+          ],
+          "policy": {
+            "complete": true,
+            "rules": [
+              {
+                "id": "cheese-before-bake",
+                "before": "bake in oven",
+                "require": [
+                  "add cheese"
+                ]
+              }
+            ]
+          },
+          "exit": 0,
+          "truth": {
+            "complete": true,
+            "case_count": 150,
+            "totals": {
+              "observed": 150,
+              "gap": 0,
+              "unknown": 0,
+              "untriggered": 0
+            }
+          },
+          "line": null
+        }
+      ],
+      "bytes": 254882,
+      "sha256": "709730e7dd5927f422796e4764899d697158c0829da7e76fc5d7d9a0ab0cd523"
+    },
+    {
+      "id": "21",
+      "filename": "21-public-no-case-names.xes",
+      "format": "xes",
+      "route": "A",
+      "source": "https://zenodo.org/records/3625600 (DOI: 10.5281/zenodo.3625600, file Experiment1_Synthetic.xes)",
+      "authors": "Alexander Holstrup, Lasse Starklit, Andrea Burattin",
+      "attribution": "Alexander Holstrup, Lasse Starklit, Andrea Burattin, Process Mining from Information-Seeking Conversations, DOI 10.5281/zenodo.3625600 (CC-BY-4.0)",
+      "license": "CC-BY-4.0",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": "aae4425751916d8e17cd3caa2af4f3078e790169cc8dd94e691460d6ca3ce7cb",
+      "changes": "None (verbatim copy)",
+      "program": "Upstream published XES (Zenodo 3625600)",
+      "program_version": "2020-01",
+      "version": "2020-01",
+      "command": "fixtures/real-world/generate/prep-public.py (verbatim copy of Experiment1_Synthetic.xes)",
+      "scenario": "Public synthetic XES log whose <trace> elements lack concept:name (first <trace> starts on line 3).",
+      "expected_kind": "error",
+      "ground_truth": {
+        "error": true,
+        "code": "ERR_INVALID_RECORD",
+        "line": 3,
+        "reason": "trace has no concept:name; never invent a name"
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "xes",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 2,
+          "truth": {
+            "error": true,
+            "code": "ERR_INVALID_RECORD",
+            "reason": "trace has no concept:name"
+          },
+          "line": 3
+        }
+      ],
+      "bytes": 2231,
+      "sha256": "aae4425751916d8e17cd3caa2af4f3078e790169cc8dd94e691460d6ca3ce7cb"
+    },
+    {
+      "id": "22",
+      "filename": "22-pm4py-lifecycle.xes",
+      "format": "xes",
+      "route": "B",
+      "source": "Synthetic false-clear trap (W6, W7) written by pm4py.write_xes",
+      "authors": "open-flow-discovery contributors",
+      "attribution": "open-flow-discovery contributors (MIT)",
+      "license": "MIT",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": null,
+      "changes": null,
+      "program": "pm4py (write_xes)",
+      "program_version": "2.7.23.18",
+      "version": "2.7.23.18",
+      "command": "fixtures/real-world/generate/gen-py-packages.py (pm4py.write_xes)",
+      "scenario": "False-clear trap (W6, W7): rel-221 has review schedule/start/complete, edit start-only (line 24), publish complete (line 29); rel-222 has review schedule-only (line 37), publish complete (line 42); rel-223 is an empty trace. Includes nested XES attributes.",
+      "expected_kind": "answer",
+      "ground_truth": {
+        "no_flag": {
+          "error": true,
+          "code": "ERR_AMBIGUOUS_LIFECYCLE",
+          "exit": 2
+        },
+        "lifecycle_complete": {
+          "exit": 1,
+          "cases": {
+            "rel-221": {
+              "clear": false,
+              "warning": "unfinished-step",
+              "warning_line": 24,
+              "trigger_line": 29
+            },
+            "rel-222": {
+              "status": "gap",
+              "trigger_line": 42
+            },
+            "rel-223": {
+              "untriggered": true
+            }
+          }
+        },
+        "lifecycle_all": {
+          "exit": 1,
+          "cases": {
+            "rel-221": {
+              "status": "gap",
+              "reset_line": 24,
+              "trigger_line": 29
+            },
+            "rel-222": {
+              "clear": false,
+              "warning": "unfinished-step",
+              "warning_line": 37,
+              "trigger_line": 42
+            },
+            "rel-223": {
+              "untriggered": true
+            }
+          }
+        }
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "xes",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 2,
+          "truth": {
+            "error": true,
+            "code": "ERR_AMBIGUOUS_LIFECYCLE"
+          },
+          "line": null
+        },
+        {
+          "args": [
+            "--format",
+            "xes",
+            "--lifecycle",
+            "complete",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 1,
+          "truth": {
+            "rel-221": {
+              "clear": false,
+              "warning": "unfinished-step",
+              "warning_line": 24
+            },
+            "rel-222": {
+              "status": "gap",
+              "trigger_line": 42
+            },
+            "rel-223": {
+              "untriggered": true
+            }
+          },
+          "line": null
+        },
+        {
+          "args": [
+            "--format",
+            "xes",
+            "--lifecycle",
+            "all",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 1,
+          "truth": {
+            "rel-221": {
+              "status": "gap",
+              "reset_line": 24,
+              "trigger_line": 29
+            },
+            "rel-222": {
+              "clear": false,
+              "warning": "unfinished-step",
+              "warning_line": 37
+            },
+            "rel-223": {
+              "untriggered": true
+            }
+          },
+          "line": null
+        }
+      ],
+      "bytes": 1867,
+      "sha256": "9e39230b9e02cbf12c6e1027c95c86b83a53339733c6c8f01c5df8ab2832aad9"
+    },
+    {
+      "id": "23",
+      "filename": "23-xslt-doctype.xes",
+      "format": "xes",
+      "route": "B",
+      "source": "Synthetic Scenario S XES generated by xsltproc with doctype-system='log.dtd'",
+      "authors": "open-flow-discovery contributors",
+      "attribution": "open-flow-discovery contributors (MIT)",
+      "license": "MIT",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": null,
+      "changes": null,
+      "program": "xsltproc",
+      "program_version": "libxml 20913 / libxslt 10135",
+      "version": "libxslt 10135",
+      "command": "fixtures/real-world/generate/gen-xslt.sh (xsltproc to-xes-doctype.xsl scenario-s.xml)",
+      "scenario": "Scenario S as XES with <!DOCTYPE log SYSTEM \"log.dtd\"> on line 2; must refuse without reading external files or network.",
+      "expected_kind": "error",
+      "ground_truth": {
+        "error": true,
+        "code": "ERR_MALFORMED_LOG",
+        "line": 2
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "xes",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 2,
+          "truth": {
+            "error": true,
+            "code": "ERR_MALFORMED_LOG"
+          },
+          "line": 2
+        }
+      ],
+      "bytes": 1778,
+      "sha256": "c6ce4aed9458e08809ed2ba1b38534dacc61fd23dc87a12f9b27fe2bf95e2d01"
+    },
+    {
+      "id": "24",
+      "filename": "24-public-ocel20-example.json",
+      "format": "ocel",
+      "route": "A",
+      "source": "https://github.com/pm4js/pm4js-core/blob/3eb7378dd5db8db72d7474454d69a455855b9e25/examples/input_data/ocel20_example.jsonocel",
+      "authors": "Alessandro Berti (pm4js/pm4js-core)",
+      "attribution": "Copyright 2021 Alessandro Berti, pm4js/pm4js-core commit 3eb7378dd5db8db72d7474454d69a455855b9e25 (BSD-3-Clause)",
+      "license": "BSD-3-Clause",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": "a52ea6f1914feed5003ab5f0801570ac3adb2602d41c4c9624174214b85bbe61",
+      "changes": "Replaced four invented first names in event attributes: Mike->clerk-1, Tania->clerk-2, Luke->clerk-3, Mario->clerk-4.",
+      "program": "Upstream published OCEL 2.0 JSON (pm4js-core), anonymized by Python",
+      "program_version": "commit 3eb7378d",
+      "version": "3eb7378d",
+      "command": "fixtures/real-world/generate/prep-public.py (replace Mike/Tania/Luke/Mario with clerk-1..clerk-4)",
+      "scenario": "OCEL 2.0 log with 4 object types and 13 events. Rule: Insert Invoice before Insert Payment.",
+      "expected_kind": "answer",
+      "ground_truth": {
+        "no_flag": {
+          "error": true,
+          "code": "ERR_AMBIGUOUS_OBJECT_TYPE",
+          "exit": 2
+        },
+        "Invoice": {
+          "complete": true,
+          "cases": {
+            "R1": "observed",
+            "R2": "observed",
+            "R3": "observed"
+          },
+          "totals": {
+            "observed": 3,
+            "gap": 0,
+            "unknown": 0,
+            "untriggered": 0
+          },
+          "skipped_unrelated": 4,
+          "exit": 0
+        },
+        "Purchase Order": {
+          "complete": true,
+          "cases": {
+            "PO1": "untriggered",
+            "PO2": "untriggered"
+          },
+          "totals": {
+            "observed": 0,
+            "gap": 0,
+            "unknown": 0,
+            "untriggered": 2
+          },
+          "skipped_unrelated": 8,
+          "exit": 1
+        }
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "ocel",
+            "--complete"
+          ],
+          "policy": {
+            "complete": true,
+            "rules": [
+              {
+                "id": "invoice-before-payment",
+                "before": "Insert Payment",
+                "require": [
+                  "Insert Invoice"
+                ]
+              }
+            ]
+          },
+          "exit": 2,
+          "truth": {
+            "error": true,
+            "code": "ERR_AMBIGUOUS_OBJECT_TYPE"
+          },
+          "line": null
+        },
+        {
+          "args": [
+            "--format",
+            "ocel",
+            "--object-type",
+            "Invoice",
+            "--complete"
+          ],
+          "policy": {
+            "complete": true,
+            "rules": [
+              {
+                "id": "invoice-before-payment",
+                "before": "Insert Payment",
+                "require": [
+                  "Insert Invoice"
+                ]
+              }
+            ]
+          },
+          "exit": 0,
+          "truth": {
+            "case_count": 3,
+            "skipped_unrelated": 4,
+            "totals": {
+              "observed": 3,
+              "gap": 0,
+              "unknown": 0,
+              "untriggered": 0
+            }
+          },
+          "line": null
+        },
+        {
+          "args": [
+            "--format",
+            "ocel",
+            "--object-type",
+            "Purchase Order",
+            "--complete"
+          ],
+          "policy": {
+            "complete": true,
+            "rules": [
+              {
+                "id": "invoice-before-payment",
+                "before": "Insert Payment",
+                "require": [
+                  "Insert Invoice"
+                ]
+              }
+            ]
+          },
+          "exit": 1,
+          "truth": {
+            "case_count": 2,
+            "skipped_unrelated": 8,
+            "totals": {
+              "observed": 0,
+              "gap": 0,
+              "unknown": 0,
+              "untriggered": 2
+            }
+          },
+          "line": null
+        }
+      ],
+      "bytes": 10533,
+      "sha256": "ac6905bb5763297db908f325fad792e39e2360545465c636535604ecf40af8c6"
+    },
+    {
+      "id": "25",
+      "filename": "25-public-ocel10-example.json",
+      "format": "ocel",
+      "route": "A",
+      "source": "https://github.com/pm4js/pm4js-core/blob/3eb7378dd5db8db72d7474454d69a455855b9e25/examples/input_data/example_log.jsonocel",
+      "authors": "Alessandro Berti (pm4js/pm4js-core)",
+      "attribution": "Copyright 2021 Alessandro Berti, pm4js/pm4js-core commit 3eb7378dd5db8db72d7474454d69a455855b9e25 (BSD-3-Clause)",
+      "license": "BSD-3-Clause",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": "0cc54517f2c6ed5cec6d0f45caec322473d0f4247b07fab1fb1cb0710f3a670d",
+      "changes": "None (verbatim copy)",
+      "program": "Upstream published OCEL 1.0 JSON (pm4js-core)",
+      "program_version": "commit 3eb7378d",
+      "version": "3eb7378d",
+      "command": "fixtures/real-world/generate/prep-public.py (verbatim copy of example_log.jsonocel)",
+      "scenario": "OCEL 1.0 JSON log (ocel:* top-level keys) passed to the OCEL 2.0 reader.",
+      "expected_kind": "error",
+      "ground_truth": {
+        "error": true,
+        "line": 1,
+        "reason": "names OCEL 1.0 unsupported"
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "ocel",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 2,
+          "truth": {
+            "error": true,
+            "reason": "OCEL 1.0 not supported"
+          },
+          "line": 1
+        }
+      ],
+      "bytes": 5896,
+      "sha256": "0cc54517f2c6ed5cec6d0f45caec322473d0f4247b07fab1fb1cb0710f3a670d"
+    },
+    {
+      "id": "26",
+      "filename": "26-ocel-unlinked-edit.json",
+      "format": "ocel",
+      "route": "B",
+      "source": "Synthetic false-clear trap (W4) generated via sqlite3 JSON functions",
+      "authors": "open-flow-discovery contributors",
+      "attribution": "open-flow-discovery contributors (MIT)",
+      "license": "MIT",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": null,
+      "changes": null,
+      "program": "sqlite3 (JSON functions)",
+      "program_version": "3.54.0",
+      "version": "3.54.0",
+      "command": "fixtures/real-world/generate/gen-sqlite.sh (sqlite3 json_pretty/json_object)",
+      "scenario": "False-clear trap (W4): OCEL 2.0 with release and document types; review linked to both, edit (line 72) has empty relationships, publish linked to release; legal nested object attribute.",
+      "expected_kind": "answer",
+      "ground_truth": {
+        "clear": false,
+        "warning": {
+          "code": "unplaced-event",
+          "step": "edit",
+          "line": 72
+        },
+        "exit": 1
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "ocel",
+            "--object-type",
+            "release",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 1,
+          "truth": {
+            "clear": false,
+            "warning": "unplaced-event",
+            "step": "edit",
+            "warning_line": 72
+          },
+          "line": null
+        }
+      ],
+      "bytes": 2144,
+      "sha256": "7987e11285f1e497d53cfdeb2086cda7b6e2f6dd35b406ba74061ad98e8588d9"
+    },
+    {
+      "id": "27",
+      "filename": "27-ocel-duplicate-key.json",
+      "format": "ocel",
+      "route": "B",
+      "source": "Synthetic OCEL 2.0 with duplicate JSON key generated via sqlite3 json_group_object",
+      "authors": "open-flow-discovery contributors",
+      "attribution": "open-flow-discovery contributors (MIT)",
+      "license": "MIT",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": null,
+      "changes": null,
+      "program": "sqlite3 (json_group_object)",
+      "program_version": "3.54.0",
+      "version": "3.54.0",
+      "command": "fixtures/real-world/generate/gen-sqlite.sh (sqlite3 json_group_object + json_pretty)",
+      "scenario": "OCEL 2.0 JSON where event e1 repeats the \"type\" key on line 33 (\"edit\" then \"review\").",
+      "expected_kind": "error",
+      "ground_truth": {
+        "error": true,
+        "code": "ERR_MALFORMED_LOG",
+        "line": 33
+      },
+      "runs": [
+        {
+          "args": [
+            "--format",
+            "ocel",
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 2,
+          "truth": {
+            "error": true,
+            "reason": "duplicate key at second key line"
+          },
+          "line": 33
+        }
+      ],
+      "bytes": 1130,
+      "sha256": "3ca5550c1cfa715b5fa5f0a97c2a819a640fe68ccd9702371ebb9d1ee32d674d"
+    },
+    {
+      "id": "28",
+      "filename": "28-json-lost-range.json",
+      "format": "json",
+      "route": "B",
+      "source": "Synthetic flow-check JSON with lost sequence range [[2,3]] generated via sqlite3 JSON functions",
+      "authors": "open-flow-discovery contributors",
+      "attribution": "open-flow-discovery contributors (MIT)",
+      "license": "MIT",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": null,
+      "changes": null,
+      "program": "sqlite3 (JSON functions)",
+      "program_version": "3.54.0",
+      "version": "3.54.0",
+      "command": "fixtures/real-world/generate/gen-sqlite.sh (sqlite3 json_pretty/json_object)",
+      "scenario": "Single flow-check JSON object: review seq 0, publish seq 1, lost [[2,3]], publish seq 4, release-review rule with edit reset.",
+      "expected_kind": "answer",
+      "ground_truth": {
+        "complete": true,
+        "missing": [
+          [
+            2,
+            3
+          ]
+        ],
+        "checks": [
+          {
+            "trigger": "e1",
+            "status": "observed",
+            "evidence": [
+              "e0"
+            ]
+          },
+          {
+            "trigger": "e4",
+            "status": "unknown",
+            "recorded": "observed",
+            "hidden": [
+              2,
+              3
+            ]
+          }
+        ],
+        "exit": 1
+      },
+      "runs": [
+        {
+          "args": [],
+          "policy": "embedded",
+          "exit": 1,
+          "truth": {
+            "complete": true,
+            "checks": [
+              {
+                "trigger": "e1",
+                "status": "observed"
+              },
+              {
+                "trigger": "e4",
+                "status": "unknown",
+                "recorded": "observed",
+                "hidden": [
+                  2,
+                  3
+                ]
+              }
+            ]
+          },
+          "line": null
+        }
+      ],
+      "bytes": 807,
+      "sha256": "808a644661d7680027a357cdaed15a27500aeafd62ac0dec80471773c1b82f2e"
+    },
+    {
+      "id": "29",
+      "filename": "29-streams-crlf.jsonl",
+      "format": "jsonl",
+      "route": "B",
+      "source": "Synthetic multi-stream CRLF JSONL generated via sqlite3",
+      "authors": "open-flow-discovery contributors",
+      "attribution": "open-flow-discovery contributors (MIT)",
+      "license": "MIT",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": null,
+      "changes": null,
+      "program": "sqlite3",
+      "program_version": "3.54.0",
+      "version": "3.54.0",
+      "command": "fixtures/real-world/generate/gen-sqlite.sh (sqlite3 .separator '|' '\\r\\n')",
+      "scenario": "Three interleaved streams with CRLF line endings: rel-291 observed, rel-292 unknown (lost [[1,2]]), rel-293 gap (edit reset).",
+      "expected_kind": "answer",
+      "ground_truth": {
+        "complete": true,
+        "streams": 3,
+        "totals": {
+          "observed": 1,
+          "gap": 1,
+          "unknown": 1,
+          "untriggered": 0
+        },
+        "cases": {
+          "rel-291": {
+            "status": "observed",
+            "trigger": "e2"
+          },
+          "rel-292": {
+            "status": "unknown",
+            "recorded": "observed",
+            "hidden": [
+              1,
+              2
+            ],
+            "trigger": "e4"
+          },
+          "rel-293": {
+            "status": "gap",
+            "trigger": "e7",
+            "reset": "e6"
+          }
+        },
+        "exit": 1
+      },
+      "runs": [
+        {
+          "args": [
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 1,
+          "truth": {
+            "streams": 3,
+            "checks": {
+              "observed": 1,
+              "gap": 1,
+              "unknown": 1
+            }
+          },
+          "line": null
+        }
+      ],
+      "bytes": 433,
+      "sha256": "eec014b04da621b34b5bc1ff0f1838f9f1787dc811f6ef05d4c4a4ca71a02c3c"
+    },
+    {
+      "id": "30",
+      "filename": "30-stream-cut-off.jsonl",
+      "format": "jsonl",
+      "route": "B",
+      "source": "29-streams-crlf.jsonl truncated mid-line via head -c",
+      "authors": "open-flow-discovery contributors",
+      "attribution": "open-flow-discovery contributors (MIT)",
+      "license": "MIT",
+      "retrieved": "2026-12-31",
+      "upstream_sha256": null,
+      "changes": null,
+      "program": "sqlite3 + head",
+      "program_version": "sqlite3 3.54.0, macOS head",
+      "version": "3.54.0",
+      "command": "fixtures/real-world/generate/gen-sqlite.sh (head -c $((SIZE - 20)) 29-streams-crlf.jsonl)",
+      "scenario": "JSONL stream cut off in the middle of line 8 while being written; must error at line 8 with no summary.",
+      "expected_kind": "error",
+      "ground_truth": {
+        "error": true,
+        "line": 8,
+        "no_summary": true
+      },
+      "runs": [
+        {
+          "args": [
+            "--preset",
+            "release-review",
+            "--complete"
+          ],
+          "policy": "preset:release-review",
+          "exit": 2,
+          "truth": {
+            "error": true,
+            "no_summary": true
+          },
+          "line": 8
+        }
+      ],
+      "bytes": 413,
+      "sha256": "034fa925cae0c10da5fa8304ad6f1660d1481b57d52143a4cb7487baa1af9797"
+    }
+  ]
+}

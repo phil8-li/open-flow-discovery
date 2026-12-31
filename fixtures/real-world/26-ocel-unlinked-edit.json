@@ -1,0 +1,92 @@
+{
+    "objectTypes": [
+        {
+            "name": "release",
+            "attributes": [
+                {
+                    "name": "meta",
+                    "type": "object"
+                }
+            ]
+        },
+        {
+            "name": "document",
+            "attributes": []
+        }
+    ],
+    "eventTypes": [
+        {
+            "name": "review",
+            "attributes": []
+        },
+        {
+            "name": "edit",
+            "attributes": []
+        },
+        {
+            "name": "publish",
+            "attributes": []
+        }
+    ],
+    "objects": [
+        {
+            "id": "rel-261",
+            "type": "release",
+            "attributes": [
+                {
+                    "name": "meta",
+                    "time": "2026-03-02T08:00:00Z",
+                    "value": {
+                        "channel": "stable",
+                        "tags": [
+                            "v1",
+                            "rc"
+                        ]
+                    }
+                }
+            ]
+        },
+        {
+            "id": "doc-261",
+            "type": "document",
+            "attributes": []
+        }
+    ],
+    "events": [
+        {
+            "id": "e1",
+            "type": "review",
+            "time": "2026-03-02T09:00:00Z",
+            "attributes": [],
+            "relationships": [
+                {
+                    "objectId": "rel-261",
+                    "qualifier": "reviewed"
+                },
+                {
+                    "objectId": "doc-261",
+                    "qualifier": "notes"
+                }
+            ]
+        },
+        {
+            "id": "e2",
+            "type": "edit",
+            "time": "2026-03-02T09:30:00Z",
+            "attributes": [],
+            "relationships": []
+        },
+        {
+            "id": "e3",
+            "type": "publish",
+            "time": "2026-03-02T10:00:00Z",
+            "attributes": [],
+            "relationships": [
+                {
+                    "objectId": "rel-261",
+                    "qualifier": "published"
+                }
+            ]
+        }
+    ]
+}

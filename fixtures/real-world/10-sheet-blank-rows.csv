@@ -1,0 +1,14 @@
+case,activity,timestamp,notes
+rel-101,review,2026-03-02T09:00:00Z,=SUM(A1:A3)
+rel-101,publish,2026-03-02T10:00:00Z,ok
+rel-102,review,2026-03-02T09:00:00Z,ok
+rel-102,edit,2026-03-02T09:30:00Z,ok
+rel-102,publish,2026-03-02T10:00:00Z,ok
+rel-103,publish,2026-03-02T10:00:00Z,ok
+rel-104,review,2026-03-02T09:00:00Z,ok
+rel-104,edit,2026-03-02T09:30:00Z,ok
+rel-104,review,2026-03-02T09:45:00Z,ok
+rel-104,publish,2026-03-02T10:00:00Z,ok
+,,,
+,,,
+,,,

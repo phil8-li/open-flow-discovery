@@ -1,0 +1,42 @@
+{
+    "events": [
+        {
+            "id": "e0",
+            "stream": "rel-281",
+            "step": "review",
+            "seq": 0
+        },
+        {
+            "id": "e1",
+            "stream": "rel-281",
+            "step": "publish",
+            "seq": 1
+        },
+        {
+            "id": "e4",
+            "stream": "rel-281",
+            "step": "publish",
+            "seq": 4
+        }
+    ],
+    "missing": [
+        [
+            2,
+            3
+        ]
+    ],
+    "policy": {
+        "scope": "rel-281",
+        "complete": true,
+        "rules": [
+            {
+                "id": "release-review",
+                "before": "publish",
+                "require": [
+                    "review"
+                ],
+                "reset": "edit"
+            }
+        ]
+    }
+}

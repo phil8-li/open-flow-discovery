@@ -1,0 +1,61 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<log>
+  <trace>
+    <event>
+      <string key="concept:name" value="OQ"/>
+      <date key="time:timestamp" value="2020-01-01T23:03:20.182+00:00"/>
+      <string key="org:resource" value="User10"/>
+      <string key="keyword" value="anyon"/>
+    </event>
+    <event>
+      <string key="concept:name" value="PA"/>
+      <date key="time:timestamp" value="2020-01-01T23:03:21.182+00:00"/>
+      <string key="org:resource" value="User11"/>
+      <string key="keyword" value="anyon"/>
+    </event>
+    <event>
+      <string key="concept:name" value="GG"/>
+      <date key="time:timestamp" value="2020-01-01T23:03:24.182+00:00"/>
+      <string key="org:resource" value="User10"/>
+      <string key="keyword" value="anyon"/>
+    </event>
+    <event>
+      <string key="concept:name" value="GG"/>
+      <date key="time:timestamp" value="2020-01-01T23:03:26.182+00:00"/>
+      <string key="org:resource" value="User11"/>
+      <string key="keyword" value="anyon"/>
+    </event>
+  </trace>
+  <trace>
+    <event>
+      <string key="concept:name" value="OQ"/>
+      <date key="time:timestamp" value="2020-01-01T23:03:22.182+00:00"/>
+      <string key="org:resource" value="UserX"/>
+      <string key="keyword" value="chang"/>
+    </event>
+    <event>
+      <string key="concept:name" value="IR"/>
+      <date key="time:timestamp" value="2020-01-01T23:03:23.182+00:00"/>
+      <string key="org:resource" value="Agent"/>
+      <string key="keyword" value="chang"/>
+    </event>
+    <event>
+      <string key="concept:name" value="PA"/>
+      <date key="time:timestamp" value="2020-01-01T23:03:25.182+00:00"/>
+      <string key="org:resource" value="UserX"/>
+      <string key="keyword" value="chang"/>
+    </event>
+    <event>
+      <string key="concept:name" value="PA"/>
+      <date key="time:timestamp" value="2020-01-01T23:31:20.182+00:00"/>
+      <string key="org:resource" value="Agent"/>
+      <string key="keyword" value="chang"/>
+    </event>
+    <event>
+      <string key="concept:name" value="GG"/>
+      <date key="time:timestamp" value="2020-01-01T23:35:20.182+00:00"/>
+      <string key="org:resource" value="UserX"/>
+      <string key="keyword" value="chang"/>
+    </event>
+  </trace>
+</log>
