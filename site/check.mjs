@@ -31,7 +31,7 @@ assert.ok(ico.length > 22 && ico.readUInt16LE(0) === 0 && ico.readUInt16LE(2) ==
 
 // 4. Leak scan, HTML structural checks, and link resolution.
 const base = entity.url
-const allowedExternalOrigins = new Set(['https://github.com', 'https://www.haoyangli.com'])
+const allowedExternalOrigins = new Set(['https://github.com'])
 let bytes = 0
 for (const file of files) {
   bytes += statSync(source(file)).size
