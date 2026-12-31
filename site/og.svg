@@ -45,5 +45,5 @@
   <text x="990" y="476" text-anchor="middle" fill="#a1a1aa" font-family="ui-monospace, Menlo, monospace" font-size="14">seq 6</text>
 
   <!-- Verified footer strip -->
-  <text x="92" y="544" fill="#d4d4d8" font-family="ui-monospace, Menlo, monospace" font-size="20">237 tests · 0 runtime deps · Node 22.12+, CLI &amp; Browser · phil8-li</text>
+  <text x="92" y="544" fill="#d4d4d8" font-family="ui-monospace, Menlo, monospace" font-size="20">382 tests · 0 runtime deps · Node 22.12+, CLI &amp; Browser · phil8-li</text>
 </svg>

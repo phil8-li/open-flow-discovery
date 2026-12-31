@@ -15,7 +15,7 @@
       "https://github.com/phil8-li"
     ]
   },
-  "updatedDate": "2026-12-29",
+  "updatedDate": "2026-12-31",
   "title": "Open Flow Discovery — Event Prerequisite Verification & Audit Trail Library",
   "description": "Check event prerequisites at each occurrence in JavaScript and Node.js with revision resets, missing-range uncertainty, crash-safe durable recovery, and flow timing diagnostics. Zero dependencies, MIT licensed.",
   "headline": "Check which review still counts after an edit",
@@ -38,7 +38,7 @@
     ]
   },
   "facts": {
-    "tests": 237,
+    "tests": 382,
     "dependencies": 0,
     "exports": 33,
     "minNode": ">=22.12.0",

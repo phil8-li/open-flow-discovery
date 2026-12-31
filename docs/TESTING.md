@@ -16,7 +16,7 @@ Install the tarball in an empty ESM project. Copy the package-name import exampl
 
 ## Test inventory
 
-`npm test` runs `node --test index.test.js "tests/*.test.js"`: 308 tests.
+`npm test` runs `node --test index.test.js "tests/*.test.js"`: 382 tests.
 
 | File | Tests | Scope |
 | --- | --- | --- |
@@ -41,6 +41,8 @@ Install the tarball in an empty ESM project. Copy the package-name import exampl
 | `tests/log-safety.test.js` | 46 | JSON history round trips, legacy snapshots, log limits, error lines, evidence conflicts, pending states, CSV demo scripts, benchmark gates and packaging. |
 | `tests/stream.test.js` | 32 | File alias protection, single-stream & bounded multi-stream JSONL streaming, monotonic/random-ID parity oracles, chunk-boundary sorting, `onlyReview`, exact 1-based line errors, real subprocess `SIGKILL` byte-for-byte resume parity, `checkpoint mismatch` vs `corrupt storage`, `flow-check-stream` CLI. |
 | `tests/build-og.test.js` | 1 | `scripts/build-og.mjs --check` (missing, corrupt, wrong-size, stale hash vs matching 1200x630 PNG with SVG SHA-256 `tEXt` chunk). |
+| `tests/real-world-regressions.test.js` | 37 | Real-world warning codes (`similar-step`, `similar-case`, `rounded-case`, `repeated-event-id`, `unplaced-event`, `unfinished-step`), CSV blank rows and lifecycle column, `±HH` offsets, JSON/JSONL strict UTF-8, duplicate keys and BOM, file-kind/size/line diagnostics, `--help`, demo separator and warning display. |
+| `tests/real-world.test.js` | 37 | 30-file real-world log corpus verification (manifest SHA-256/sizes, licenses, privacy scan including UTF-16 and `.xlsx`, all 30 file runs against ground truth, demo column guesses, independent public pizza count, 0 wrong and 0 wrong-and-certain). |
 
 Fixtures: 16 positive cases with hand-computed reports and exit codes (`fixtures/positive/`), 14 negative cases with their error message (`fixtures/negative/`), and 2 golden snapshots in versions 1 and 2, whose digests were computed independently with `shasum -a 256` (`fixtures/snapshots/`). All are synthetic. Fixtures and tests are not packed.
 
@@ -84,6 +86,14 @@ Fixtures `positive/03` (the story), `positive/04` (late review) and `positive/07
 - No error message, stack or serialized error contains caller identifiers or source text.
 
 ## Results for 0.6.1
+
+### 2026-12-31 (macOS arm64, Node.js v26.8.2)
+
+- `npm test`: 382 tests, 382 pass (0 fail), including 37 real-world regression tests and 37 corpus verification tests across all 30 real-world log files (0 wrong, 0 wrong-and-certain).
+- `node example.mjs`: passes.
+- `node scripts/build-demo.mjs --check` & `node scripts/build-og.mjs --check`: both pass (`demo/vendor/open-flow-discovery.js` 254,483 bytes; `site/og.png` 1200x630 with matching SVG SHA-256).
+- `node scripts/consumer-check.mjs --typescript 5.8.3`: passes (55 packed files, 31 relative links, first README example verified verbatim in an empty directory, installed `flow-check` and `flow-check-stream`, browser + file-store + `./stream` entries, strict NodeNext TypeScript 5.8.3).
+- `node site/check.mjs` & `node site/aeo-audit.mjs`: both pass.
 
 ### 2026-12-29 (commit `975caab`, Linux x86_64, Node.js v24.23.0)
 

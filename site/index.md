@@ -8,7 +8,7 @@
 
 For release engineering teams, editorial workflows, compliance pipelines, and backend developers verifying ordered event streams where revisions reset earlier approvals and missing sequence ranges must never become false passes.
 
-**Status (2026-12-29):** Version 0.6.1 reference implementation (unreleased on main; v0.3.0 tagged). Marked private in package.json to prevent accidental npm registry publishing; install from GitHub source or local tarball.
+**Status (2026-12-31):** Version 0.6.1 reference implementation (unreleased on main; v0.3.0 tagged). Marked private in package.json to prevent accidental npm registry publishing; install from GitHub source or local tarball.
 **GitHub Pages URL status:** `https://phil8-li.github.io/open-flow-discovery/` is the planned canonical URL pending GitHub Pages enablement by the repository owner.
 
 ## Verified install (not published to npm)
@@ -53,13 +53,13 @@ console.log(inspectWindow(late, policy, { missing: [[4, 5]] }).checks.map((c) =>
 
 ## Key facts & verified benchmarks
 
-- **Tests:** 237 Node tests (`npm test`)
+- **Tests:** 382 Node tests (`npm test`)
 - **Dependencies:** 0 runtime dependencies, 33 exports on `.` and `./browser` (zero `node:*` imports)
 - **Durable 1,000,000-event recovery:** 142 forced restarts produced bit-identical final snapshot SHA-256 (`4b8e6f731571b393`), 36,373 B max snapshot, ~5.9 MiB steady heap (Linux x64, Node 22.23.2)
 - **Async identity index (FL-13):** 10,000 random non-monotonic IDs in 100 batches with simulated RPC latency held at 2 RPC calls/batch, 0 unknown checks, 763 B final snapshot
 - **CLI (`flow-check`):** Exit `0` complete and observed, `1` review needed, `2` invalid input or exceeded limit (empty stdout on limit errors)
 
-## Compatibility matrix (verified 2026-12-29)
+## Compatibility matrix (verified 2026-12-31)
 
 | Surface | Status | Verification source |
 | --- | --- | --- |
