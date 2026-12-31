@@ -23,9 +23,10 @@ Expected O(n log n + rules + evaluated requirements + r log r) time for n events
 | `src/backfill.js` | `createFlowHistory`, `backfillInspect`: checkpoint-rewind late-event backfill with immutable revisions. |
 | `src/presets.js` | Built-in `PRESETS` (`release-review`, `shipment-scan`, `payment-approval`) and `presetRule`. |
 | `src/time.js` | Strict ISO 8601 (up to 9 fractional digits, BigInt nanosecond precision intervals) and integer timestamp grouping. |
-| `src/json-lines.js` | Strict RFC 8259 JSON parser with 1-based lines, duplicate-key rejection and depth limit 64. |
+| `src/json-lines.js` | Strict RFC 8259 JSON parser with 1-based lines, duplicate-key rejection and depth limit 64. `parseStrictJson` and `repeatsOwnKey` find repeated keys for the CLIs and the demo. |
 | `src/csv.js`, `src/xes.js`, `src/ocel.js` | Zero-dependency, browser-safe CSV (RFC 4180), XES (IEEE 1849 XML) and OCEL 2.0 (JSON) parsers. |
 | `src/log.js` | `inspectLog`, `inspectCsv`, `inspectXes`, `inspectOcel`: multi-case log inspection with sound tied-timestamp semantics. |
+| `src/warnings.js` | Compares the notes of a parser and the names in a log with the rules: `LogReport.warnings` and its sentences. It never changes a check. |
 | `src/snapshot.js` | Snapshot format, validation, `createSnapshot`, `resumeInspect`, `policyDigest`. |
 | `src/identity.js` | The bounded memory of accepted ids in a snapshot, and the host identity index. |
 | `src/compact.js` | The bounded summary of old missing ranges in a snapshot. |

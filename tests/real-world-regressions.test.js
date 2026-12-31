@@ -167,6 +167,11 @@ test('C11: a rule step that is linked only to other object types is named', () =
   const line = file.split('\n').findIndex(text => text.includes('"e1"'))
   assert.equal(assertWarns('ocel', file, ['--object-type', 'release'], 'other-object-event', [{stream: null, line, step: 'edit'}]),
     `"edit" (line ${line}) is linked only to other object types, so it was not counted.`)
+  // A code forces exit 1, so a person must be able to look up every one of them.
+  const declared = read('index.d.ts').match(/type LogWarningCode =([^]*?)\n\n/)[1].match(/[a-z-]+(?=')/g)
+  assert.equal(declared.length, 7)
+  for (const path of ['README.md', 'CHANGELOG.md', 'docs/MIGRATION.md'])
+    assert.deepEqual(declared.filter(code => !read(path).includes('`' + code + '`')), [], path)
 })
 
 test('C06: a started edit that never finishes is named with --lifecycle complete', () => {

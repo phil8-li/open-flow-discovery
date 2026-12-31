@@ -2,10 +2,26 @@
 
 ## From 0.6.0 to 0.6.1
 
+- **Exit codes and input rules that can break a script** (the two `flow-check` JSON input rows change a command that the tagged `v0.3.0` already had; the other rows change features that are new in 0.6.1, so they matter only if you used an earlier build of `main`):
+
+  | Input | Before | Now | What to do |
+  | --- | --- | --- | --- |
+  | `flow-check` on a CSV, XES or OCEL log whose report has `warnings` | exit 0 when every check was `observed` | exit 1, with a second fixed line on stderr after the review hint | Read `report.warnings` and correct the export or the rule. The checks themselves are unchanged. |
+  | `flow-check` JSON input with a key repeated in one object, also inside event metadata that is ignored | the last value counted, exit 0 possible | exit 2, `Invalid input.` | Write each key once. Most JSON writers already do; hand-built or concatenated JSON may not. |
+  | `flow-check` JSON input that is not valid UTF-8 | bad bytes became U+FFFD, exit 0 possible | exit 2, `Invalid input.` | Save or convert the file as UTF-8. |
+  | `--policy` file with a repeated key (`flow-check`, `flow-check-stream`) | the last value counted | exit 2, `Invalid policy.` | Write each key once. |
+  | JSON Lines with a repeated top-level key in a line (`streamInspect`, `flow-check-stream`) | the last value counted | `ERR_MALFORMED_LOG` with the line and `reason: 'duplicate-key'`, exit 2 | Write each key once. Nested metadata is not examined here. |
+
+  To go back to the old exit code for warnings only, read `report.warnings` from stdout and decide in your script. There is no flag that hides them.
+- **Warnings, notes and reasons (additive)**:
+  - `LogReport.warnings` lists `{code, count, examples}` with the codes `similar-step`, `similar-case`, `rounded-case`, `repeated-event-id`, `unplaced-event`, `other-object-event` and `unfinished-step`; `LogExplanation.warnings` has one sentence for each. Both keys are absent when there is nothing to report.
+  - `EventLog.notes` is optional on the output of `parseCsv`, `parseXes` and `parseOcel`. Pass it on to `inspectLog` with the rest of the log: without it, `repeated-event-id`, `unplaced-event`, `other-object-event` and `unfinished-step` cannot be found. A log without `notes` stays valid. Code that compares a parsed log with an exact set of keys must allow it.
+  - `FlowError.reason` is optional and names the cause when a code covers several. `code` and `message` are unchanged. The text that the CLIs print on exit 2 is longer for some log errors, so compare the exit code or the start of the line, not the whole text.
+- **Input that used to fail and is now read**: `+HH` offsets when the time has minutes (`2026-03-02 09:00:00+00`), CSV rows whose cells are all blank, and one byte order mark at the start of JSON, JSON Lines and policy files.
 - **CLI exit 1 stderr hint & `docs/HANDOFF.md` packaging**:
   - `flow-check` writes JSON to stdout on exit 1 and exit 0, and stderr empty on exit 0. On exit 1, stderr now prints one fixed hint line (`Review needed (exit code 1). The report is on stdout: look at checks, untriggered, undetermined and coverage.`). Scripts that only parse stdout are unaffected; scripts asserting empty stderr on exit 1 should allow that fixed line.
   - `docs/HANDOFF.md` is excluded from the npm tarball (`!docs/HANDOFF.md` in `package.json`); links to it in `README.md` and `docs/TESTING.md` point to the repository on GitHub.
-- **Additive APIs (zero breaking changes to existing reports or snapshots)**:
+- **Additive APIs (no change to existing reports or snapshots; the exit codes and input rules that did change are in the table above)**:
   - `Rule.reset` accepts either a single step string or a non-empty list of unique step strings (`['a']` canonicalizes to `'a'`; lists of 2+ sort by UTF-16 code unit). Reports may include a `historyFingerprint`. Snapshots, journals, checkpoints and their digests retain their previous format. Policy digests are unchanged; multi-reset rules add `rules[].resets` between `reset` and `require` (rejected in snapshot v1).
   - `FlowError` exposes an optional enumerable 1-based `line?: number` when an input line is known (never interpolated into `message`), plus 12 new `ERR_*` codes and 7 new `LIMITS` keys.
   - `PRESETS`, `presetRule`, `parseCsv`/`parseXes`/`parseOcel`, `inspectLog`/`inspectCsv`/`inspectXes`/`inspectOcel`, `createFlowHistory`/`backfillInspect`, and `explainCheck`/`explainReport`/`explainDiscover`/`explainLog` (plus CLI `--format`, `--preset`, `--policy`, `--complete`, `--column`, `--delimiter`, `--object-type`, `--lifecycle`, `--order`, `--explain`) are purely additive. `resumeInspect` and `openFlow` stay strict; imported logs default to `complete: false`.
